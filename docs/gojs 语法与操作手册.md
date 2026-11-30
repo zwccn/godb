@@ -1,0 +1,633 @@
+# gojs 语法与操作手册
+
+> **状态：设计预览（v0.2）** —— 描述目标形态，用来确认"写起来是什么样"。
+> 实现进度见 [gojs 实施任务清单](./gojs%20实施任务清单.md)。
+
+## 一、gojs 是什么
+
+贴在 godb 里的脚本运行时。你把 `.js` 文件放进数据目录的 `web/` 文件夹，它就是一个 HTTP 接口。
+
+**给写过 C 的人看的**：变量、`if`、`for`、函数、返回值 —— 形状几乎一样。没有指针、没有内存管理、没有头文件。
+**给写过 JS 的人看的**：是一门精简过的 JS。**只有一种写法能做一件事**，所以不用纠结"用哪种风格"。
+
+三条铁律：
+
+1. **一切同步**：`db.query(...)` 直接返回结果数组，不需要回调或等待。
+2. **一个请求一个运行时**：请求之间不共享任何变量。
+3. **每种意图只有一种写法**：一种变量声明、一种函数、一种判等。
+
+## 二、快速开始
+
+### 2.1 目录
+
+```
+<数据目录>/
+  web/
+    index.js             ← /app/index
+    api/
+      employees.js       ← /app/api/employees
+      employee.js        ← /app/api/employee
+    lib/
+      util.js            ← 不给 URL，只给 require 用
+```
+
+### 2.2 路由
+
+| URL | 执行的文件 |
+|---|---|
+| `/app/index` | `web/index.js` |
+| `/app/api/employees` | `web/api/employees.js` |
+| `/app/api/employees.js` | 同上（多写后缀也行） |
+| `/app/../config.json` | **403**（不许跳出 `web/`） |
+| `/app/nothing` | 404 |
+
+`/app/*` 只执行脚本，不提供静态文件服务。
+
+### 2.3 第一个脚本
+
+`web/index.js`：
+
+```js
+Response.Text("hello from gojs");
+```
+
+访问 `http://127.0.0.1:8080/app/index` 就能看到。改完保存，下次请求即生效，不用重启。
+
+## 三、语言
+
+### 3.1 变量
+
+两种声明：`const`（不再重新赋值）和 `let`（可以改）。**每行以分号结尾**。
+
+```js
+let count = 0;
+const name = "张伟";
+
+count = count + 1;      // 可以
+name = "李四";           // 报错：const 不能重新赋值
+```
+
+`const` 约束的是"这个名字不再指向别处"，对象内容仍可修改：
+
+```js
+const user = { name: "张伟" };
+user.name = "李四";      // 可以
+user = {};               // 报错
+```
+
+变量都是块级作用域，在声明之前使用会报错：
+
+```js
+if (true) {
+    const inside = 1;
+}
+console.log(inside);     // 报错：inside 没有定义
+```
+
+### 3.2 类型
+
+只有以下几种：
+
+```js
+null                     // 空（只有这一个"空"）
+true / false             // 布尔
+1   1.5   -0   NaN       // 数字，统一是双精度浮点
+"abc"                    // 字符串
+[]   {}   () => {}       // 数组、对象、函数
+```
+
+**没有 `undefined`**。所有"没有值"的情况都是 `null`：访问对象不存在的字段、函数没写 `return`、
+`db.one` 查不到行，取到的都是 `null`。
+
+判断要写 `===`：
+
+```js
+if (user.name === null) { ... }
+```
+
+数字和字符串：
+
+```js
+let s = "abc";                    // 双引号
+let t = `共 ${count} 条`;          // 模板字符串，${} 里可以是表达式
+let n = Number("12");             // 字符串转数字
+let s2 = String(12);              // 数字转字符串
+```
+
+### 3.3 运算符
+
+| 类别 | 运算符 |
+|---|---|
+| 算术 | `+` `-` `*` `/` `%` |
+| 比较 | `===` `!==` `<` `>` `<=` `>=` |
+| 逻辑 | `&&` `\|\|` `!` |
+| 赋值 | `=` `+=` `-=` `*=` `/=` |
+| 自增 | `++` `--` |
+| 条件 | `a ? b : c` |
+
+判等**只有 `===` 和 `!==`**（没有 `==`）：类型不同就是不等，不做隐式转换。
+
+```js
+1 === "1"     // false
+null === null // true
+NaN === NaN   // false（NaN 和谁都不等）
+```
+
+`+` 遇到字符串就是拼接，遇到数字就是相加：
+
+```js
+1 + 2         // 3
+1 + "2"       // "12"
+```
+
+### 3.4 控制流
+
+和 C 一样，**花括号必写**：
+
+```js
+if (count > 10) {
+    console.log("多");
+} else if (count > 0) {
+    console.log("少");
+} else {
+    console.log("没有");
+}
+
+for (let i = 0; i < rows.length; i++) {
+    console.log(rows[i].name);
+}
+
+while (count > 0) {
+    count--;
+}
+
+switch (Request.Method) {
+case "GET":
+    console.log("读");
+    break;
+case "POST":
+    console.log("写");
+    break;
+default:
+    console.log("其他");
+}
+```
+
+
+### 3.5 函数
+
+**唯一的函数写法是箭头函数**：
+
+```js
+const add = (a, b) => a + b;                    // 单个表达式，直接是返回值
+const area = (w, h) => w * h;
+
+const handle = (req) => {                        // 多行逻辑用花括号 + return
+    let total = 0;
+    for (let i = 0; i < req.rows.length; i++) {
+        total = total + req.rows[i].salary;
+    }
+    return total;
+};
+```
+
+没有 `function` 关键字，没有 `this`，没有函数提升（**先定义，后调用**）。
+
+因为不需要 `this`，函数从对象里取出来单独调用也不会出问题：
+
+```js
+const handlers = {
+    list: () => db.query("select id, name from employees"),
+    count: () => db.one("select count(*) as n from employees").n
+};
+
+const rows = handlers.list();     // 正常
+const f = handlers.count;         // 取出来
+const n = f();                    // 也正常
+```
+
+可变参数用 `...`：
+
+```js
+const sum = (first, ...rest) => { ... };   // rest 是剩下的参数，一个数组
+sum(1, 2, 3);                              // first=1, rest=[2,3]
+```
+
+### 3.6 数组
+
+```js
+let a = [1, 2, 3];
+
+a.length            // 3
+a[0]                // 1
+a.push(4);          // 末尾追加，返回新长度
+a.pop();            // 弹出末尾
+a.indexOf(2);       // 1（找不到返回 -1）
+a.join(",");        // "1,2,3"
+a.slice(1, 3);      // [2, 3]（不修改原数组）
+
+a.map((x) => x * 2);              // 每个元素变换
+a.filter((x) => x > 1);           // 过滤
+a.find((x) => x === 2);           // 找第一个，找不到返回 null
+a.reduce((sum, x) => sum + x, 0); // 累计
+a.sort((x, y) => x - y);          // 排序，必须给比较函数
+```
+
+数组拼接用 `...`：
+
+```js
+const all = [...a, ...b];      // 两个数组接起来
+const more = [...a, 99];       // 拷一份再追加
+```
+
+遍历用 3.4 里的 `for (let i = 0; i < a.length; i++)`。
+
+### 3.7 对象
+
+对象就是 C 的 struct：一堆键值，取用点号。
+
+```js
+const user = {
+    id: 1,
+    name: "张伟",
+    salary: 42000,
+    tags: ["后端", "架构"]
+};
+
+user.name           // "张伟"
+user.tags[0]        // "后端"
+user.email          // null（不存在就是 null，不报错）
+
+user.title = "架构师";   // 新增字段
+```
+
+对象里也可以放函数，当"命名空间"用（见 3.5）。
+
+解构取字段：
+
+```js
+const { id, name } = user;
+console.log(name);        // "张伟"
+```
+
+### 3.8 内置
+
+| 名称 | 用途 |
+|---|---|
+| `console.log(x, y)` | 打印到服务端日志 |
+| `JSON.stringify(obj)` | 对象转字符串 |
+| `JSON.parse(str)` | 字符串转对象，失败返回 `null` |
+| `Math.round/floor/ceil/abs/max/min/random` | 数学 |
+| `Number(x)` / `String(x)` | 类型转换 |
+| `Array.isArray(x)` | 判断是不是数组 |
+| `Object.keys(obj)` | 取所有键，返回数组 |
+
+日期没有专门类型：SQL 的 `timestamp` 取回来就是字符串，取日期部分用 `substring(0, 10)`。
+
+## 四、宿主 API
+
+### 4.1 `Request`
+
+| 成员 | 类型 | 示例 |
+|---|---|---|
+| `Method` | 字符串 | `"GET"` / `"POST"` |
+| `Path` | 字符串 | `"/app/api/employees"` |
+| `Query` | 对象 | `{ page: "2" }`，**值都是字符串** |
+| `Headers` | 对象 | `{ "content-type": "application/json" }`，键是小写 |
+| `Body` | 字符串 | 原始请求体 |
+| `BodyJSON()` | 函数 | 解析 JSON，失败返回 `null` |
+| `Int(name, def)` | 函数 | 取整数参数，缺失或非法返回 `def` |
+
+```js
+const page = Request.Int("page", 1);
+const body = Request.BodyJSON();
+if (body === null) {
+    Response.Fail(400, "body 不是合法 JSON");
+    return;
+}
+```
+
+### 4.2 `Response`
+
+| 方法 | 说明 |
+|---|---|
+| `Json(v)` | 返回 JSON，`Content-Type` 自动设好 |
+| `Text(s)` | 返回纯文本 |
+| `Ok(v)` | 等价 `Json(v)`，状态 200 |
+| `Fail(code, msg)` | 状态码 + `{ "error": msg }` |
+| `Status(code)` | 只设状态码 |
+| `Header(k, v)` | 设响应头 |
+| `Write(s)` | 追加原始内容 |
+
+```js
+Response.Ok({ rows: rows });           // 200 + JSON
+Response.Fail(404, "not found");       // 404 + {"error":"not found"}
+Response.Status(201);                  // 只改状态码，内容还要自己写
+```
+
+### 4.3 `db`
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `db.query(sql, ...params)` | 对象数组 | 查询，占位符是 `?` |
+| `db.one(sql, ...params)` | 对象或 `null` | 只要第一行 |
+| `db.exec(sql, ...params)` | 数字 | 写操作，返回影响行数 |
+| `db.try(sql, ...params)` | `[结果, 错误]` | 不抛错，用返回值判断 |
+
+**读用 `query`，写用 `try`**：查询出错通常是 SQL 写错了（bug，该 500 暴露出来），
+写入出错通常是数据冲突（业务，该返回 409 让人重试）。
+
+**不需要 try/catch** —— 所有可预期的失败都有返回值版本：
+
+| 失败场景 | 怎么拿到 |
+|---|---|
+| SQL 失败（唯一约束、外键不存在、语法错误） | `const [r, err] = db.try(...)`，`err.code` 是 SQLSTATE |
+| 查不到行 | `db.one` 返回 `null` |
+| 请求体不是合法 JSON | `Request.BodyJSON()` 返回 `null` |
+| 字符串解析失败 | `JSON.parse(str)` 返回 `null` |
+| 数字转换失败 | `Number(x)` 返回 `NaN` |
+
+```js
+const rows = db.query("select id, name from employees where dept_id = ?", 1);
+const one = db.one("select * from employees where id = ?", 5);
+const n = db.exec("update employees set active = ? where id = ?", false, 5);
+
+const [res, err] = db.try("insert into departments (name) values (?)", "研发部");
+if (err !== null) {
+    Response.Fail(409, err.text);
+    return;
+}
+```
+
+`err` 是 `null` 或者一个对象，有两个字段：
+
+- `err.text`：错误说明
+- `err.code`：SQLSTATE，比如 `"23505"`（唯一约束冲突）
+
+### 4.4 多库
+
+默认用当前库。要指定其他库，在 URL 上带 `?db=库名`，或者用控制台已有的 `godb_db` cookie。
+
+### 4.5 `require`
+
+```js
+const util = require("./lib/util");     // 等同于 ./lib/util.js
+const lib = require("./lib");           // 找 ./lib/index.js
+```
+
+```js
+// web/lib/util.js
+const money = (n) => Number(n).toFixed(2);
+
+module.exports = { money };
+```
+
+只能引用 `web/` 内部的相对路径，`../` 出去会被拒绝。模块在每个请求里重新执行，请求之间不共享。
+
+## 五、完整示例
+
+使用 godb 自带的示例数据（`departments` / `employees`）。
+
+### 5.1 列表 + 分页
+
+`web/api/employees.js`
+
+```js
+const page = Request.Int("page", 1);
+const size = Request.Int("size", 20);
+const dept = Request.Int("dept", 0);
+
+let where = "";
+let args = [];
+if (dept > 0) {
+    where = "where dept_id = ?";
+    args = [dept];
+}
+
+const rows = db.query(
+    `select id, name, title, salary, active
+       from employees ${where}
+      order by id
+      limit ? offset ?`,
+    ...args, size, (page - 1) * size
+);
+
+const total = db.one(`select count(*) as n from employees ${where}`, ...args).n;
+
+Response.Ok({
+    page: page,
+    size: size,
+    total: total,
+    rows: rows
+});
+```
+
+```
+GET /app/api/employees?page=2&size=5&dept=1
+```
+
+### 5.2 详情
+
+`web/api/employee.js`
+
+```js
+const id = Request.Int("id", 0);
+if (id === 0) {
+    Response.Fail(400, "id required");
+    return;
+}
+
+const row = db.one(
+    `select e.id, e.name, e.title, e.salary, d.name as dept_name
+       from employees e
+       left join departments d on d.id = e.dept_id
+      where e.id = ?`,
+    id
+);
+
+if (row === null) {
+    Response.Fail(404, "not found");
+    return;
+}
+Response.Ok(row);
+```
+
+### 5.3 新增
+
+`web/api/employee-create.js`
+
+```js
+if (Request.Method !== "POST") {
+    Response.Fail(405, "method not allowed");
+    return;
+}
+
+const body = Request.BodyJSON();
+if (body === null || body.name === null) {
+    Response.Fail(422, "name required");
+    return;
+}
+
+const [row, err] = db.try(
+    `insert into employees (name, dept_id, title, salary, active)
+     values (?, ?, ?, ?, ?) returning id`,
+    body.name,
+    body.dept_id,
+    body.title,
+    body.salary,
+    true
+);
+
+if (err !== null) {
+    Response.Fail(500, err.text);
+    return;
+}
+
+Response.Status(201);
+Response.Ok({ id: row.id });
+```
+
+### 5.4 分组统计
+
+`web/api/stats.js`
+
+```js
+const rows = db.query(`
+    select d.name as dept,
+           count(e.id) as headcount,
+           coalesce(sum(e.salary), 0) as total_salary
+      from departments d
+      left join employees e on e.dept_id = d.id and e.active = true
+     group by d.id, d.name
+     order by total_salary desc
+`);
+
+const out = rows.map((r) => {
+    const n = Number(r.headcount);
+    const sum = Number(r.total_salary);
+    return {
+        dept: r.dept,
+        headcount: n,
+        totalSalary: sum,
+        avgSalary: n > 0 ? Math.round(sum / n) : 0
+    };
+});
+
+Response.Ok(out);
+```
+
+### 5.5 拆模块
+
+`web/lib/reply.js`
+
+```js
+const ok = (data) => {
+    Response.Ok(data);
+};
+
+const fail = (code, msg) => {
+    Response.Fail(code, msg);
+};
+
+module.exports = { ok, fail };
+```
+
+`web/api/departments.js`
+
+```js
+const reply = require("../lib/reply");
+
+const rows = db.query("select id, name, budget, city from departments order by id");
+reply.ok({ count: rows.length, rows: rows });
+```
+
+## 六、从 C 过来
+
+| C | gojs |
+|---|---|
+| `int x = 1;` | `let x = 1;` |
+| `const int N = 10;` | `const N = 10;` |
+| `char *s = "abc";` | `let s = "abc";` |
+| `int a[3] = {1,2,3};` | `let a = [1, 2, 3];` |
+| `struct { int id; } p;` | `let p = { id: 1 };` |
+| `p->id` | `p.id`（`->` 和 `.` 合并成一个 `.`） |
+| `printf("%d\n", x);` | `console.log(x);` |
+| `if (p == NULL)` | `if (p === null)` |
+| `if (x > 0 && y > 0)` | 一样 |
+| `x ? a : b` | 一样 |
+| `for (int i = 0; i < n; i++)` | `for (let i = 0; i < n; i++)` |
+| `while (x > 0)` | 一样 |
+| `switch / case / break` | 一样，不写 `break` 会贯穿到下一段 |
+| `#include "x.h"` | `require("./x")` |
+| `malloc` / `free` | 不需要，自动回收 |
+| 指针 / 取地址 | 没有 |
+| `sizeof` | 没有 |
+| `int` / `float` 区分 | 没有，只有一种数字 |
+
+三个容易踩的地方：
+
+1. **数字只有一种**。`1 / 2` 是 `0.5`，不是 `0`。要整除写 `Math.floor(a / b)`。
+2. **判等用 `===`**。写 `==` 会直接报错，并提示改成 `===`。
+3. **每行要分号**。不写会在那一行报错（不会自动补）。
+
+## 七、错误与排查
+
+脚本报错意味着**代码有 bug**（访问了 `null`、变量名拼错、SQL 写错）。这类错误不该被吞掉，
+它直接变成 500 + 完整堆栈，让问题暴露出来。业务上的"预期失败"用第四章的返回值判断处理。
+
+### 7.1 脚本报错的返回
+
+```json
+{
+  "error": "RuntimeError",
+  "message": "Cannot read property 'length' of null",
+  "file": "web/api/employees.js",
+  "line": 12,
+  "column": 9
+}
+```
+
+状态码 500。服务端日志同时打出调用栈：
+
+```
+[app] a1b2c3 /app/api/employees 500 3.2ms
+  RuntimeError: Cannot read property 'length' of null
+    at handle (web/api/employees.js:12:9)
+    at <top> (web/api/employees.js:1:1)
+```
+
+### 7.2 超时
+
+单次请求默认 5 秒，超时返回 500：
+
+```json
+{ "error": "TimeoutError", "message": "script exceeded 5000ms" }
+```
+
+### 7.3 常见错误
+
+| 现象 | 原因 |
+|---|---|
+| `x 未定义` | 变量没声明，或 `const`/`let` 写在下面（先声明后使用） |
+| `Cannot read property "x" of null` | 上一行的查询或取值返回了 `null`，忘了判空 |
+| `SyntaxError` 带行列 | 括号/引号没闭合，或者这一行少了分号 |
+| `gojs 不支持 ==` | 改成 `===` |
+| `gojs 不支持 function` | 改成 `const f = () => {}` |
+| 查到空数组 | 参数传错类型（字符串传给了数字列） |
+| 字段取到 `null` | 字段名拼错，注意用的是 SQL 里的别名 |
+
+## 八、限制
+
+| 限制 | 后果 | 规避 |
+|---|---|---|
+| 一切同步 | 一个请求只能串行等数据库 | 要并发就拆成多个请求，由前端并发 |
+| 5 秒超时 | 大报表跑不完 | 分批查，或者把计算压到 SQL 聚合里 |
+| **慢脚本会占表锁** | godb 是表级锁，脚本里开了事务不提交，整张表被堵 | 尽量单语句完成；必须开事务就尽快提交 |
+| 模块按请求重跑 | 每个请求都会执行模块顶层代码 | 模块顶层只放函数定义 |
+| `/app/*` 不做鉴权 | 谁能访问 8080 谁就能调你的接口 | 脚本里自己判断 `Request.Headers`；远程暴露时务必想清楚 |
+
+## 九、在控制台里看
+
+顶栏「JS 应用」页：左侧是 `web/` 下的脚本树（显示对应 URL），右侧是选中脚本的「打开 URL」按钮、最近 20 条请求（状态码、耗时）和最近一次错误的堆栈。
+
+这一页只读 —— 编辑在你自己编辑器里做，保存即生效。

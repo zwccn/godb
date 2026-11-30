@@ -22,6 +22,7 @@ import (
 	"godb/lock"
 	"godb/netsrv"
 	"godb/storage"
+	"godb/gojs"
 	"godb/syscat"
 	"godb/txn"
 	"godb/web"
@@ -129,6 +130,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer dbs.Close()
+	// JS 应用：脚本目录在 <data>/web/。建不出来只警告不退出 —— 数据库本身照常可用，
+	// 只是 /app/* 会一直 404（用户按提示建目录即可）。
+	if err := gojs.EnsureWorkspace(*dir); err != nil {
+		log.Printf("注意: 准备 gojs 脚本目录失败（/app/* 将不可用）: %v", err)
+	}
+
 	for _, w := range warns {
 		log.Printf("注意: %v", w)
 	}

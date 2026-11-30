@@ -1,0 +1,116 @@
+package gojs
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// 路径解析是 JS 应用的安全边界：脚本能读到哪个文件，完全由这里决定。
+func TestResolveScript(t *testing.T) {
+	// root 是 <数据目录>/web，不是数据目录本身 —— 期望值里带 web/ 才对得上
+	root := filepath.Join(t.TempDir(), "web")
+	mustWrite(t, filepath.Join(root, "index.js"), "Response.Text(\"hi\");")
+	mustWrite(t, filepath.Join(root, "api", "users.js"), "")
+	mustWrite(t, filepath.Join(root, "api", "user.js"), "")
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ok := []struct{ in, want string }{
+		{"", "web/index.js"},              // /app/ → index
+		{"index", "web/index.js"},         // 省略后缀
+		{"index.js", "web/index.js"},      // 带后缀
+		{"api/users", "web/api/users.js"}, // 子目录
+		{"api/users.js", "web/api/users.js"},
+		{"api//users", "web/api/users.js"}, // 重复斜杠
+		{"./api/users", "web/api/users.js"},
+	}
+	for _, c := range ok {
+		got, err := ResolveScript(root, c.in)
+		if err != nil {
+			t.Errorf("ResolveScript(%q) 意外报错: %v", c.in, err)
+			continue
+		}
+		if !strings.HasSuffix(filepath.ToSlash(got), c.want) {
+			t.Errorf("ResolveScript(%q) = %q，期望以 %q 结尾", c.in, got, c.want)
+		}
+	}
+
+	// 越界一律 403。注意 path.Clean 会把 "../x" 变成 "/x"（看起来合法），
+	// 所以必须在规范化**之前**检查原始路径。
+	forbidden := []string{
+		"../config.json",
+		"../web/index",
+		"api/../../config.json",
+		"a/../../b",
+		"..\\config.json", // 反斜杠：Windows 上会被当成目录分隔符
+	}
+	for _, c := range forbidden {
+		if _, err := ResolveScript(root, c); err != ErrForbidden {
+			t.Errorf("ResolveScript(%q) = %v，期望 ErrForbidden", c, err)
+		}
+	}
+
+	notFound := []string{"nope", "api/missing", "empty"}
+	for _, c := range notFound {
+		if _, err := ResolveScript(root, c); err != ErrNotFound {
+			t.Errorf("ResolveScript(%q) = %v，期望 ErrNotFound", c, err)
+		}
+	}
+}
+
+// 符号链接指向 web/ 外面时必须拒绝 —— 前两层检查（原始路径、拼接结果）
+// 都拦不住这种情况，只有解析真实路径后比对才行。
+func TestResolveScriptRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.js")
+	mustWrite(t, secret, "// 不该被读到")
+
+	link := filepath.Join(root, "escape.js")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("当前环境不支持创建符号链接（Windows 需要权限）: %v", err)
+	}
+
+	if _, err := ResolveScript(root, "escape"); err != ErrForbidden {
+		t.Fatalf("符号链接逃逸应返回 ErrForbidden，实际 %v", err)
+	}
+}
+
+func TestEnsureWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureWorkspace(dir); err != nil {
+		t.Fatalf("EnsureWorkspace: %v", err)
+	}
+
+	index := filepath.Join(dir, "web", "index.js")
+	b, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatalf("示例脚本没生成: %v", err)
+	}
+	if !strings.Contains(string(b), "Response.Text") {
+		t.Errorf("示例脚本内容不对: %s", b)
+	}
+
+	// 已经有了就不能覆盖 —— 用户改过的脚本被启动流程冲掉是灾难
+	mustWrite(t, index, "// 我自己的脚本")
+	if err := EnsureWorkspace(dir); err != nil {
+		t.Fatalf("第二次 EnsureWorkspace: %v", err)
+	}
+	b, _ = os.ReadFile(index)
+	if string(b) != "// 我自己的脚本" {
+		t.Errorf("已有脚本被覆盖了: %s", b)
+	}
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

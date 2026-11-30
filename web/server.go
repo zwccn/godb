@@ -92,6 +92,12 @@ func noStoreAssets(h http.Handler) http.Handler {
 func (s *Server) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/", noStoreAssets(http.FileServer(http.FS(Assets()))))
+	// JS 应用：/app/* 执行数据目录 web/ 下的脚本。
+	// 注册两个是因为 ServeMux 的 "/app/" 只管子树，精确的 "/app" 要单独挂；
+	// 前缀比 "/" 长，所以不会被静态资源兜底吃掉。
+	mux.HandleFunc("/app/", s.handleJSApp)
+	mux.HandleFunc("/app", s.handleJSApp)
+
 	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/schema", s.handleSchema)
 	mux.HandleFunc("/api/diagram", s.handleDiagram)

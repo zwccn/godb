@@ -364,11 +364,49 @@ if (err !== null) {
 - `err.text`：错误说明
 - `err.code`：SQLSTATE，比如 `"23505"`（唯一约束冲突）
 
-### 4.4 多库
+### 4.4 对象式增删改
+
+字段多了之后，拼 SQL 容易把列名和值的顺序写错 —— 而且**它不报错**，只是把值写进了错的列。
+所以增删改可以直接给对象，列名由你写的键名决定：
+
+```js
+// 插入：返回新行的 id（表有自增主键时），没有则返回 null
+const id = db.insert("topic", {
+    title: "如何入门",
+    categoryId: 5,
+    content: "……"
+});
+
+// 批量插入：返回插入的行数
+const n = db.insert("topic", [
+    { title: "第一篇", categoryId: 5 },
+    { title: "第二篇", categoryId: 5 }
+]);
+
+// 更新：返回影响的行数
+const n = db.update("topic", { title: "改过的标题" }, { id: 5 });
+
+// 删除：返回影响的行数
+const n = db.delete("topic", { id: 5 });
+```
+
+规则：
+
+| 项 | 说明 |
+|---|---|
+| 键名匹配列 | 忽略下划线和大小写：`categoryId` 匹配 `category_id`，`CategoryID` 也可以 |
+| 键名对不上任何列 | **报错**，不会静默忽略（否则拼错字段会悄悄不生效） |
+| 第三个参数（条件） | 只支持等值，多个键用 AND 连接 |
+| 条件为空对象 | **拒绝执行**，防止误把整张表删掉 |
+| 更复杂的条件 | 用 `db.exec("update topic set ... where ...", ...)` 写 SQL |
+
+写入的返回值都是「行数」，需要拿新数据时再查一次，或者用 `db.query(... returning ...)`。
+
+### 4.5 多库
 
 默认用当前库。要指定其他库，在 URL 上带 `?db=库名`，或者用控制台已有的 `godb_db` cookie。
 
-### 4.5 `require`
+### 4.6 `require`
 
 ```js
 const util = require("./lib/util");     // 等同于 ./lib/util.js

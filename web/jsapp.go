@@ -126,6 +126,26 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	in.SetTimeout(timeout)
 	in.SetCancel(func() bool { return r.Context().Err() != nil })
 
+	// require 的边界在这里定死：能读的只有 web/ 之内的文件，别的都不给。
+	// 解释器本身不碰文件系统 —— 语言层不该知道磁盘长什么样。
+	in.SetModuleLoader(func(fromFile, spec string) (string, string, error) {
+		abs, relName, err := gojs.ResolveModule(webRoot, fromFile, spec)
+		if err != nil {
+			switch {
+			case errors.Is(err, gojs.ErrNotFound):
+				return "", "", fmt.Errorf("找不到模块 %q（已按 ./x.js 与 ./x/index.js 找过）", spec)
+			case errors.Is(err, gojs.ErrForbidden):
+				return "", "", fmt.Errorf("模块路径越界：%q 超出了 web/ 目录", spec)
+			}
+			return "", "", err
+		}
+		src, err := readScript(abs)
+		if err != nil {
+			return "", "", err
+		}
+		return relName, string(src), nil
+	})
+
 	resp := newJSResponse()
 	in.Globals().Set("Request", buildRequest(r, body))
 	in.Globals().Set("Response", buildResponse(resp))

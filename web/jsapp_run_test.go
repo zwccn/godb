@@ -479,3 +479,104 @@ Response.Text(String(db.query("select v from mark_t").length));
 		t.Errorf("不存在的库应当回落默认库，实际 %d %q", rr.Code, rr.Body.String())
 	}
 }
+
+// ---- M2-09~M2-12：require 与模块 ----
+
+// 拆模块：相对路径、省略 .js、exports 两种写法、index.js 回落。
+func TestJSAppRequire(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "lib/util.js", `
+const join = (a, b) => a + "/" + b;
+const money = (n) => n.toFixed(2);
+module.exports = { join, money };
+`)
+	writeScript(t, root, "lib/index.js", `
+module.exports = { name: "lib", twice: (x) => x * 2 };
+`)
+	writeScript(t, root, "api/users.js", `
+const util = require("../lib/util");
+const lib = require("../lib");
+Response.Json({ path: util.join("a", "b"), money: util.money(3), libName: lib.name, twice: lib.twice(21) });
+`)
+
+	rr := runApp(t, s, "GET", "/app/api/users", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	want := `{"path":"a/b","money":"3.00","libName":"lib","twice":42}`
+	if got := strings.TrimSpace(rr.Body.String()); got != want {
+		t.Errorf("响应 %s，期望 %s", got, want)
+	}
+}
+
+// 越界要 403：web/ 之外的任何文件都读不到
+func TestJSAppRequireForbidden(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "escape.js", `
+const x = require("../../config.json");
+`)
+	rr := runApp(t, s, "GET", "/app/escape", "", nil)
+	if rr.Code != 500 {
+		t.Fatalf("状态 %d，期望 500（脚本里报错）", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "越界") {
+		t.Errorf("响应 %q 里没有提到越界", rr.Body.String())
+	}
+
+	// 不带 ./ 的路径直接拒（没有 node_modules）
+	writeScript(t, root, "bare.js", `const x = require("lodash");`)
+	rr = runApp(t, s, "GET", "/app/bare", "", nil)
+	if !strings.Contains(rr.Body.String(), "只支持相对路径") {
+		t.Errorf("裸模块名的响应是 %q", rr.Body.String())
+	}
+}
+
+// 模块缓存按请求隔离：两个请求之间模块里的 let 不共享
+func TestJSAppModuleCachePerRequest(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "lib/counter.js", `
+let n = 0;
+const bump = () => { n = n + 1; return n; };
+module.exports = { bump };
+`)
+	writeScript(t, root, "twice.js", `
+const c = require("./lib/counter");
+const a = c.bump();
+const b = c.bump();
+const again = require("./lib/counter").bump();
+Response.Text(a + "," + b + "," + again);
+`)
+
+	for i := 0; i < 2; i++ {
+		rr := runApp(t, s, "GET", "/app/twice", "", nil)
+		if got := strings.TrimSpace(rr.Body.String()); got != "1,2,3" {
+			t.Errorf("第 %d 次请求得到 %q，期望 1,2,3（同一次运行内模块只执行一次）", i+1, got)
+		}
+	}
+}
+
+// 循环依赖不死循环：拿到的是半成品 exports
+func TestJSAppCircularRequire(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "lib/a.js", `
+const b = require("./b");
+module.exports = { name: "a", hasB: b !== null, bName: b.name ?? null };
+`)
+	writeScript(t, root, "lib/b.js", `
+const a = require("./a");
+module.exports = { name: "b", aName: a.name ?? null };
+`)
+	writeScript(t, root, "circ.js", `
+const a = require("./lib/a");
+const b = require("./lib/b");
+Response.Json({ aName: a.name, bName: b.name, bSawA: b.aName });
+`)
+
+	rr := runApp(t, s, "GET", "/app/circ", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), `"aName":"a"`) {
+		t.Errorf("响应是 %q", rr.Body.String())
+	}
+}

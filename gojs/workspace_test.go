@@ -1,6 +1,7 @@
 package gojs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,5 +113,58 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// ---- M2-09 / M2-10：require 的路径解析 ----
+
+func TestResolveModule(t *testing.T) {
+	dir := t.TempDir()
+	root := WebRoot(dir)
+	mustWrite(t, filepath.Join(root, "lib", "util.js"), "module.exports = {};")
+	mustWrite(t, filepath.Join(root, "lib", "index.js"), "module.exports = {};")
+	mustWrite(t, filepath.Join(root, "api", "users.js"), "")
+	mustWrite(t, filepath.Join(root, "index.js"), "")
+
+	cases := []struct{ from, spec, wantRel string }{
+		{"api/users.js", "../lib/util", "lib/util.js"},
+		{"api/users.js", "../lib/util.js", "lib/util.js"},
+		{"api/users.js", "../lib", "lib/index.js"},
+		{"index.js", "./lib/util", "lib/util.js"},
+		{"api/users.js", "./users.js", "api/users.js"},
+	}
+	for _, c := range cases {
+		_, rel, err := ResolveModule(root, c.from, c.spec)
+		if err != nil {
+			t.Errorf("%s require %q 失败: %v", c.from, c.spec, err)
+			continue
+		}
+		if rel != c.wantRel {
+			t.Errorf("%s require %q → %s，期望 %s", c.from, c.spec, rel, c.wantRel)
+		}
+	}
+
+	// 越界：根目录再往上就没有了
+	for _, c := range []struct{ from, spec string }{
+		{"index.js", "../x.js"},
+		{"index.js", "../../etc/passwd"},
+		{"api/users.js", "../../../x.js"},
+	} {
+		if _, _, err := ResolveModule(root, c.from, c.spec); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s require %q 的错误是 %v，期望 ErrForbidden", c.from, c.spec, err)
+		}
+	}
+
+	// 裸模块名与反斜杠一律拒
+	if _, _, err := ResolveModule(root, "index.js", "lodash"); err == nil {
+		t.Error("裸模块名应该被拒")
+	}
+	if _, _, err := ResolveModule(root, "index.js", "./a\\b"); !errors.Is(err, ErrForbidden) {
+		t.Error("反斜杠应该被判越界")
+	}
+
+	// 找不到
+	if _, _, err := ResolveModule(root, "index.js", "./nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("不存在的模块错误是 %v，期望 ErrNotFound", err)
 	}
 }

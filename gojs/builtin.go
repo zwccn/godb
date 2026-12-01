@@ -469,8 +469,71 @@ func arrayMethod(in *Interp, a *Array, name string) *Function {
 			}
 			return a, nil
 		})
+
+	// ---- M2-13 补齐 ----
+
+	case "reverse":
+		return nativeMethod("reverse", func([]Value) (Value, error) {
+			// 就地反转并返回**同一个**数组（JS 的行为是就地改，不是返回副本）
+			for i, j := 0, len(a.Items)-1; i < j; i, j = i+1, j-1 {
+				a.Items[i], a.Items[j] = a.Items[j], a.Items[i]
+			}
+			return a, nil
+		})
+	case "splice":
+		return nativeMethod("splice", func(args []Value) (Value, error) {
+			// splice(start, deleteCount, ...items)：就地删除并插入，返回被删的那些。
+			// 这是 JS 里最容易记错参数的方法，所以三个参数都按它的规则来：
+			// start 可以是负数（从末尾数），deleteCount 省略 = 删到尾。
+			n := len(a.Items)
+			start := clampIndex(argInt(args, 0, 0), n)
+			del := n - start
+			if len(args) > 1 {
+				del = argInt(args, 1, 0)
+				if del < 0 {
+					del = 0
+				}
+				if start+del > n {
+					del = n - start
+				}
+			}
+			removed := NewArray()
+			removed.Items = append(removed.Items, a.Items[start:start+del]...)
+
+			var ins []Value
+			if len(args) > 2 {
+				ins = append(ins, args[2:]...)
+			}
+			out := make([]Value, 0, n-del+len(ins))
+			out = append(out, a.Items[:start]...)
+			out = append(out, ins...)
+			out = append(out, a.Items[start+del:]...)
+			a.Items = out
+			return removed, nil
+		})
+	case "flat":
+		return nativeMethod("flat", func(args []Value) (Value, error) {
+			depth := 1
+			if len(args) > 0 && args[0].Kind() != KindNull {
+				depth = argInt(args, 0, 1)
+			}
+			out := NewArray()
+			flattenInto(out, a.Items, depth)
+			return out, nil
+		})
 	}
 	return nil
+}
+
+// flattenInto 把 items 按深度展开进 out。
+func flattenInto(out *Array, items []Value, depth int) {
+	for _, it := range items {
+		if sub, ok := it.(*Array); ok && depth > 0 {
+			flattenInto(out, sub.Items, depth-1)
+			continue
+		}
+		out.Items = append(out.Items, it)
+	}
 }
 
 // callBack 调用一个数组回调（forEach/map/filter 等），参数是 (元素, 下标, 数组)。
@@ -550,6 +613,100 @@ func stringMethod(s string, name string) *Function {
 	case "trim":
 		return nativeMethod("trim", func([]Value) (Value, error) {
 			return String(strings.TrimSpace(s)), nil
+		})
+
+	// ---- M2-14 补齐 ----
+
+	case "slice":
+		return nativeMethod("slice", func(args []Value) (Value, error) {
+			rs := []rune(s)
+			n := len(rs)
+			from := clampIndex(argInt(args, 0, 0), n)
+			to := n
+			if len(args) > 1 && args[1].Kind() != KindNull {
+				to = clampIndex(argInt(args, 1, n), n)
+			}
+			// slice 与 substring 的区别：顺序反了**不交换**，直接是空串
+			if from > to {
+				return String(""), nil
+			}
+			return String(string(rs[from:to])), nil
+		})
+	case "split":
+		return nativeMethod("split", func(args []Value) (Value, error) {
+			sep := argString(args, 0)
+			out := NewArray()
+			if sep == "" {
+				// 空分隔符 = 逐字符（按 rune，不把中文切开）
+				for _, r := range s {
+					out.Items = append(out.Items, String(string(r)))
+				}
+				return out, nil
+			}
+			for _, part := range strings.Split(s, sep) {
+				out.Items = append(out.Items, String(part))
+			}
+			return out, nil
+		})
+	case "replace":
+		return nativeMethod("replace", func(args []Value) (Value, error) {
+			// 只支持字符串替换（不做正则），且**只换第一个**，与 JS 一致。
+			// 要全换就写 replaceAll。
+			if len(args) < 2 {
+				return Null, fmt.Errorf("replace 需要两个参数：要找的、换成什么")
+			}
+			return String(strings.Replace(s, argString(args, 0), argString(args, 1), 1)), nil
+		})
+	case "replaceAll":
+		return nativeMethod("replaceAll", func(args []Value) (Value, error) {
+			if len(args) < 2 {
+				return Null, fmt.Errorf("replaceAll 需要两个参数：要找的、换成什么")
+			}
+			return String(strings.ReplaceAll(s, argString(args, 0), argString(args, 1))), nil
+		})
+	case "includes":
+		return nativeMethod("includes", func(args []Value) (Value, error) {
+			return Bool(strings.Contains(s, argString(args, 0))), nil
+		})
+	case "startsWith":
+		return nativeMethod("startsWith", func(args []Value) (Value, error) {
+			return Bool(strings.HasPrefix(s, argString(args, 0))), nil
+		})
+	case "endsWith":
+		return nativeMethod("endsWith", func(args []Value) (Value, error) {
+			return Bool(strings.HasSuffix(s, argString(args, 0))), nil
+		})
+	case "padStart", "padEnd":
+		left := name == "padStart"
+		return nativeMethod(name, func(args []Value) (Value, error) {
+			width := argInt(args, 0, 0)
+			pad := " "
+			if len(args) > 1 && args[1].Kind() != KindNull {
+				pad = argString(args, 1)
+			}
+			cur := utf8.RuneCountInString(s)
+			if width <= cur || pad == "" {
+				return String(s), nil
+			}
+			need := width - cur
+			// 填充串按需截断（"".repeat 语义），不能整段塞进去
+			padRunes := []rune(pad)
+			var b strings.Builder
+			for i := 0; i < need; i++ {
+				b.WriteRune(padRunes[i%len(padRunes)])
+			}
+			if left {
+				return String(b.String() + s), nil
+			}
+			return String(s + b.String()), nil
+		})
+	case "repeat":
+		return nativeMethod("repeat", func(args []Value) (Value, error) {
+			n := argInt(args, 0, 0)
+			if n < 0 || n > 1_000_000 {
+				return Null, fmt.Errorf("repeat 的次数必须在 0 到 1000000 之间")
+			}
+			return String(strings.Repeat(s, n)), nil
 		})
 	}
 	return nil

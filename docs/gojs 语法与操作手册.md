@@ -147,6 +147,16 @@ NaN === NaN;   // false（NaN 和谁都不等）
 1 + "2";      // "12"
 ```
 
+**可选链 `?.` 与空值合并 `??`** —— 处理"可能没有这一层"的数据，比一串 `if` 短：
+
+```js
+const name = row.user?.profile?.name;   // 任意一层是 null 就是 null，不报错
+const page = Request.Query.page ?? "1"; // 只有 null 才取右边（0 和 "" 都保留）
+```
+
+`?.` 一旦短路，**整条链都不做**：`a?.b.c.d` 在 `a` 是 null 时得到 null，
+不会因为后面那几个点而崩。它不能当赋值目标（`a?.b = 1` 会报错）。
+
 ### 3.4 控制流
 
 和 C 一样，**花括号必写**：
@@ -238,6 +248,27 @@ a.filter((x) => x > 1);           // 过滤
 a.find((x) => x === 2);           // 找第一个，找不到返回 null
 a.reduce((sum, x) => sum + x, 0); // 累计
 a.sort((x, y) => x - y);          // 排序，必须给比较函数
+a.reverse();                      // 就地反转（返回同一个数组）
+a.concat([4, 5]);                 // 拼接，返回新数组
+a.splice(1, 2, "x");              // 从下标 1 起删 2 个，插入 "x"，返回被删的
+[1, [2, [3]]].flat();             // 展开一层；flat(2) 展两层
+```
+
+字符串常用方法（下标按**字符**算，中文不会被切开）：
+
+```js
+s.length;                  // 字符数
+s.indexOf("b");            // 位置，找不到返回 -1
+s.substring(0, 10);        // 取一段（顺序反了会自动交换）
+s.slice(0, 10);            // 取一段（顺序反了给空串，和 substring 不同）
+s.split("-");              // 切成数组；split("") 逐字符
+s.replace("a", "b");       // 只换第一个；全换用 replaceAll
+s.includes("x");           // 是否包含
+s.startsWith("a") / s.endsWith("z");
+s.trim();                  // 去首尾空白
+s.toUpperCase() / s.toLowerCase();
+"5".padStart(3, "0");      // "005"；padEnd 补在右边
+"ab".repeat(3);            // "ababab"
 ```
 
 数组拼接用 `...`：
@@ -270,13 +301,25 @@ user.title = "架构师";   // 新增字段
 
 对象里也可以放函数，当"命名空间"用（见 3.5）。
 
-解构取字段（一层，支持改名；不支持嵌套）：
+解构取字段，可以改名、可以套多层、可以给默认值、可以收剩下的：
 
 ```js
 const { id, name } = user;
-const { id: userId } = user;   // 改名
+const { id: userId } = user;                       // 改名
+const { user: { profile: { name } } } = row;       // 嵌套
+const { page = 1, size = 20 } = Request.Query;     // 取不到（null）时用默认值
+const [first, ...others] = rows;                   // rest：剩下的收进数组
+const { id: uid, ...rest } = row;                  // rest：剩下的收进新对象
 const [rows, err] = db.try("insert into x (a) values (?)", 1);   // 数组，见 4.3
-console.log(name);        // "张伟"
+```
+
+默认值只在**取到 null** 时生效：`0`、`""`、`false` 都算有值，不会被替换。
+
+键名在运行时才知道时，用计算属性名：
+
+```js
+const field = "salary";
+const sort = { [field]: "desc" };      // { salary: "desc" }
 ```
 
 对象字面量可以用简写 —— `{ x }` 等价于 `{ x: x }`：
@@ -448,7 +491,20 @@ const money = (n) => Number(n).toFixed(2);
 module.exports = { money };
 ```
 
-只能引用 `web/` 内部的相对路径，`../` 出去会被拒绝。模块在每个请求里重新执行，请求之间不共享。
+只能引用 `web/` 内部的相对路径，`../` 出去会被拒绝（报"模块路径越界"）；
+不带 `./` 的裸名字（`require("lodash")`）也拒绝 —— gojs 没有 `node_modules`。
+模块在每个请求里重新执行，请求之间不共享。
+
+模块里的 `require` 以**模块自己所在目录**为基准，所以 `web/lib/a.js` 里写
+`require("./b")` 指的是 `web/lib/b.js`。同一个请求里重复 `require` 同一个文件
+只会执行一次（拿到的是同一份 `exports`）；互相 require 也不会死循环，
+后拿到的一方看到的是"还没填满的 exports"，与 Node 一致。
+
+`module.exports` 可以整体替换，也可以逐个挂：
+
+```js
+module.exports = { money, join };     // 整体替换（推荐，一眼看清导出了什么）
+```
 
 ## 五、完整示例
 

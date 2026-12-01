@@ -2317,7 +2317,11 @@ Response.Json({ rows: rows });
 ```
 
 - **语言**：gojs，15 个关键字（`let const if else for while return break continue switch case default true false null`），
-  完整 ES5.1 控制流 + 箭头函数 + 模板字符串 + 解构。一切同步，没有 Promise / async。
+  完整 ES5.1 控制流 + 箭头函数 + 模板字符串 + 解构（含 rest / 默认值 / 嵌套）+
+  可选链 `?.` + 空值合并 `??` + 展开 `...`。一切同步，没有 Promise / async。
+- **模块**：`require("./lib/util")` + `module.exports`。只能引用 `web/` 内部的相对路径
+  （`../` 出去报"模块路径越界"，裸名字报"只支持相对路径"）；模块每次请求重新执行，
+  同一请求内只执行一次，循环依赖返回半成品 exports（与 Node 一致）。
 - **宿主 API**：`Request`（Method / Path / Query / Headers / Body / BodyJSON / Int）、
   `Response`（Json / Text / Ok / Fail / Status / Header / Write）、
   `db`（query / one / exec / try / insert / update / delete）、`console`。

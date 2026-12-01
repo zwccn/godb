@@ -57,6 +57,16 @@ type Interp struct {
 
 	steps    int
 	depth    int
+
+	// ---- 模块（M2-09~M2-12）----
+	//
+	// file 是"当前正在执行哪个脚本"，require 的相对路径以它为基准；
+	// modules 是模块缓存，键是规范化后的相对路径。
+	// 缓存的粒度就是一次运行时 —— 一请求一 Interp，所以两个请求之间
+	// 模块里的 let 变量不共享（这正是 M2-11 要的行为）。
+	file    string
+	loader  func(fromFile, spec string) (file, src string, err error)
+	modules map[string]Value
 }
 
 // NewInterp 建一个解释器并装好全部内置对象。
@@ -91,8 +101,10 @@ func (in *Interp) SetTimeout(d time.Duration) {
 }
 
 // Run 执行一个已解析的程序，返回顶层最后一个表达式的值（`-run` 用来显示）。
+// Run 执行一个已经解析好的程序。
 func (in *Interp) Run(prog *Program) (Value, error) {
 	sc := newScope(nil)
+	in.bindModuleScope(sc, in.file)
 	hoist(sc, prog.Body)
 
 	var last Value = Null
@@ -122,7 +134,99 @@ func (in *Interp) RunSource(file, src string) (Value, error) {
 	if err != nil {
 		return Null, err
 	}
+	prev := in.file
+	in.file = file
+	defer func() { in.file = prev }()
 	return in.Run(prog)
+}
+
+// SetModuleLoader 装上模块加载器（宿主提供文件读写与路径安全）。
+//
+// 解释器不碰文件系统：能读哪些文件是宿主的策略（web/ 之内），
+// 语言层只负责"解析 → 执行 → 缓存 → 返回 exports"。
+func (in *Interp) SetModuleLoader(fn func(fromFile, spec string) (file, src string, err error)) {
+	in.loader = fn
+}
+
+// bindModuleScope 为一个脚本/模块的作用域绑上 require 与 module/exports。
+//
+// 顶层脚本也给 module/exports：Node 里顶层就是这么干的，而且用户把一段代码
+// 原样搬进 lib/x.js 当模块用时不会突然多一个"module 未定义"。
+func (in *Interp) bindModuleScope(sc *Scope, file string) {
+	exports := NewObject()
+	mod := NewObject()
+	mod.Set("exports", exports)
+	sc.define("module", mod, false)
+	sc.define("exports", exports, false)
+	sc.define("require", in.requireFn(file), false)
+}
+
+// requireFn 造一个绑定了"从哪个文件发起"的 require。
+//
+// 为什么要绑而不是用 in.file：模块执行期间 in.file 会变，闭包必须在创建那一刻
+// 就记住自己的基准目录，否则嵌套 require 的相对路径会算到别人头上。
+func (in *Interp) requireFn(fromFile string) *Function {
+	return NewNative("require", func(args []Value) (Value, error) {
+		spec := argString(args, 0)
+		if spec == "" {
+			return Null, fmt.Errorf("require 需要一个模块路径，比如 require(\"./lib/util\")")
+		}
+		if in.loader == nil {
+			return Null, fmt.Errorf("require 不可用：当前运行环境没有模块加载器（用 -run 跑单文件时不支持）")
+		}
+		file, src, err := in.loader(fromFile, spec)
+		if err != nil {
+			return Null, err
+		}
+		return in.loadModule(file, src)
+	})
+}
+
+// loadModule 执行一个模块并返回它的 exports。
+//
+// 循环依赖（M2-12）：exports 对象在**执行之前**就放进缓存，所以 a → b → a
+// 时第二次拿到的是半成品（此刻还是空对象），与 Node 的行为一致 —— 不会死循环。
+func (in *Interp) loadModule(file, src string) (Value, error) {
+	if in.modules == nil {
+		in.modules = map[string]Value{}
+	}
+	if v, ok := in.modules[file]; ok {
+		return v, nil
+	}
+
+	prog, err := Parse(file, src)
+	if err != nil {
+		return Null, err
+	}
+
+	sc := newScope(nil)
+	exports := NewObject()
+	mod := NewObject()
+	mod.Set("exports", exports)
+	sc.define("module", mod, false)
+	sc.define("exports", exports, false)
+	sc.define("require", in.requireFn(file), false)
+	in.modules[file] = exports // 先占坑，环就断在这里
+	hoist(sc, prog.Body)
+
+	prev := in.file
+	in.file = file
+	defer func() { in.file = prev }()
+
+	for _, s := range prog.Body {
+		c, err := in.execStmt(s, sc)
+		if err != nil {
+			return Null, err
+		}
+		if c.kind != ctrlNext {
+			break // 模块顶层的 return/break 没有意义，遇到就停（不报错，免得为了这个改解析器）
+		}
+	}
+
+	// 允许整体替换：module.exports = { ... }
+	out := mod.Get("exports")
+	in.modules[file] = out
+	return out, nil
 }
 
 func (in *Interp) errf(p Pos, format string, args ...interface{}) error {
@@ -265,44 +369,93 @@ func (in *Interp) execBlock(b *Block, parent *Scope) (ctrl, error) {
 }
 
 // execDestruct 执行解构声明。
+//
+// 绑定是递归的：一个模式对应一个值，模式里的每一项再从值里取下一层。
+// 取不到就给 null（不是报错）—— `const [a] = maybeNull` 和
+// `const { x } = row`（行里没这个字段）都靠这条：脚本层拿到的永远是
+// "值是 null"而不是"程序崩了"，判断留给脚本自己写。
 func (in *Interp) execDestruct(d *DestructDecl, sc *Scope) error {
 	src, err := in.eval(d.Init, sc)
 	if err != nil {
 		return err
 	}
+	isConst := d.Kind == "const"
+
+	// bind 负责"把名字写进当前作用域"：hoist 已经声明过（TDZ 占位），
+	// 这里只是把值填进去并把 inited 打开。
 	bind := func(name string, v Value) {
-		if name == "" {
-			return // 数组解构里的空位
-		}
 		if b, ok := sc.vars[name]; ok {
 			b.val = v
 			b.inited = true
+			b.constant = isConst
 			return
 		}
-		sc.define(name, v, d.Kind == "const")
+		sc.define(name, v, isConst)
 	}
+	return in.bindPattern(d.Pat, src, sc, bind)
+}
 
-	if d.Array {
-		// 数组解构：取下标。源不是数组时按"没有第 i 个"处理（给 null），
-		// 而不是崩一个"不能解构"—— 这对 `const [a, b] = maybeNull` 更友好。
-		arr, isArr := src.(*Array)
-		for i, name := range d.Names {
-			var v Value = Null
-			if isArr && i < arr.Len() {
-				v = arr.Items[i]
+// bindPattern 按模式取值并交给 bind。
+func (in *Interp) bindPattern(p *Pattern, v Value, sc *Scope, bind func(string, Value)) error {
+	switch p.Kind {
+	case PatIdent:
+		out := v
+		if isNullish(out) && p.Default != nil {
+			// 默认值只在"取到的是 null"时生效，和 JS 的 ?? 口径一致
+			dv, err := in.eval(p.Default, sc)
+			if err != nil {
+				return err
 			}
-			bind(name, v)
+			out = dv
 		}
-		return nil
-	}
+		bind(p.Name, out)
 
-	obj, isObj := src.(*Object)
-	for i, key := range d.Keys {
-		var v Value = Null
-		if isObj {
-			v = obj.Get(key)
+	case PatArray:
+		arr, isArr := v.(*Array)
+		for i, el := range p.Elems {
+			if el == nil {
+				continue // 空位
+			}
+			var item Value = Null
+			if isArr && i < arr.Len() {
+				item = arr.Items[i]
+			}
+			if err := in.bindPattern(el, item, sc, bind); err != nil {
+				return err
+			}
 		}
-		bind(d.Names[i], v)
+		if p.Rest != nil {
+			rest := NewArray()
+			if isArr && len(p.Elems) < arr.Len() {
+				rest.Items = append(rest.Items, arr.Items[len(p.Elems):]...)
+			}
+			bind(p.Rest.Name, rest)
+		}
+
+	case PatObject:
+		obj, isObj := v.(*Object)
+		used := map[string]bool{}
+		for i, key := range p.Keys {
+			used[key] = true
+			var item Value = Null
+			if isObj && obj.Has(key) {
+				item = obj.Get(key)
+			}
+			if err := in.bindPattern(p.Vals[i], item, sc, bind); err != nil {
+				return err
+			}
+		}
+		if p.Rest != nil {
+			rest := NewObject()
+			if isObj {
+				for _, k := range obj.Keys() {
+					if !used[k] {
+						rest.Set(k, obj.Get(k))
+					}
+				}
+			}
+			bind(p.Rest.Name, rest)
+		}
 	}
 	return nil
 }
@@ -328,11 +481,7 @@ func (in *Interp) execFor(st *For, sc *Scope) (ctrl, error) {
 				constants[n] = d.Kind == "const"
 			}
 		case *DestructDecl:
-			for _, n := range d.Names {
-				if n != "" {
-					names = append(names, n)
-				}
-			}
+			names = append(names, d.Pat.Names()...)
 		}
 		if c, err := in.execStmt(st.Init, loop); err != nil || c.kind != ctrlNext {
 			return c, err
@@ -487,6 +636,18 @@ func (in *Interp) eval(e Expr, sc *Scope) (Value, error) {
 	case *ArrayLit:
 		items := make([]Value, 0, len(x.Elems))
 		for _, el := range x.Elems {
+			if sp, ok := el.(*Spread); ok {
+				v, err := in.eval(sp.X, sc)
+				if err != nil {
+					return Null, err
+				}
+				expanded, err := spreadItems(v)
+				if err != nil {
+					return Null, in.errf(sp.Pos(), "%v", err)
+				}
+				items = append(items, expanded...)
+				continue
+			}
 			v, err := in.eval(el, sc)
 			if err != nil {
 				return Null, err
@@ -497,18 +658,30 @@ func (in *Interp) eval(e Expr, sc *Scope) (Value, error) {
 
 	case *ObjectLit:
 		obj := NewObject()
-		for i, k := range x.Keys {
+		for i := range x.Vals {
+			key := x.Keys[i]
+			if i < len(x.Computed) && x.Computed[i] != nil {
+				kv, err := in.eval(x.Computed[i], sc)
+				if err != nil {
+					return Null, err
+				}
+				key = toString(kv)
+			}
 			v, err := in.eval(x.Vals[i], sc)
 			if err != nil {
 				return Null, err
 			}
-			obj.Set(k, v)
+			obj.Set(key, v)
 		}
 		return obj, nil
+
+	case *Spread:
+		return Null, in.errf(x.Pos(), "... 只能用在数组字面量、函数实参和解构里")
 
 	case *FuncLit:
 		return &Function{
 			Params:   x.Params,
+			Rest:     x.Rest,
 			Body:     x.Body,
 			ExprBody: x.ExprBody,
 			Env:      sc,
@@ -563,23 +736,11 @@ func (in *Interp) eval(e Expr, sc *Scope) (Value, error) {
 	case *Call:
 		return in.evalCall(x, sc)
 
-	case *Member:
-		obj, err := in.eval(x.Obj, sc)
-		if err != nil {
-			return Null, err
-		}
-		return in.member(obj, x.Prop, x.Pos())
-
-	case *Index:
-		obj, err := in.eval(x.Obj, sc)
-		if err != nil {
-			return Null, err
-		}
-		key, err := in.eval(x.Key, sc)
-		if err != nil {
-			return Null, err
-		}
-		return in.index(obj, key, x.Pos())
+	case *Member, *Index:
+		// 走同一条链求值路径：`?.` 的短路要能一路传到最外层，
+		// 否则 `a?.b.c` 在 a 为空时会在 .c 上崩掉。
+		v, _, err := in.evalChain(e, sc)
+		return v, err
 	}
 	return Null, in.errf(e.Pos(), "不支持的表达式 %T", e)
 }
@@ -667,21 +828,108 @@ func (in *Interp) evalUpdate(x *Update, sc *Scope) (Value, error) {
 	return old, nil
 }
 
-func (in *Interp) evalCall(x *Call, sc *Scope) (Value, error) {
-	// 先算被调用者，再算实参（和 JS 的求值顺序一致）
-	callee, err := in.eval(x.Callee, sc)
-	if err != nil {
-		return Null, err
+// evalChain 求值"属性/调用链"上的一个环节，第二个返回值表示已被 ?. 短路。
+//
+// 为什么不能只判"接收者是 null 就返回 null"：`a?.b.c` 的语义是 a 为空时**整条链**
+// 都不做，连 `.c` 都不碰。短路信号必须一路往外传，直到某个不在这条链上的消费者
+// （赋值、实参、返回值）把它当 null。所以链上的节点在这里递归，非链节点回到 eval。
+func (in *Interp) evalChain(e Expr, sc *Scope) (Value, bool, error) {
+	switch x := e.(type) {
+	case *Member:
+		obj, skip, err := in.evalChain(x.Obj, sc)
+		if err != nil || skip {
+			return Null, skip, err
+		}
+		if x.Opt && isNullish(obj) {
+			return Null, true, nil
+		}
+		v, err := in.member(obj, x.Prop, x.Pos())
+		return v, false, err
+
+	case *Index:
+		obj, skip, err := in.evalChain(x.Obj, sc)
+		if err != nil || skip {
+			return Null, skip, err
+		}
+		if x.Opt && isNullish(obj) {
+			return Null, true, nil
+		}
+		key, err := in.eval(x.Key, sc)
+		if err != nil {
+			return Null, false, err
+		}
+		v, err := in.index(obj, key, x.Pos())
+		return v, false, err
+
+	case *Call:
+		callee, skip, err := in.evalChain(x.Callee, sc)
+		if err != nil || skip {
+			return Null, skip, err
+		}
+		if x.Opt && isNullish(callee) {
+			return Null, true, nil
+		}
+		args, err := in.evalArgs(x.Args, sc)
+		if err != nil {
+			return Null, false, err
+		}
+		v, err := in.call(callee, args, x.Pos())
+		return v, false, err
 	}
-	args := make([]Value, 0, len(x.Args))
-	for _, a := range x.Args {
+
+	v, err := in.eval(e, sc)
+	return v, false, err
+}
+
+// evalArgs 求值实参表，就地展开 `...x`。
+func (in *Interp) evalArgs(list []Expr, sc *Scope) ([]Value, error) {
+	args := make([]Value, 0, len(list))
+	for _, a := range list {
+		if sp, ok := a.(*Spread); ok {
+			v, err := in.eval(sp.X, sc)
+			if err != nil {
+				return nil, err
+			}
+			expanded, err := spreadItems(v)
+			if err != nil {
+				return nil, in.errf(sp.Pos(), "%v", err)
+			}
+			args = append(args, expanded...)
+			continue
+		}
 		v, err := in.eval(a, sc)
 		if err != nil {
-			return Null, err
+			return nil, err
 		}
 		args = append(args, v)
 	}
-	return in.call(callee, args, x.Pos())
+	return args, nil
+}
+
+func (in *Interp) evalCall(x *Call, sc *Scope) (Value, error) {
+	v, _, err := in.evalChain(x, sc)
+	return v, err
+}
+
+// spreadItems 把被展开的值取成元素列表。只有数组和字符串能展开。
+func spreadItems(v Value) ([]Value, error) {
+	switch x := v.(type) {
+	case *Array:
+		return x.Items, nil
+	case String:
+		rs := []rune(string(x))
+		out := make([]Value, len(rs))
+		for i, r := range rs {
+			out[i] = String(string(r))
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("只能展开数组或字符串，这里是 %s", v.Kind())
+}
+
+// isNullish 判断"空"：gojs 只有 null 一种空值。
+func isNullish(v Value) bool {
+	return v == nil || v.Kind() == KindNull
 }
 
 // call 调用一个值。
@@ -722,6 +970,14 @@ func (in *Interp) call(f Value, args []Value, pos Pos) (Value, error) {
 			v = args[i]
 		}
 		fnScope.define(name, v, false)
+	}
+	// `...rest` 收下其余实参（可能是空数组，不会是 null）
+	if fn.Rest != "" {
+		rest := NewArray()
+		if len(args) > len(fn.Params) {
+			rest.Items = append(rest.Items, args[len(fn.Params):]...)
+		}
+		fnScope.define(fn.Rest, rest, false)
 	}
 
 	var out Value

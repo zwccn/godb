@@ -71,13 +71,22 @@ type ArrayLit struct {
 
 // ObjectLit 是对象字面量。KeyPos 与 Keys 一一对应，用于「键重复」这类报错。
 //
-// M1 只支持 `{ name: expr }` 和 `{ "名字": expr }`。`{x}` 简写与 `{[k]:v}`
-// 计算属性名是 M2-08。
+// 支持 `{ name: expr }`、`{ "名字": expr }`、`{ x }` 简写，以及 M2-08 的
+// 计算属性名 `{ [k]: v }` —— 后者 Computed[i] 非 nil，Keys[i] 是空串。
 type ObjectLit struct {
 	node
-	Keys   []string
-	KeyPos []Pos
-	Vals   []Expr
+	Keys     []string
+	KeyPos   []Pos
+	Vals     []Expr
+	Computed []Expr // 与 Keys 一一对应；非 nil 表示这个键是算出来的
+}
+
+// Spread 是展开：数组字面量里的 `...a`、实参里的 `...a`。
+//
+// 对象展开不做（用 Object.assign），这是设计文档里定死的边界。
+type Spread struct {
+	node
+	X Expr
 }
 
 // FuncLit 是箭头函数 —— 这是 gojs 唯一的函数写法。
@@ -90,6 +99,8 @@ type FuncLit struct {
 	node
 	Params   []string
 	ParamPos []Pos
+	Rest     string // 非空表示参数表末尾是 `...rest`
+	RestPos  Pos
 	Body     []Stmt // 花括号体
 	ExprBody Expr   // 单表达式体
 }
@@ -137,25 +148,28 @@ type Assign struct {
 
 // ---- 访问与调用 ----
 
-// Call 是函数调用。
+// Call 是函数调用。Opt 为 true 表示 `f?.()`。
 type Call struct {
 	node
 	Callee Expr
 	Args   []Expr
+	Opt    bool
 }
 
-// Member 是点访问 `a.b`。
+// Member 是点访问 `a.b`。Opt 为 true 表示 `a?.b`。
 type Member struct {
 	node
 	Obj  Expr
 	Prop string
+	Opt  bool
 }
 
-// Index 是下标访问 `a[b]`。
+// Index 是下标访问 `a[b]`。Opt 为 true 表示 `a?.[b]`。
 type Index struct {
 	node
 	Obj Expr
 	Key Expr
+	Opt bool
 }
 
 // Seq 是逗号表达式 `a, b`（只出现在 for 的初始化和步进里）。
@@ -190,15 +204,122 @@ type VarDecl struct {
 // 为什么它必须在 M1 而不在 M2：gojs 没有 try/catch，「失败用返回值判断」的
 // 主力写法就是 `const [row, err] = db.try(...)`。没有数组解构，这条规则就没法用。
 //
-// 只支持**一层**：`{ a: { b } }` 会报错。嵌套解构要递归建环境，收益却很小 ——
-// 真需要时写两行就好。
+// M2 起模式是递归结构（见 Pattern）：rest、默认值、嵌套都能表达，
+// 因为这三样是「从一行数据里取出几个字段」的日常形态，只支持一层会逼用户写一堆
+// 中间变量。
 type DestructDecl struct {
 	node
-	Kind  string   // "let" 或 "const"
-	Array bool     // true = [a, b]，false = { a, b }
-	Names []string // 目标变量名；数组解构里空串表示跳过这一位
-	Keys  []string // 对象解构的属性名（与 Names 对应），数组解构时为空
-	Init  Expr
+	Kind string // "let" 或 "const"
+	Pat  *Pattern
+	Init Expr
+}
+
+// PatKind 是解构模式的种类。
+type PatKind uint8
+
+const (
+	PatIdent  PatKind = iota // 一个变量名
+	PatArray                 // [a, b]
+	PatObject                // { a, b }
+)
+
+// Pattern 是解构模式。
+//
+// 三种节点合一而不是开接口：解构只有三个形态，且**都要在同一处递归**，
+// 拆成三个类型反而要在三处写 type switch。
+//
+//   - PatIdent：用 Name；Default 可选（`a = 1`）
+//   - PatArray：Elems（nil 元素表示跳过这一位），Rest 可选（`...rest` 必须在最后）
+//   - PatObject：Keys 与 Vals 一一对应，Rest 可选（`...rest` 必须在最后）
+type Pattern struct {
+	Kind    PatKind
+	Name    string
+	Elems   []*Pattern // PatArray
+	Keys    []string   // PatObject
+	Vals    []*Pattern // PatObject
+	Rest    *Pattern   // `...rest`，只有 PatIdent
+	Default Expr
+	Pos     Pos
+}
+
+// Names 递归收集这个模式要声明的全部变量名（按出现顺序，跳过空位）。
+func (p *Pattern) Names() []string {
+	if p == nil {
+		return nil
+	}
+	switch p.Kind {
+	case PatIdent:
+		return []string{p.Name}
+	case PatArray:
+		var out []string
+		for _, e := range p.Elems {
+			if e != nil {
+				out = append(out, e.Names()...)
+			}
+		}
+		if p.Rest != nil {
+			out = append(out, p.Rest.Names()...)
+		}
+		return out
+	case PatObject:
+		var out []string
+		for _, v := range p.Vals {
+			out = append(out, v.Names()...)
+		}
+		if p.Rest != nil {
+			out = append(out, p.Rest.Names()...)
+		}
+		return out
+	}
+	return nil
+}
+
+// String 把模式打成 S 表达式里用的形状，和 Sexpr 的其它部分保持一致。
+func (p *Pattern) String() string {
+	if p == nil {
+		return "_"
+	}
+	var s string
+	switch p.Kind {
+	case PatIdent:
+		s = p.Name
+	case PatArray:
+		parts := make([]string, 0, len(p.Elems)+1)
+		for _, e := range p.Elems {
+			if e == nil {
+				parts = append(parts, "_")
+			} else {
+				parts = append(parts, e.String())
+			}
+		}
+		if p.Rest != nil {
+			parts = append(parts, "..."+p.Rest.String())
+		}
+		s = "[" + strings.Join(parts, " ") + "]"
+	case PatObject:
+		parts := make([]string, 0, len(p.Keys)+1)
+		for i, k := range p.Keys {
+			v := p.Vals[i]
+			if v.Kind == PatIdent && v.Name == k {
+				// 简写形态：`{a}`、`{a = 1}`
+				item := k
+				if v.Default != nil {
+					item += "=" + Sexpr(v.Default)
+				}
+				parts = append(parts, item)
+			} else {
+				parts = append(parts, k+":"+v.String())
+			}
+		}
+		if p.Rest != nil {
+			parts = append(parts, "..."+p.Rest.String())
+		}
+		s = "{" + strings.Join(parts, " ") + "}"
+	}
+	if p.Default != nil {
+		s += "=" + Sexpr(p.Default)
+	}
+	return s
 }
 
 // Block 是花括号语句块。
@@ -327,14 +448,29 @@ func writeSexpr(b *strings.Builder, n Node) {
 			if i > 0 {
 				b.WriteString(" ")
 			}
-			b.WriteString(x.Keys[i])
-			b.WriteString(":")
+			if i < len(x.Computed) && x.Computed[i] != nil {
+				b.WriteString("[")
+				writeSexpr(b, x.Computed[i])
+				b.WriteString("]:")
+			} else {
+				b.WriteString(x.Keys[i])
+				b.WriteString(":")
+			}
 			writeSexpr(b, x.Vals[i])
 		}
 		b.WriteString("}")
+	case *Spread:
+		b.WriteString("...")
+		writeSexpr(b, x.X)
 	case *FuncLit:
 		b.WriteString("(fn (")
 		b.WriteString(strings.Join(x.Params, " "))
+		if x.Rest != "" {
+			if len(x.Params) > 0 {
+				b.WriteString(" ")
+			}
+			b.WriteString("..." + x.Rest)
+		}
 		b.WriteString(") ")
 		if x.ExprBody != nil {
 			writeSexpr(b, x.ExprBody)
@@ -384,7 +520,11 @@ func writeSexpr(b *strings.Builder, n Node) {
 		writeSexpr(b, x.Value)
 		b.WriteString(")")
 	case *Call:
-		b.WriteString("(call ")
+		if x.Opt {
+			b.WriteString("(?call ")
+		} else {
+			b.WriteString("(call ")
+		}
 		writeSexpr(b, x.Callee)
 		for _, a := range x.Args {
 			b.WriteString(" ")
@@ -392,11 +532,19 @@ func writeSexpr(b *strings.Builder, n Node) {
 		}
 		b.WriteString(")")
 	case *Member:
-		b.WriteString("(. ")
+		if x.Opt {
+			b.WriteString("(?.. ")
+		} else {
+			b.WriteString("(. ")
+		}
 		writeSexpr(b, x.Obj)
 		b.WriteString(" " + x.Prop + ")")
 	case *Index:
-		b.WriteString("(idx ")
+		if x.Opt {
+			b.WriteString("(?idx ")
+		} else {
+			b.WriteString("(idx ")
+		}
 		writeSexpr(b, x.Obj)
 		b.WriteString(" ")
 		writeSexpr(b, x.Key)
@@ -427,33 +575,7 @@ func writeSexpr(b *strings.Builder, n Node) {
 		b.WriteString(")")
 	case *DestructDecl:
 		b.WriteString("(" + x.Kind + " ")
-		if x.Array {
-			b.WriteString("[")
-			for i, n := range x.Names {
-				if i > 0 {
-					b.WriteString(" ")
-				}
-				if n == "" {
-					b.WriteString("_")
-				} else {
-					b.WriteString(n)
-				}
-			}
-			b.WriteString("]")
-		} else {
-			b.WriteString("{")
-			for i := range x.Names {
-				if i > 0 {
-					b.WriteString(" ")
-				}
-				if x.Keys[i] == x.Names[i] {
-					b.WriteString(x.Names[i])
-				} else {
-					b.WriteString(x.Keys[i] + ":" + x.Names[i])
-				}
-			}
-			b.WriteString("}")
-		}
+		b.WriteString(x.Pat.String())
 		b.WriteString(" ")
 		writeSexpr(b, x.Init)
 		b.WriteString(")")

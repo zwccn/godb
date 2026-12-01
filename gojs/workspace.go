@@ -2,6 +2,7 @@ package gojs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -131,6 +132,81 @@ func checkRawPath(p string) error {
 		}
 	}
 	return nil
+}
+
+// ResolveModule 把 require 的实参解析成磁盘文件（M2-09 / M2-10）。
+//
+// fromRel 是**发起 require 的那个脚本**相对 web/ 的路径（"api/users.js"），
+// spec 是实参原文（"./util"、"../lib/db.js"）。返回绝对路径与规范化后的相对名
+// （相对名用于报错定位和模块缓存键，也保证 /app 与 require 看到的是同一套名字）。
+//
+// 和 ResolveScript 的差别只有一条：这里允许 ".."，因为 web/api/x.js 引用
+// web/lib/y.js 只能这么写。但"落在 web/ 之内"这条底线一样守 —— 所以不用
+// path.Clean 一把梭（它会把 "../../etc/passwd" 悄悄夹回根目录，看着合法），
+// 而是逐段走，越界就报 403。
+func ResolveModule(webRoot, fromRel, spec string) (string, string, error) {
+	if strings.ContainsRune(spec, 0) || strings.ContainsRune(spec, '\\') {
+		return "", "", ErrForbidden
+	}
+	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+		return "", "", fmt.Errorf(
+			"gojs: require 只支持相对路径（./x 或 ../x），不支持 %q —— 没有 node_modules", spec)
+	}
+
+	// 逐段消解 ".."，越界立刻拒
+	segments := append([]string{}, splitSegs(path.Dir(path.Clean("/"+fromRel)))...)
+	for _, seg := range splitSegs(spec) {
+		switch seg {
+		case "", ".":
+		case "..":
+			if len(segments) == 0 {
+				return "", "", ErrForbidden
+			}
+			segments = segments[:len(segments)-1]
+		default:
+			segments = append(segments, seg)
+		}
+	}
+	if len(segments) == 0 {
+		return "", "", ErrNotFound
+	}
+	clean := strings.Join(segments, "/")
+
+	root, err := filepath.Abs(webRoot)
+	if err != nil {
+		return "", "", err
+	}
+
+	// 省略扩展名与目录回落，和 Node 的最小一致：./x → x.js → x/index.js
+	candidates := []string{clean}
+	if !strings.HasSuffix(clean, ".js") {
+		candidates = []string{clean + ".js", clean + "/index.js"}
+	}
+	for _, c := range candidates {
+		full := filepath.Join(root, filepath.FromSlash(c))
+		if !within(root, full) {
+			return "", "", ErrForbidden
+		}
+		st, err := os.Stat(full)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		realRoot, errRoot := filepath.EvalSymlinks(root)
+		realFull, errFull := filepath.EvalSymlinks(full)
+		if errRoot == nil && errFull == nil && !within(realRoot, realFull) {
+			return "", "", ErrForbidden
+		}
+		return full, c, nil
+	}
+	return "", "", ErrNotFound
+}
+
+func splitSegs(p string) []string {
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return nil
+	}
+	return strings.Split(p, "/")
 }
 
 // within 判断 child 是否在 root 之内（root 自身也算）。

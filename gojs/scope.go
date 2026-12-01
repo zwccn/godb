@@ -64,10 +64,8 @@ func hoist(sc *Scope, body []Stmt) {
 				sc.declare(name, d.Kind == "const")
 			}
 		case *DestructDecl:
-			for _, name := range d.Names {
-				if name != "" {
-					sc.declare(name, d.Kind == "const")
-				}
+			for _, name := range d.Pat.Names() {
+				sc.declare(name, d.Kind == "const")
 			}
 		}
 	}

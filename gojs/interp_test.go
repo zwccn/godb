@@ -963,3 +963,191 @@ func TestCallbackErrorPropagates(t *testing.T) {
 		t.Errorf("回调错误的报错是 %q", err)
 	}
 }
+
+// ---- M2-05：解构的 rest / 默认值 / 嵌套 ----
+
+func TestDestructAdvanced(t *testing.T) {
+	// rest：数组剩下的收进数组，对象剩下的收进新对象
+	wantLogs(t, `
+const [a, ...rest] = [1, 2, 3, 4];
+console.log(a, JSON.stringify(rest));
+const { id, ...others } = { id: 7, name: "张三", age: 30 };
+console.log(id, JSON.stringify(others));
+`, "1 [2,3,4]", `7 {"name":"张三","age":30}`)
+
+	// 默认值：只在取到 null 时生效，0 和 "" 都不算空
+	wantLogs(t, `
+const [x = 10, y = 20] = [1];
+console.log(x, y);
+const { p = 1, q = 2 } = { p: 0 };
+console.log(p, q);
+const [m = 5] = [null];
+console.log(m);
+`, "1 20", "0 2", "5")
+
+	// 嵌套：两层一起解
+	wantLogs(t, `
+const { user: { name, tags: [first] } } = { user: { name: "李四", tags: ["vip", "new"] } };
+console.log(name, first);
+const [[a, b], [c]] = [[1, 2], [3]];
+console.log(a, b, c);
+`, "李四 vip", "1 2 3")
+
+	// rest 拿到空数组而不是 null
+	wantLogs(t, `
+const [a, ...rest] = [1];
+console.log(rest.length, Array.isArray(rest));
+const {...all} = { k: 1 };
+console.log(JSON.stringify(all));
+`, "0 true", `{"k":1}`)
+
+	// 默认值里可以引用外层变量
+	wantLogs(t, `
+const def = 99;
+const [v = def] = [];
+console.log(v);
+`, "99")
+}
+
+// ---- M2-06：可选链与空值合并 ----
+
+func TestOptionalChain(t *testing.T) {
+	wantLogs(t, `
+const a = null;
+console.log(a?.b);
+console.log(a?.b.c.d);
+console.log(a?.[0]);
+console.log(a?.());
+`, "null", "null", "null", "null")
+
+	// 非空时照常取值
+	wantLogs(t, `
+const o = { user: { name: "张三" } };
+console.log(o?.user?.name);
+console.log(o?.missing?.name);
+console.log(o?.["user"]?.name);
+`, "张三", "null", "张三")
+
+	// 函数可选调用：f?.() 在 f 为 null 时不报错
+	wantLogs(t, `
+let f = null;
+console.log(f?.());
+f = (x) => x * 2;
+console.log(f?.(21));
+`, "null", "42")
+
+	// ??：只有 null 才取右边，0 和 "" 都保留
+	wantLogs(t, `
+console.log(0 ?? 1, "" ?? "x", null ?? "默认值", false ?? true);
+`, `0  默认值 false`)
+
+	// 短路后不再求值右边（否则会崩）
+	wantLogs(t, `
+const o = null;
+console.log(o?.f().x);
+`, "null")
+
+	// 可选链不能当赋值目标
+	err := runErr(t, `const o = null; o?.x = 1;`)
+	if !strings.Contains(err.Error(), "可选链") {
+		t.Errorf("可选链赋值 的报错是 %q", err)
+	}
+}
+
+// ---- M2-07：展开运算符 ----
+
+func TestSpread(t *testing.T) {
+	wantLogs(t, `
+const a = [1, 2];
+const b = [...a, 3, ...[4, 5]];
+console.log(JSON.stringify(b));
+console.log(Math.max(...b));
+`, "[1,2,3,4,5]", "5")
+
+	// rest 参数：多出来的实参收成数组
+	wantLogs(t, `
+const sum = (...xs) => xs.reduce((acc, x) => acc + x, 0);
+console.log(sum(1, 2, 3), sum());
+const head = (first, ...rest) => first + "/" + rest.join(",");
+console.log(head(1, 2, 3));
+`, "6 0", "1/2,3")
+
+	// 字符串可展开成字符
+	wantLogs(t, `
+console.log(JSON.stringify([..."abc"]));
+`, `["a","b","c"]`)
+
+	// 不能展开的对象要报错，而不是悄悄变成空
+	err := runErr(t, `const x = {...[1]};`)
+	if !strings.Contains(err.Error(), "...") {
+		t.Errorf("对象展开 的报错是 %q", err)
+	}
+}
+
+// ---- M2-08：计算属性名 ----
+
+func TestComputedKey(t *testing.T) {
+	wantLogs(t, `
+const k = "name";
+const o = { [k]: "张三", ["a" + "ge"]: 30, static: 1 };
+console.log(JSON.stringify(o));
+`, `{"name":"张三","age":30,"static":1}`)
+
+	wantLogs(t, `
+const i = 2;
+console.log(JSON.stringify({ [i]: i * 10 }));
+`, `{"2":20}`)
+}
+
+// ---- M2-13 / M2-14：数组与字符串方法补齐 ----
+
+func TestArrayMethodsExtra(t *testing.T) {
+	// reverse 是就地改
+	wantLogs(t, `
+const a = [1, 2, 3];
+const b = a.reverse();
+console.log(JSON.stringify(a), JSON.stringify(b), a === b);
+`, "[3,2,1] [3,2,1] true")
+
+	// splice：删 + 插，返回被删的
+	wantLogs(t, `
+const a = [1, 2, 3, 4, 5];
+const gone = a.splice(1, 2, "x", "y", "z");
+console.log(JSON.stringify(gone));
+console.log(JSON.stringify(a));
+const b = [1, 2, 3];
+b.splice(-1);
+console.log(JSON.stringify(b));
+`, `[2,3]`, `[1,"x","y","z",4,5]`, "[1,2]")
+
+	// flat：按深度展开
+	wantLogs(t, `
+console.log(JSON.stringify([1, [2, [3, [4]]]].flat()));
+console.log(JSON.stringify([1, [2, [3, [4]]]].flat(2)));
+console.log(JSON.stringify([1, [2, [3, [4]]]].flat(99)));
+`, "[1,2,[3,[4]]]", "[1,2,3,[4]]", "[1,2,3,4]")
+}
+
+func TestStringMethodsExtra(t *testing.T) {
+	wantLogs(t, `
+console.log("a-b-c".split("-").join("/"));
+console.log(JSON.stringify("".split("-")));
+console.log(JSON.stringify("中文".split("")));
+`, "a/b/c", `[""]`, `["中","文"]`)
+
+	wantLogs(t, `
+console.log("aXbXc".replace("X", "-"));
+console.log("aXbXc".replaceAll("X", "-"));
+console.log("abc".includes("b"), "abc".startsWith("a"), "abc".endsWith("c"));
+`, "a-bXc", "a-b-c", "true true true")
+
+	wantLogs(t, `
+console.log("5".padStart(3, "0"), "5".padEnd(3, "-"), "abcdef".padStart(3, "0"));
+console.log("ab".repeat(3), "abc".slice(1), "abc".slice(-2), "abc".slice(2, 1));
+`, "005 5-- abcdef", "ababab bc bc ")
+
+	// slice 的负下标与 substring 不同：顺序反了给空串，不交换
+	wantLogs(t, `
+console.log("[" + "abc".substring(2, 1) + "]", "[" + "abc".slice(2, 1) + "]");
+`, "[b] []")
+}

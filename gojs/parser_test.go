@@ -262,6 +262,13 @@ func TestParseDestruct(t *testing.T) {
 		{`const {"a-b": v} = row;`, "(const {a-b:v} row)"},
 		{"const {id: uid} = row;", "(const {id:uid} row)"},
 		{"let [a, b] = f();", "(let [a b] (call f))"},
+		// M2-05：rest、默认值、嵌套
+		{"const [a, ...rest] = f();", "(const [a ...rest] (call f))"},
+		{"const {a, ...rest} = o;", "(const {a ...rest} o)"},
+		{"const [a = 1, b = f()] = x;", "(const [a=1 b=(call f)] x)"},
+		{"const {a = 1} = o;", "(const {a=1} o)"},
+		{"const {a: {b}} = o;", "(const {a:{b}} o)"},
+		{"const [[a], {b}] = x;", "(const [[a] {b}] x)"},
 	}
 	for _, c := range cases {
 		if got := parseSrc(t, c.src); got != c.want {
@@ -269,9 +276,9 @@ func TestParseDestruct(t *testing.T) {
 		}
 	}
 
-	// 嵌套解构不支持，但要说清楚
-	for _, src := range []string{"const [[a]] = f();", "const {a: {b}} = x;"} {
-		if err := parseErr(t, src); !strings.Contains(err.Msg, "嵌套解构") {
+	// rest 必须是最后一项
+	for _, src := range []string{"const [...r, a] = f();", "const {...r, a} = o;"} {
+		if err := parseErr(t, src); !strings.Contains(err.Msg, "最后一项") {
 			t.Errorf("%q 的报错是 %q", src, err.Msg)
 		}
 	}
@@ -853,5 +860,37 @@ func TestParseDuplicateDecl(t *testing.T) {
 	err := parseErr(t, "let a = 1;\nlet a = 2;")
 	if err.Pos.Line != 2 || err.Pos.Col != 5 {
 		t.Errorf("重复声明报在 %d:%d，期望 2:5", err.Pos.Line, err.Pos.Col)
+	}
+}
+
+// ---- M2：可选链、展开、计算属性名 ----
+
+func TestParseOptionalChain(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"a?.b;", "(?.. a b)"},
+		{"a?.b.c;", "(. (?.. a b) c)"},   // 只有带 ?. 的那一段可选，外层照常
+		{"a?.[k];", "(?idx a k)"},
+		{"f?.();", "(?call f)"},
+		{"a ?? b;", "(?? a b)"},
+		{"a?.b ?? 1;", "(?? (?.. a b) 1)"},
+	}
+	for _, c := range cases {
+		if got := parseSrc(t, c.src); got != c.want {
+			t.Errorf("%q → %s，期望 %s", c.src, got, c.want)
+		}
+	}
+}
+
+func TestParseSpreadAndComputed(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"const a = [...b, 1];", "(const (a [...b 1]))"},
+		{"f(...xs);", "(call f ...xs)"},
+		{"const a = {[k]: 1};", "(const (a {[k]:1}))"},
+		{"const f = (...xs) => xs.length;", "(const (f (fn (...xs) (. xs length))))"},
+	}
+	for _, c := range cases {
+		if got := parseSrc(t, c.src); got != c.want {
+			t.Errorf("%q → %s，期望 %s", c.src, got, c.want)
+		}
 	}
 }

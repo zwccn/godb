@@ -271,6 +271,8 @@ type Function struct {
 	Params   []string
 	Body     []Stmt // 花括号体
 	ExprBody Expr   // 单表达式体
+	// Rest 非空表示参数表末尾有 `...rest`：多出来的实参收进一个数组。
+	Rest string
 	// Env 是定义时的作用域 —— 闭包就是靠它把外层变量带走的。
 	Env *Scope
 }

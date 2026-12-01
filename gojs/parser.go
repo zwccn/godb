@@ -468,104 +468,184 @@ func (p *parser) forOfGuard() error {
 
 // parseDestruct 解析解构声明，kw 已被消费。
 //
-// 数组解构允许跳过某一位（`const [, err] = pair`），对象解构允许改名
-// （`const { id: userId } = row`）。两者都不允许嵌套。
+// 模式的形态见 ast.go 的 Pattern：数组允许空位（`const [, err] = pair`）、
+// 对象允许改名（`const { id: userId } = row`）、两者都可以嵌套、
+// 都可以有默认值、末尾都可以有 `...rest`。
 func (p *parser) parseDestruct(kw Token, semi bool) (Stmt, error) {
-	d := &DestructDecl{node: node{kw.Pos}, Kind: kw.Text}
-
-	if p.at("[") {
-		d.Array = true
-		p.adv()
-		for !p.at("]") {
-			if p.isEOF() {
-				return nil, p.errf(p.cur(), "解构没有闭合，缺 ]")
-			}
-			if p.at(",") { // 空位：跳过这一位
-				d.Names = append(d.Names, "")
-				p.adv()
-				continue
-			}
-			if p.at("[") || p.at("{") {
-				return nil, p.errf(p.cur(), "嵌套解构还不支持，请先解出一层再解下一层")
-			}
-			name, err := p.wantIdent()
-			if err != nil {
-				return nil, err
-			}
-			d.Names = append(d.Names, name)
-			if !p.at(",") {
-				break
-			}
-			p.adv()
-		}
-		if _, err := p.want("]"); err != nil {
-			return nil, err
-		}
-	} else {
-		p.adv() // '{'
-		for !p.at("}") {
-			if p.isEOF() {
-				return nil, p.errf(p.cur(), "解构没有闭合，缺 }")
-			}
-			kt := p.cur()
-			var key string
-			switch kt.Kind {
-			case TokIdent, TokKeyword, TokString:
-				key = kt.Text
-			default:
-				return nil, p.unexpected(kt, "一个字段名")
-			}
-			p.adv()
-			name := key
-			if p.at(":") {
-				p.adv()
-				if p.at("[") || p.at("{") {
-					return nil, p.errf(p.cur(), "嵌套解构还不支持，请先解出一层再解下一层")
-				}
-				n, err := p.wantIdent()
-				if err != nil {
-					return nil, err
-				}
-				name = n
-			}
-			d.Keys = append(d.Keys, key)
-			d.Names = append(d.Names, name)
-			if !p.at(",") {
-				break
-			}
-			p.adv()
-		}
-		if _, err := p.want("}"); err != nil {
-			return nil, err
-		}
+	pat, err := p.parsePattern()
+	if err != nil {
+		return nil, err
 	}
 
 	// 没有初始值就没什么可解的 —— 与其留一个"全是 null"的变量，
 	// 不如在这里说清楚。
 	if !p.at("=") {
-		return nil, p.errf(p.cur(), "解构声明必须给初始值，比如 %s %s = ...", kw.Text, Sexpr(d))
+		return nil, p.errf(p.cur(), "解构声明必须给初始值，比如 %s %s = ...", kw.Text, pat.String())
 	}
 	p.adv()
 	init, err := p.parseAssign()
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range d.Names {
-		if name == "" {
-			continue // 数组解构里的空位
-		}
+	for _, name := range pat.Names() {
 		// 报错位置指到 let/const 本身：解构的名字没有单独的 token 位置
 		if err := p.declareName(name, kw.Pos); err != nil {
 			return nil, err
 		}
 	}
-	d.Init = init
+	d := &DestructDecl{node: node{kw.Pos}, Kind: kw.Text, Pat: pat, Init: init}
 	if semi {
 		if err := p.expectSemi(); err != nil {
 			return nil, err
 		}
 	}
 	return d, nil
+}
+
+// parsePattern 解析一个解构模式。
+func (p *parser) parsePattern() (*Pattern, error) {
+	t := p.cur()
+	switch {
+	case t.Is("["):
+		return p.parseArrayPattern()
+	case t.Is("{"):
+		return p.parseObjectPattern()
+	}
+	name, err := p.wantIdent()
+	if err != nil {
+		return nil, err
+	}
+	return &Pattern{Kind: PatIdent, Name: name, Pos: t.Pos}, nil
+}
+
+// parsePatternElem 解析"模式 + 可选默认值"，用于数组元素与对象取值位。
+func (p *parser) parsePatternElem() (*Pattern, error) {
+	pat, err := p.parsePattern()
+	if err != nil {
+		return nil, err
+	}
+	if p.at("=") {
+		p.adv()
+		def, err := p.parseAssign()
+		if err != nil {
+			return nil, err
+		}
+		pat.Default = def
+	}
+	return pat, nil
+}
+
+func (p *parser) parseArrayPattern() (*Pattern, error) {
+	open, _ := p.want("[")
+	pat := &Pattern{Kind: PatArray, Pos: open.Pos}
+	for !p.at("]") {
+		if p.isEOF() {
+			return nil, p.errf(p.cur(), "解构没有闭合，缺 ]")
+		}
+		if p.at(",") { // 空位：跳过这一位
+			pat.Elems = append(pat.Elems, nil)
+			p.adv()
+			continue
+		}
+		if p.at("...") {
+			p.adv()
+			rt := p.cur()
+			name, err := p.wantIdent()
+			if err != nil {
+				return nil, err
+			}
+			pat.Rest = &Pattern{Kind: PatIdent, Name: name, Pos: rt.Pos}
+			// `...rest` 必须是最后一个：后面只能跟 `]` 或一个尾逗号
+			if p.at(",") {
+				p.adv()
+			}
+			if !p.at("]") {
+				return nil, p.errf(p.cur(), "...rest 必须是解构里的最后一项")
+			}
+			break
+		}
+		el, err := p.parsePatternElem()
+		if err != nil {
+			return nil, err
+		}
+		pat.Elems = append(pat.Elems, el)
+		if !p.at(",") {
+			break
+		}
+		p.adv()
+	}
+	if _, err := p.want("]"); err != nil {
+		return nil, err
+	}
+	return pat, nil
+}
+
+func (p *parser) parseObjectPattern() (*Pattern, error) {
+	open, _ := p.want("{")
+	pat := &Pattern{Kind: PatObject, Pos: open.Pos}
+	for !p.at("}") {
+		if p.isEOF() {
+			return nil, p.errf(p.cur(), "解构没有闭合，缺 }")
+		}
+		if p.at("...") {
+			p.adv()
+			rt := p.cur()
+			name, err := p.wantIdent()
+			if err != nil {
+				return nil, err
+			}
+			pat.Rest = &Pattern{Kind: PatIdent, Name: name, Pos: rt.Pos}
+			if p.at(",") {
+				p.adv()
+			}
+			if !p.at("}") {
+				return nil, p.errf(p.cur(), "...rest 必须是解构里的最后一项")
+			}
+			break
+		}
+		kt := p.cur()
+		var key string
+		switch kt.Kind {
+		case TokIdent, TokKeyword, TokString, TokNumber:
+			key = kt.Text
+		default:
+			return nil, p.unexpected(kt, "一个字段名")
+		}
+		p.adv()
+		var val *Pattern
+		if p.at(":") {
+			p.adv()
+			v, err := p.parsePatternElem()
+			if err != nil {
+				return nil, err
+			}
+			val = v
+		} else {
+			// `{ a }` 等价于 `{ a: a }`；`{ a = 1 }` 等价于 `{ a: a = 1 }`
+			if kt.Kind != TokIdent && kt.Kind != TokKeyword {
+				return nil, p.unexpected(p.cur(), "\":\"")
+			}
+			val = &Pattern{Kind: PatIdent, Name: key, Pos: kt.Pos}
+			if p.at("=") {
+				p.adv()
+				def, err := p.parseAssign()
+				if err != nil {
+					return nil, err
+				}
+				val.Default = def
+			}
+		}
+		pat.Keys = append(pat.Keys, key)
+		pat.Vals = append(pat.Vals, val)
+		if !p.at(",") {
+			break
+		}
+		p.adv()
+	}
+	if _, err := p.want("}"); err != nil {
+		return nil, err
+	}
+	return pat, nil
 }
 
 // parseVarDeclNoSemi 解析 for 里的声明部分（不要求分号）。
@@ -751,9 +831,10 @@ func (p *parser) parseAssign() (Expr, error) {
 	default:
 		return left, nil
 	}
-	switch left.(type) {
-	case *Ident, *Member, *Index:
-	default:
+	if !assignable(left) {
+		if isOptionalChain(left) {
+			return nil, p.errf(op, "不能给可选链赋值 —— ?. 左边可能为空，请先判断非空再赋值")
+		}
 		return nil, p.errf(op, "赋值左边必须是变量或字段，不能是 %s", Sexpr(left))
 	}
 	p.adv()
@@ -774,7 +855,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	if t.Kind == TokIdent && p.peek(1).Is("=>") {
 		p.adv() // x
 		p.adv() // =>
-		e, err := p.finishArrow(t.Pos, []string{t.Text}, []Pos{t.Pos})
+		e, err := p.finishArrow(t.Pos, []string{t.Text}, []Pos{t.Pos}, "", Pos{})
 		return e, true, err
 	}
 
@@ -790,9 +871,24 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	p.adv() // '('
 	var params []string
 	var poss []Pos
+	var rest string
+	var restPos Pos
 	for !p.at(")") {
 		if p.at("...") {
-			return nil, true, p.errf(p.cur(), "剩余参数 ...args 还没实现（M2-07），现在请固定参数个数")
+			rt := p.adv()
+			name, err := p.wantIdent()
+			if err != nil {
+				return nil, true, err
+			}
+			rest = name
+			restPos = rt.Pos
+			if p.at(",") {
+				p.adv()
+			}
+			if !p.at(")") {
+				return nil, true, p.errf(p.cur(), "...rest 必须是参数表里的最后一个")
+			}
+			break
 		}
 		pt := p.cur()
 		name, err := p.wantIdent()
@@ -816,13 +912,13 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	if _, err := p.want("=>"); err != nil {
 		return nil, true, err
 	}
-	e, err := p.finishArrow(t.Pos, params, poss)
+	e, err := p.finishArrow(t.Pos, params, poss, rest, restPos)
 	return e, true, err
 }
 
 // finishArrow 解析箭头后面的函数体（表达式或花括号块）。
-func (p *parser) finishArrow(pos Pos, params []string, poss []Pos) (Expr, error) {
-	fn := &FuncLit{node: node{pos}, Params: params, ParamPos: poss}
+func (p *parser) finishArrow(pos Pos, params []string, poss []Pos, rest string, restPos Pos) (Expr, error) {
+	fn := &FuncLit{node: node{pos}, Params: params, ParamPos: poss, Rest: rest, RestPos: restPos}
 	if p.at("{") {
 		open, _ := p.want("{")
 		p.pushScope()
@@ -987,9 +1083,26 @@ func (p *parser) parseUnary() (Expr, error) {
 }
 
 func assignable(e Expr) bool {
-	switch e.(type) {
-	case *Ident, *Member, *Index:
+	switch x := e.(type) {
+	case *Ident:
 		return true
+	case *Member:
+		return !x.Opt
+	case *Index:
+		return !x.Opt
+	}
+	return false
+}
+
+// isOptionalChain 判断表达式链上是否有 ?.（用于把"给可选链赋值"报成一句人话）。
+func isOptionalChain(e Expr) bool {
+	switch x := e.(type) {
+	case *Member:
+		return x.Opt || isOptionalChain(x.Obj)
+	case *Index:
+		return x.Opt || isOptionalChain(x.Obj)
+	case *Call:
+		return x.Opt || isOptionalChain(x.Callee)
 	}
 	return false
 }
@@ -1013,6 +1126,36 @@ func (p *parser) parsePostfix() (Expr, error) {
 			}
 			p.adv()
 			x = &Member{node: node{t.Pos}, Obj: x, Prop: prop.Text}
+
+		case t.Is("?."):
+			// 可选链：三种形态 `a?.b`、`a?.[k]`、`a?.(...)`
+			p.adv()
+			switch {
+			case p.at("("):
+				open, _ := p.want("(")
+				args, err := p.parseArgs()
+				if err != nil {
+					return nil, err
+				}
+				x = &Call{node: node{open.Pos}, Callee: x, Args: args, Opt: true}
+			case p.at("["):
+				open, _ := p.want("[")
+				key, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.want("]"); err != nil {
+					return nil, err
+				}
+				x = &Index{node: node{open.Pos}, Obj: x, Key: key, Opt: true}
+			default:
+				prop := p.cur()
+				if prop.Kind != TokIdent && prop.Kind != TokKeyword {
+					return nil, p.unexpected(prop, "属性名")
+				}
+				p.adv()
+				x = &Member{node: node{t.Pos}, Obj: x, Prop: prop.Text, Opt: true}
+			}
 
 		case t.Is("["):
 			p.adv()
@@ -1040,9 +1183,6 @@ func (p *parser) parsePostfix() (Expr, error) {
 			p.adv()
 			x = &Update{node: node{t.Pos}, Op: t.Text, X: x}
 
-		case t.Is("?."):
-			return nil, p.errf(t, "可选链 ?. 还没实现（M2-05），请写 if (x !== null && x.y !== null) { ... }")
-
 		default:
 			return x, nil
 		}
@@ -1057,13 +1197,19 @@ func (p *parser) parseArgs() ([]Expr, error) {
 			return nil, p.errf(p.cur(), "调用没有闭合，缺 )")
 		}
 		if p.at("...") {
-			return nil, p.errf(p.cur(), "展开实参 ...args 还没实现（M2-07）")
+			st := p.adv()
+			x, err := p.parseAssign()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, &Spread{node: node{st.Pos}, X: x})
+		} else {
+			a, err := p.parseAssign()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, a)
 		}
-		a, err := p.parseAssign()
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, a)
 		if !p.at(",") {
 			break
 		}
@@ -1135,13 +1281,19 @@ func (p *parser) parseArrayLit() (Expr, error) {
 			return nil, p.errf(p.cur(), "数组不支持空位，请写 null")
 		}
 		if p.at("...") {
-			return nil, p.errf(p.cur(), "数组展开 ... 还没实现（M2-07）")
+			st := p.adv()
+			x, err := p.parseAssign()
+			if err != nil {
+				return nil, err
+			}
+			arr.Elems = append(arr.Elems, &Spread{node: node{st.Pos}, X: x})
+		} else {
+			e, err := p.parseAssign()
+			if err != nil {
+				return nil, err
+			}
+			arr.Elems = append(arr.Elems, e)
 		}
-		e, err := p.parseAssign()
-		if err != nil {
-			return nil, err
-		}
-		arr.Elems = append(arr.Elems, e)
 		if !p.at(",") {
 			break
 		}
@@ -1161,8 +1313,32 @@ func (p *parser) parseObjectLit() (Expr, error) {
 			return nil, p.errf(p.cur(), "对象没有闭合，缺 }")
 		}
 		kt := p.cur()
+		// 计算属性名 `{ [k]: v }`：键在运行时才知道，所以走另一个字段
 		if kt.Is("[") {
-			return nil, p.errf(kt, "计算属性名 {[k]: v} 还没实现（M2-08），请先拼好对象再赋值")
+			p.adv()
+			ke, err := p.parseAssign()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.want("]"); err != nil {
+				return nil, err
+			}
+			if _, err := p.want(":"); err != nil {
+				return nil, err
+			}
+			v, err := p.parseAssign()
+			if err != nil {
+				return nil, err
+			}
+			obj.Keys = append(obj.Keys, "")
+			obj.KeyPos = append(obj.KeyPos, kt.Pos)
+			obj.Vals = append(obj.Vals, v)
+			obj.Computed = append(obj.Computed, ke)
+			if !p.at(",") {
+				break
+			}
+			p.adv()
+			continue
 		}
 		var key string
 		switch kt.Kind {
@@ -1199,6 +1375,7 @@ func (p *parser) parseObjectLit() (Expr, error) {
 		obj.Keys = append(obj.Keys, key)
 		obj.KeyPos = append(obj.KeyPos, kt.Pos)
 		obj.Vals = append(obj.Vals, val)
+		obj.Computed = append(obj.Computed, nil)
 		if !p.at(",") {
 			break
 		}

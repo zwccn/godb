@@ -98,11 +98,12 @@ type TimeoutError struct {
 }
 
 func (e *TimeoutError) Error() string {
-	ms := e.Limit.Milliseconds()
-	if ms <= 0 {
-		ms = e.Limit.Microseconds() / 1000
+	// 亚毫秒的限值（测试里会设）不能显示成 "0ms" —— 那看着像没设超时。
+	// 整数除法 / 1000 会把它抹成 0，所以小于 1ms 就换单位。
+	if e.Limit >= time.Millisecond {
+		return fmt.Sprintf("script exceeded %dms", e.Limit.Milliseconds())
 	}
-	return fmt.Sprintf("script exceeded %dms", ms)
+	return fmt.Sprintf("script exceeded %dus", e.Limit.Microseconds())
 }
 
 // throwAt 构造一个带位置的运行时错误。解释器内部用。

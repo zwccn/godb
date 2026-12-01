@@ -43,6 +43,7 @@ func main() {
 	restoreTrash := flag.String("restore-trash", "", "从回收站恢复一次备份后退出：给备份目录名，或 latest 表示最新一份")
 	showVersion := flag.Bool("version", false, "打印版本信息后退出")
 	lexFile := flag.String("lex", "", "把该 .js 文件切成 token 打印后退出（调试 gojs 词法分析）")
+	parseFile := flag.String("parse", "", "把该 .js 文件解析成语法树打印后退出（调试 gojs 语法分析）")
 	flag.Parse()
 
 	if *showVersion {
@@ -52,6 +53,14 @@ func main() {
 
 	if *lexFile != "" {
 		if err := runLexDump(*lexFile); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *parseFile != "" {
+		if err := runParseDump(*parseFile); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}
@@ -358,6 +367,24 @@ func runLexDump(path string) error {
 		return fmt.Errorf("读脚本失败: %w", err)
 	}
 	out, err := gojs.DumpTokens(filepath.Base(path), string(src))
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	return nil
+}
+
+// runRestoreTrash 从回收站恢复一次备份并打印结果。恢复后需要重启服务才能看到表。
+// runParseDump 把一个 .js 文件解析成语法树打印出来（每条语句一行）。
+//
+// 和 -lex 一样是「半成品也能验」的入口：解释器还没写，但已经能看出
+// `if (!page || page < 1) { page = 1; }` 被理解成了什么形状。
+func runParseDump(path string) error {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读脚本失败: %w", err)
+	}
+	out, err := gojs.DumpAST(filepath.Base(path), string(src))
 	if err != nil {
 		return err
 	}

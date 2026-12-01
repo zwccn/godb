@@ -6,6 +6,7 @@
 ```
 jsconfig.json          编辑器配置（找 gojs.d.ts，开 checkJs）
 lib/reply.js           统一响应：ok / fail / fromDBError
+lib/cors.js            单个接口自己管跨域（替代全局配置）
 api/topics.js          列表 + 分页 + 搜索   GET  /app/api/topics
 api/topic.js           详情                 GET  /app/api/topic?id=3
 api/topic-create.js    新增（含事务）       POST /app/api/topic-create
@@ -70,6 +71,7 @@ web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === 
 | `db.try` + `err.code` | topic-create.js | 没有 try/catch，唯一约束冲突要靠返回值判断 |
 | `tx.rollback()` | topic-create.js | 事务里出错必须显式回滚，否则错误会串成两条 |
 | `module.exports` | lib/reply.js | 状态码和形状只写一遍 |
+| `cors.handle([...])` | lib/cors.js | 只想给一个接口开跨域时用它，别动全局配置 |
 
 ## 别踩的坑
 

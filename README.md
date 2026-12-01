@@ -2325,6 +2325,8 @@ Response.Json({ rows: rows });
 - **跨域**：设置页「允许跨域 CORS」开启后，`/app/*` 与 `/wwwroot/*` 都带 CORS 头。
   默认关；`origins` 留空 = 任意来源，带凭据时改为回显来源。预检由服务端直接答 204，
   不执行脚本；**出错响应也带头**（否则浏览器只会报"跨域被拦"，把真正的错藏起来）。
+  只想给个别接口开就不用动配置：脚本里 `Response.Header("Access-Control-Allow-Origin", ...)`
+  即可（含 `OPTIONS` 预检），现成实现见 `docs/gojs 示例工程/lib/cors.js`。
 - **模块**：`require("./lib/util")` + `module.exports`。只能引用 `web/` 内部的相对路径
   （`../` 出去报"模块路径越界"，裸名字报"只支持相对路径"）；模块每次请求重新执行，
   同一请求内只执行一次，循环依赖返回半成品 exports（与 Node 一致）。

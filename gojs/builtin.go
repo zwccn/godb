@@ -284,6 +284,32 @@ func arrayMethod(in *Interp, a *Array, name string) *Function {
 			}
 			return Number(-1), nil
 		})
+	case "includes":
+		return nativeMethod("includes", func(args []Value) (Value, error) {
+			// 和 indexOf 的差别只有一处，但很关键：includes 认为 NaN 等于 NaN
+			// （[NaN].includes(NaN) 是 true，indexOf 给 -1）。
+			want := argValue(args, 0)
+			from := 0
+			if len(args) > 1 {
+				from = argInt(args, 1, 0)
+				if from < 0 {
+					from += a.Len()
+					if from < 0 {
+						from = 0
+					}
+				}
+			}
+			for i := from; i < a.Len(); i++ {
+				if sameValueZero(a.Items[i], want) {
+					return Bool(true), nil
+				}
+			}
+			return Bool(false), nil
+		})
+	case "toString":
+		return nativeMethod("toString", func(args []Value) (Value, error) {
+			return String(a.String()), nil
+		})
 	case "join":
 		return nativeMethod("join", func(args []Value) (Value, error) {
 			sep := ","

@@ -200,3 +200,16 @@ func compoundApply(op string, old, val Value, pos Pos) (Value, error) {
 	base := strings.TrimSuffix(op, "=")
 	return binary(base, old, val, pos)
 }
+
+// sameValueZero 是 includes 用的相等判断：和 === 一样，但 NaN 等于 NaN。
+//
+// 为什么要单独一个：`[NaN].includes(NaN)` 是 true，而 `[NaN].indexOf(NaN)` 是 -1。
+// 这条差别在实际代码里会咬人（用它判断"结果里有没有 NaN"时），所以不合并成 ===。
+func sameValueZero(a, b Value) bool {
+	if strictEqual(a, b) {
+		return true
+	}
+	an, aok := a.(Number)
+	bn, bok := b.(Number)
+	return aok && bok && isNaN(float64(an)) && isNaN(float64(bn))
+}

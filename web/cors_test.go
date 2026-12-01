@@ -177,3 +177,65 @@ func TestCORSConfigRoundTrip(t *testing.T) {
 		t.Errorf("存回来的配置不对: %+v", got)
 	}
 }
+
+// 代码级跨域：全局配置关掉，脚本自己写头也能成（预检同样由脚本答）
+func TestCORSScriptLevel(t *testing.T) {
+	s, root := jsAppServer(t) // Config 为 nil，等于全局没开
+	writeScript(t, root, "partner.js", `
+const origin = Request.Headers.origin ?? "";
+if (origin === "https://partner.example.com") {
+    Response.Header("Access-Control-Allow-Origin", origin);
+    Response.Header("Vary", "Origin");
+    if (Request.Method === "OPTIONS") {
+        Response.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        Response.Header("Access-Control-Allow-Headers", "content-type");
+        Response.Status(204);
+        return;
+    }
+}
+Response.Json({ from: origin });
+`)
+	// 预检：脚本答 204 + 三个头
+	pre := corsReq(t, s, "OPTIONS", "/app/partner", "https://partner.example.com", map[string]string{
+		"Access-Control-Request-Method": "POST",
+	})
+	if pre.Code != http.StatusNoContent {
+		t.Fatalf("预检状态 %d，期望 204", pre.Code)
+	}
+	if got := pre.Header().Get("Access-Control-Allow-Origin"); got != "https://partner.example.com" {
+		t.Errorf("ACAO = %q", got)
+	}
+	if got := pre.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "POST") {
+		t.Errorf("Allow-Methods = %q", got)
+	}
+
+	// 正式请求：头挂上，业务照常
+	ok := corsReq(t, s, "GET", "/app/partner", "https://partner.example.com", nil)
+	if ok.Code != 200 || ok.Header().Get("Access-Control-Allow-Origin") != "https://partner.example.com" {
+		t.Errorf("正式请求 %d，ACAO=%q", ok.Code, ok.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 别的来源：脚本不加头
+	bad := corsReq(t, s, "GET", "/app/partner", "https://evil.com", nil)
+	if bad.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("非合作方拿到了 ACAO")
+	}
+}
+
+// 全局开着的时候，脚本写的同名头要**覆盖**而不是追加 ——
+// 两个同名 ACAO 会被浏览器整条拒掉，比不设还糟
+func TestCORSScriptOverridesHost(t *testing.T) {
+	s, root := corsServer(t, config.JSCORS{Enabled: config.Bool(true)}) // 全局：任意来源 *
+	writeScript(t, root, "strict.js", `
+Response.Header("Access-Control-Allow-Origin", "https://only.example.com");
+Response.Json({ ok: 1 });
+`)
+	rr := corsReq(t, s, "GET", "/app/strict", "https://any.example.com", nil)
+	vals := rr.Header().Values("Access-Control-Allow-Origin")
+	if len(vals) != 1 {
+		t.Fatalf("ACAO 有 %d 个值 %v，浏览器会整条拒掉", len(vals), vals)
+	}
+	if vals[0] != "https://only.example.com" {
+		t.Errorf("脚本写的头没生效，实际 %q", vals[0])
+	}
+}

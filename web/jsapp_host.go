@@ -58,7 +58,14 @@ func (r *jsResponse) flush(w http.ResponseWriter) {
 	}
 	for k, vs := range r.header {
 		for _, v := range vs {
-			w.Header().Add(k, v)
+			// 用 Set 而不是 Add：脚本写的头**覆盖**宿主先设的同名头。
+			//
+			// 最典型的场景是跨域：宿主按全局配置设了 Access-Control-Allow-Origin，
+			// 某个接口想在代码里收紧/放宽成自己的值 —— Add 会让响应里出现两个
+			// 同名头，浏览器按规范直接拒绝（报"包含多个值"），比不设还糟。
+			// 脚本本来也没法靠 Set 表达多值（setHeader 用的就是 Set），
+			// 所以这里不会丢信息。
+			w.Header().Set(k, v)
 		}
 	}
 	// 脚本没指定 Content-Type 时给默认值。

@@ -1151,3 +1151,13 @@ console.log("ab".repeat(3), "abc".slice(1), "abc".slice(-2), "abc".slice(2, 1));
 console.log("[" + "abc".substring(2, 1) + "]", "[" + "abc".slice(2, 1) + "]");
 `, "[b] []")
 }
+
+// includes 与 indexOf 的唯一差别：NaN 算相等（这条会咬人，单独立个用例）
+func TestArrayIncludes(t *testing.T) {
+	wantLogs(t, `
+const a = [1, 2, 3];
+console.log(a.includes(2), a.includes(9), [NaN].includes(NaN), [NaN].indexOf(NaN));
+console.log(["a", "b"].includes("b", 2), a.includes(3, -1));
+`, "true false true -1", "false true")
+	wantLogs(t, `console.log([1, 2].toString());`, "1,2")
+}

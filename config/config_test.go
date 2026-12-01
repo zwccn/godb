@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadCreatesDefaultFile(t *testing.T) {
@@ -198,5 +199,56 @@ func TestHTTPRemoteNeedsPassword(t *testing.T) {
 	c2 := Default()
 	if err := c2.Validate(); err != nil {
 		t.Fatalf("默认配置应该合法：%v", err)
+	}
+}
+
+// 脚本运行时的开关与超时：没配过要默认开启 + 5 秒，否则老配置文件升级
+// 之后 /app/* 会莫名其妙 404。
+func TestJSAppDefaults(t *testing.T) {
+	d := Default()
+	if !d.JS.EnabledOn() {
+		t.Error("出厂应当启用 /app/*")
+	}
+	if got := d.JS.Timeout(); got != 5*time.Second {
+		t.Errorf("出厂超时 = %v，期望 5s", got)
+	}
+
+	// 零值（老配置里没有这一段）也是启用 + 5 秒
+	var zero JSApp
+	if !zero.EnabledOn() {
+		t.Error("未配置时应当按启用处理")
+	}
+	if got := zero.Timeout(); got != 5*time.Second {
+		t.Errorf("未配置超时 = %v，期望 5s", got)
+	}
+
+	// 显式关闭才算关闭
+	off := false
+	if (JSApp{Enabled: &off}).EnabledOn() {
+		t.Error("显式 false 应当关闭")
+	}
+
+	// Normalize：nil → 显式 true，0 → 5。
+	// 显式化之后配置文件里能看到 enabled，设置页也能读到这个字段。
+	c := Default()
+	c.JS = JSApp{} // 模拟老配置：整段都不存在
+	c.Normalize()
+	if c.JS.Enabled == nil {
+		t.Error("Normalize 后 Enabled 应当被显式写成 true")
+	} else if !*c.JS.Enabled {
+		t.Error("Normalize 后 Enabled 应当是 true")
+	}
+	if c.JS.TimeoutSec != 5 {
+		t.Errorf("Normalize 后 TimeoutSec = %d，期望 5", c.JS.TimeoutSec)
+	}
+
+	// 超出范围要拒
+	c.JS.TimeoutSec = 301
+	if err := c.Validate(); err == nil {
+		t.Error("超时 301 秒应当被拒绝")
+	}
+	c.JS.TimeoutSec = -1
+	if err := c.Validate(); err == nil {
+		t.Error("负超时应当被拒绝")
 	}
 }

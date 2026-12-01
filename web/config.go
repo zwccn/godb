@@ -68,6 +68,7 @@ type configResp struct {
 	Auth        authView           `json:"auth"`
 	Performance config.Performance `json:"performance"`
 	Timeouts    config.Timeouts    `json:"timeouts"`
+	JS          config.JSApp      `json:"jsapp"`
 	Runtime     runtimeView        `json:"runtime"`
 	Warnings    []string           `json:"warnings"`
 	// Timer 是计时源的实际状态：开关写着「开」不代表真的在用 TSC ——
@@ -83,6 +84,7 @@ type configReq struct {
 	Network     config.Network     `json:"network"`
 	Performance config.Performance `json:"performance"`
 	Timeouts    config.Timeouts    `json:"timeouts"`
+	JS          config.JSApp      `json:"jsapp"`
 	Auth        struct {
 		RequirePassword bool   `json:"requirePassword"`
 		User            string `json:"user"`
@@ -133,6 +135,7 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	next.Network = req.Network
 	next.Performance = req.Performance
 	next.Timeouts = req.Timeouts
+	next.JS = req.JS
 	// 缓冲池页数：0 = 用默认值，负数没意义，上限给个「别把内存吃光」的边界。
 	// 注意它**不是热配置**（缓冲池在表第一次打开时创建），改完要重启。
 	if next.Storage.BufferPoolPages < 0 {
@@ -220,6 +223,7 @@ func (s *Server) configView(r *http.Request) configResp {
 		Network:     c.Network,
 		Performance: c.Performance,
 		Timeouts:    c.Timeouts,
+		JS:          c.JS,
 		Auth: authView{
 			RequirePassword: c.Auth.RequirePassword,
 			User:            c.Auth.User,

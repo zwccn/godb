@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"godb/config"
 	"godb/gojs"
 )
 
@@ -123,5 +124,30 @@ func TestJSAppTraversalViaRouterDoesNotLeak(t *testing.T) {
 
 	if strings.Contains(rr.Body.String(), "secret") {
 		t.Fatalf("越界读到了数据目录的文件: %q", rr.Body.String())
+	}
+}
+
+// 关掉之后 /app/* 必须整体消失（404），而不是 403 —— 403 等于告诉外面
+// 「这里本来有个脚本引擎，只是关了」。
+func TestJSAppDisabledByConfig(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "index.js", `Response.Text("hi");`)
+
+	seed := config.Default()
+	off := false
+	seed.JS.Enabled = &off
+	store, err := config.Load(t.TempDir(), seed, nil)
+	if err != nil {
+		t.Fatalf("加载配置: %v", err)
+	}
+	s.Config = store
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/app/index", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	s.Routes().ServeHTTP(rr, req)
+
+	if rr.Code != 404 {
+		t.Fatalf("关闭后 /app/index → %d，期望 404（body=%q）", rr.Code, rr.Body.String())
 	}
 }

@@ -31,8 +31,21 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "500: 没有可用的库", http.StatusInternalServerError)
 		return
 	}
+	// 关掉时按 404 处理，而不是 403：这个功能整体不存在，不该让外部知道
+	// 「这里本来有个脚本引擎，只是被关了」。单元测试里 Config 是 nil（没挂
+	// 配置文件），当作启用。
+	if s.Config != nil && !s.Config.Get().JS.EnabledOn() {
+		http.Error(w, "404 not found", http.StatusNotFound)
+		return
+	}
 
+	// 取绝对路径：ResolveScript 内部会把 root 转成绝对路径再拼，如果这里留着
+	// 相对路径（-data 参数原样给的就是相对的），后面 filepath.Rel 会因为
+	// 「一个相对一个绝对」直接失败，脚本名就退化成整条绝对路径。
 	webRoot := gojs.WebRoot(s.DB.Dir())
+	if abs, err := filepath.Abs(webRoot); err == nil {
+		webRoot = abs
+	}
 	// 先去 "/app"，再去前导斜杠：这样 "/app" 和 "/app/" 都会得到空串（跑 index），
 	// "/app/api/x" 得到 "api/x"。只 TrimPrefix "/app/" 的话，请求 "/app" 会剩下
 	// "/app"，最后去找 app.js —— 明明是这个前缀的根，却报 404。

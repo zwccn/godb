@@ -7845,7 +7845,20 @@ function renderPerfPane(box, d, rt) {
   box.appendChild(setRow('每隔多少秒', numInput('setCpSeconds', d.storage.checkpointSeconds, 0, 86400), '秒'));
   box.appendChild(setRow('WAL 超过', numInput('setCpWALMB', d.storage.checkpointWalMB, 0, 65536), 'MB'));
   box.appendChild(el('div', 'set-hint',
-    '三条任一满足就落盘（刷脏页 + 轮转 WAL），填 0 关闭该条。提交时的 fsync 始终同步执行。'));
+    '三条任一满足就落盘（刷脏页 + 轮转 WAL），填 0 关闭该条。提交时的 fsync 始终同步执行。'));  /* ---- 脚本（gojs）----
+     /app/* 执行数据目录 web/ 下的 .js 脚本。这里只放开关和超时：
+     脚本内容是用户自己的文件，控制台不提供在线编辑（改了保存即生效）。 */
+  box.appendChild(el('div', 'set-sec', '脚本'));
+  const js = d.jsapp || {};
+  box.appendChild(setRow('启用 /app/*', checkInput('setJSEnabled', js.enabled !== false),
+    'data 目录 web/ 下的 .js 作为接口对外服务'));
+  box.appendChild(setRow('执行超时', numInput('setJSTimeout', js.timeoutSec || 5, 1, 300), '秒'));
+  box.appendChild(el('div', 'set-hint',
+    '脚本里的一切是同步的：db.query 直接返回结果。超时到点会中断执行并返回 500 ——'
+    + ' 死循环不会一直占着 CPU 和表锁。'
+    + ' 注意 /app/* 不做登录校验，远程开放时由脚本自己判断。'));
+
+
 }
 
 // timerLine 把后端返回的计时状态说成一句人话。
@@ -8100,6 +8113,10 @@ async function saveSettings() {
       maxConcurrent: val('setPerfMaxConc'),
       maxQueued: val('setPerfMaxQueued'),
       highResTimer: document.getElementById('setHighRes').checked,
+    },
+    jsapp: {
+      enabled: document.getElementById('setJSEnabled').checked,
+      timeoutSec: val('setJSTimeout'),
     },
     // 超时开关不在这页改（在「监控」面板），但后端是按整体替换的，
     // 不原样带回去就会把用户已开的超时清成 0。

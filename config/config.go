@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 当前配置文件的版本号。将来字段语义变化时用它做迁移。
@@ -161,6 +162,34 @@ type Timeouts struct {
 }
 
 // Config 是完整的配置文件内容。
+// JSApp 是 gojs 脚本运行时（/app/*）的配置。
+type JSApp struct {
+	// Enabled 控制 /app/* 是否可用。
+	//
+	// 用可选布尔而不是 bool：老配置文件里没有这一段，JSON 解码得到的是 false，
+	// 会让升级后的 /app/* 悄悄变成 404。nil 表示「没配过」，按开启处理 ——
+	// 只有显式写 false 才关。
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// TimeoutSec 是单次脚本执行的时间上限（秒）。
+	//
+	// 故意**不提供 0 = 不限**：脚本里的死循环会一直占着 CPU，配合表级 2PL
+	// 还会把整张表锁死。上限 300 秒也是同理 —— 再大就等于没设。
+	TimeoutSec int `json:"timeoutSec"`
+}
+
+// EnabledOn 报告用户是否启用脚本运行时（没配过 = 开）。
+func (j JSApp) EnabledOn() bool { return j.Enabled == nil || *j.Enabled }
+
+// Timeout 返回单次执行的超时。未配置时给 5 秒。
+func (j JSApp) Timeout() time.Duration {
+	sec := j.TimeoutSec
+	if sec <= 0 {
+		sec = 5
+	}
+	return time.Duration(sec) * time.Second
+}
+
 type Config struct {
 	Version     int         `json:"version"`
 	Storage     Storage     `json:"storage"`
@@ -168,6 +197,7 @@ type Config struct {
 	Auth        Auth        `json:"auth"`
 	Performance Performance `json:"performance"`
 	Timeouts    Timeouts    `json:"timeouts"`
+	JS          JSApp       `json:"jsapp"`
 }
 
 // Default 返回出厂默认值。
@@ -199,6 +229,10 @@ func Default() Config {
 			// 「0 = 不限」两档，上限只负责挡住明显的异常流量。
 			MaxQueued:    10000,
 			HighResTimer: Bool(true),
+		},
+		JS: JSApp{
+			Enabled:    Bool(true),
+			TimeoutSec: 5,
 		},
 		Timeouts: Timeouts{
 			// 四个超时出厂全部「不限」：它们都是「主动回滚别人事务」或
@@ -247,6 +281,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.CheckpointWALMB < 0 || c.Storage.CheckpointWALMB > 65536 {
 		return fmt.Errorf("「WAL 超过多少 MB 落盘」必须在 0 到 65536 之间")
+	}
+
+	// 脚本超时：0 允许（Normalize 会补成 5），但不能为负，也不能大到等于没设。
+	if c.JS.TimeoutSec < 0 || c.JS.TimeoutSec > 300 {
+		return fmt.Errorf("「脚本执行超时」必须在 0 到 300 秒之间（0 = 用默认 5 秒）")
 	}
 
 	if c.Performance.MaxConcurrent < 0 || c.Performance.MaxConcurrent > 10000 {
@@ -314,6 +353,18 @@ func checkPort(label string, p int) error {
 
 // Normalize 补齐零值字段并去掉空白。
 func (c *Config) Normalize() {
+	// 脚本运行时：老配置文件里没有这一段，补成显式的「启用 + 5 秒」。
+	//
+	// 为什么要把 nil 写成 true 而不是留着 nil：nil 在 /api/config 的 JSON 里
+	// 会被 omitempty 跳过，设置页拿不到这个字段，用户看配置文件也看不出
+	// /app/* 到底开没开。显式化之后「文件里写了什么 = 实际在跑什么」。
+	if c.JS.Enabled == nil {
+		c.JS.Enabled = Bool(true)
+	}
+	if c.JS.TimeoutSec <= 0 {
+		c.JS.TimeoutSec = 5
+	}
+
 	if c.Version <= 0 {
 		c.Version = 1 // 没有版本号的都是 v1，走下面的迁移
 	}

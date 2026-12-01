@@ -1054,9 +1054,13 @@ try {
     </div>
   </div>
   <div class="set-body">
-    <div class="set-inner">
-      <div id="jsfileNotice" class="set-warn hidden"></div>
-      <textarea id="jsfileEditor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <!-- 编辑器在上、提示条在下：错误出现/消失时只改变编辑器的高度，
+         代码不会整体往下跳（提示条放上面时，每次报错都会把正在看的行推走）。 -->
+    <div class="set-inner jsf-inner">
+      <div class="jsf-editor">
+        <textarea id="jsfileEditor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </div>
+      <div id="jsfileNotice" class="set-warn jsf-notice hidden"></div>
     </div>
   </div>
 </section>

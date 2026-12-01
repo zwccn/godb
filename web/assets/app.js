@@ -8565,15 +8565,29 @@ function renderJSFileMeta() {
   el2.classList.toggle('jsf-dirty', !!jsfile.dirty);
 }
 
+// 提示条出现/消失会改变编辑器的高度，CodeMirror 不会自己知道，
+// 得让它重新量一次（否则可见行数算错、滚动到不了最后一行）。
+// 放在 rAF 里：等这一帧的布局落定再量。
+function refreshJSFileEditor() {
+  if (!jsfileCM) return;
+  requestAnimationFrame(() => {
+    if (jsfileCM) jsfileCM.refresh();
+  });
+}
+
 function showJSFileNotice(msg, kind) {
+  const wasHidden = jsfileNotice.classList.contains('hidden');
   jsfileNotice.textContent = msg;
   jsfileNotice.classList.remove('hidden');
   jsfileNotice.classList.toggle('jsf-ok', kind === 'ok');
+  if (wasHidden) refreshJSFileEditor();
 }
 
 function hideJSFileNotice() {
+  if (jsfileNotice.classList.contains('hidden')) return;
   jsfileNotice.classList.add('hidden');
   jsfileNotice.classList.remove('jsf-ok');
+  refreshJSFileEditor();
 }
 
 // 语法检查：只解析不执行。300ms 防抖后调用，用来边写边看红行。

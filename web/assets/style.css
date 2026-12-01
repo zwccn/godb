@@ -7322,27 +7322,31 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 
 /* 代码页要比设置页宽：860px 读代码太窄，一行从中间折断 */
 #jsfilePanel .set-inner { max-width: none; padding: 0; }
-#jsfilePanel .set-body { display: flex; flex-direction: column; }
-#jsfilePanel #jsfileNotice {
-  margin: 8px 12px 0;
-  flex: 0 0 auto;
+/* 这一页用"整页填满 + 编辑器自己滚"：外层不要再滚，否则滚动条会出现在
+   提示条旁边，滚动位置也会跟着提示条出现而变化。 */
+#jsfilePanel .set-body { overflow: hidden; }
+#jsfilePanel .jsf-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
-/* 高度算到可视区减去顶栏与提示条：CodeMirror 自己不会撑开，
-   不给高度就是 0 高（表现为"打开是空白"）。 */
-#jsfilePanel .CodeMirror {
-  flex: 1 1 auto;
-  height: calc(100vh - 116px);
+/* min-height:0 是 flex 子项能真正收缩的前提，否则内容会把容器撑破、
+   提示条被顶出可视区。 */
+#jsfilePanel .jsf-editor { flex: 1 1 auto; min-height: 0; }
+/* min-height 是兜底：万一哪天外层 flex 链断了（或某个浏览器算不出 100%），
+   编辑器也不该变成 0 高度 —— 那看起来就像"文件打不开"。 */
+#jsfilePanel .jsf-editor .CodeMirror {
+  height: 100%;
+  min-height: 320px;
   font-size: calc(12.5px * var(--fs));
 }
 
-/* 保存成功的提示条：和错误用同一个盒子，只换颜色 —— 位置不变，眼睛不用重新找 */
-#jsfilePanel #jsfileNotice.jsf-ok {
-  border-color: var(--ok);
-  background: transparent;
-  color: var(--ok-text);
+/* 提示条贴在底部：它占的高度由编辑器让出来（编辑器顶边不动），
+   所以报错时看到的代码位置不变。 */
+#jsfilePanel .jsf-notice {
+  flex: 0 0 auto;
+  margin: 6px 12px 10px;
 }
-/* 「未保存」是状态而不是错误：用正文色，别拿警示色吓人 */
-#jsfilePanel #jsfileMeta.jsf-dirty { color: var(--warn-text); }
 
 /* true / false / null 用数字色（和 JS 主题的习惯一致，也区别于关键字） */
 .cm-s-godb .cm-atom { color: var(--warn-text); }

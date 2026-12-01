@@ -7335,6 +7335,15 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   font-size: calc(12.5px * var(--fs));
 }
 
+/* 保存成功的提示条：和错误用同一个盒子，只换颜色 —— 位置不变，眼睛不用重新找 */
+#jsfilePanel #jsfileNotice.jsf-ok {
+  border-color: var(--ok);
+  background: transparent;
+  color: var(--ok-text);
+}
+/* 「未保存」是状态而不是错误：用正文色，别拿警示色吓人 */
+#jsfilePanel #jsfileMeta.jsf-dirty { color: var(--warn-text); }
+
 /* true / false / null 用数字色（和 JS 主题的习惯一致，也区别于关键字） */
 .cm-s-godb .cm-atom { color: var(--warn-text); }
 /* 单引号字符串在 gojs 里是语法错误（只认双引号），模式把它染成 cm-error，

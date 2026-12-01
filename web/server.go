@@ -128,8 +128,11 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("/api/dbs", s.handleDBs)
 	// JS 应用页：脚本清单 + 运行统计（只读，POST 只用来清空统计）
 	mux.HandleFunc("/api/jsapp", s.handleJSAppStats)
-	// 单个脚本：内容 + 符号（编辑器打开文件时用）
+	// 单个脚本：GET 取内容 + 符号；PUT 保存（只允许本机）
+	// 同一个模式只能注册一次，所以按方法在 handler 里分发。
 	mux.HandleFunc("/api/jsapp/file", s.handleJSAppFile)
+	// 只解析不执行：编辑器边打字边校验
+	mux.HandleFunc("/api/jsapp/check", s.handleJSAppCheck)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
 

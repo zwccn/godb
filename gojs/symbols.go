@@ -255,3 +255,13 @@ func ResolveFile(webRoot, rel string) (string, error) {
 	}
 	return full, nil
 }
+
+// Check 只做语法检查，不执行。
+//
+// 编辑器边打字边调它（防抖 300ms 左右）。和 ExtractSymbols 分开是为了让
+// "只想校验"的调用方不用顺带建一堆符号 —— 而且将来加了更严的检查（比如
+// 未定义变量）也能挂在这条路上，不影响符号抽取。
+func Check(file, src string) error {
+	_, err := Parse(file, src)
+	return err
+}

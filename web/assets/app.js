@@ -8277,6 +8277,16 @@ function closeJSApp() {
 
 let jsfileCM = null;
 
+// 当前打开的脚本状态。dirty 只看"改过没"，etag 用来防覆盖。
+const jsfile = {
+  path: '', etag: '', meta: '',
+  dirty: false,      // 有未保存改动
+  canEdit: false,    // 远程会话只能看
+  hasError: false,   // 最近一次检查报错（保存前要确认）
+  loading: false,    // setValue 期间屏蔽 change
+  timer: 0,          // 防抖
+};
+
 function jsHintOptions() {
   return {
     hint: (cm) => (window.GojsHint ? window.GojsHint.complete(cm) : null),
@@ -8294,15 +8304,30 @@ function ensureJSFileEditor() {
     lineWrapping: false,
     indentUnit: 2,
     tabSize: 2,
+    // 只读与否在打开文件时按 canEdit 设（远程会话只读）
     readOnly: true,
     placeholder: '（空文件）',
     hintOptions: jsHintOptions(),
-    extraKeys: { 'Ctrl-Space': 'autocomplete' },
+    extraKeys: {
+      'Ctrl-Space': 'autocomplete',
+      'Ctrl-S': () => { saveScriptFile(); return false; },
+      'Cmd-S': () => { saveScriptFile(); return false; },
+    },
   });
   // 打一个点就弹成员：`db.` / `Response.` / `fmt.`，这是补全最常用的入口
   jsfileCM.on('inputRead', (cm, ch) => {
     const t = ch.text && ch.text[0];
     if (t === '.') cm.showHint(jsHintOptions());
+  });
+  // 改动 → 标脏 + 防抖校验（300ms：边打字边验，但不至于每敲一个键发一次请求）
+  jsfileCM.on('change', () => {
+    if (!jsfile.canEdit || jsfile.loading) return;
+    if (!jsfile.dirty) {
+      jsfile.dirty = true;
+      renderJSFileMeta();
+    }
+    clearTimeout(jsfile.timer);
+    jsfile.timer = setTimeout(() => checkScriptFile(), 300);
   });
   return jsfileCM;
 }
@@ -8324,6 +8349,9 @@ function markJSFileError(lineNo) {
 }
 
 async function openScriptFile(path) {
+  // 换文件前先问一句：未保存的改动不能悄悄丢掉
+  if (jsfile.dirty && !confirm('「' + jsfile.path + '」还有未保存的改动，确定离开？')) return;
+
   toggleMonitor(false);
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsfilePanel.classList.remove('hidden');
@@ -8331,7 +8359,7 @@ async function openScriptFile(path) {
 
   document.getElementById('jsfilePath').textContent = path;
   document.getElementById('jsfileMeta').textContent = '加载中…';
-  jsfileNotice.classList.add('hidden');
+  hideJSFileNotice();
 
   let d;
   try {
@@ -8354,15 +8382,31 @@ async function openScriptFile(path) {
   }
 
   const cm = ensureJSFileEditor();
+  clearTimeout(jsfile.timer);
   clearJSFileMarks();
+  jsfile.path = d.path;
+  jsfile.etag = d.etag || '';
+  jsfile.canEdit = !!d.canEdit;
+  jsfile.dirty = false;
+  jsfile.hasError = !!d.error;
+  jsfile.meta = (d.size / 1024).toFixed(d.size < 1024 ? 2 : 1) + ' KB · '
+    + (d.mtime || '').slice(5, 19).replace('T', ' ')
+    + (jsfile.canEdit ? '' : ' · 只读（远程会话不能改脚本）');
+
+  // setValue 也会触发 change —— 用 loading 挡住，否则一打开就标脏
+  jsfile.loading = true;
+  cm.setOption('readOnly', !jsfile.canEdit);
   cm.setValue(d.content || '');
+  jsfile.loading = false;
   cm.clearHistory();
   cm.setCursor({ line: 0, ch: 0 });
-  cm.refresh();   // 面板从 hidden 变可见后必须 refresh，否则宽度算错
-
-  const kb = (d.size / 1024).toFixed(d.size < 1024 ? 2 : 1);
-  document.getElementById('jsfileMeta').textContent =
-    kb + ' KB · ' + (d.mtime || '').slice(5, 19).replace('T', ' ') + ' · 只读';
+  // 面板从 hidden 变可见后必须 refresh，否则宽度按 0 算（表现为不换行、光标错位）
+  cm.refresh();
+  renderJSFileMeta();
+  // 远程会话不能改：按钮置灰比点了没反应好
+  const saveBtn = document.getElementById('btnJSFileSave');
+  saveBtn.disabled = !jsfile.canEdit;
+  saveBtn.title = jsfile.canEdit ? '保存（Ctrl+S）' : '只读：改脚本只允许在本机操作';
 
   if (d.error) {
     markJSFileError(d.error.line);
@@ -8374,17 +8418,107 @@ async function openScriptFile(path) {
     showJSFileNotice(broken.map((m) => 'require("' + m.spec + '")：' + m.error).join('；'));
     return;
   }
-  // 光标放到第一行，方便立刻 Ctrl+Space 试补全
-  cm.focus();
+  if (jsfile.canEdit) cm.focus();
 }
 
-function showJSFileNotice(msg) {
+// 标题右侧那行：大小 · 时间 · [未保存]
+function renderJSFileMeta() {
+  const el2 = document.getElementById('jsfileMeta');
+  if (!el2) return;
+  el2.textContent = (jsfile.meta || '') + (jsfile.dirty ? ' · 未保存' : '');
+  el2.classList.toggle('jsf-dirty', !!jsfile.dirty);
+}
+
+function showJSFileNotice(msg, kind) {
   jsfileNotice.textContent = msg;
   jsfileNotice.classList.remove('hidden');
+  jsfileNotice.classList.toggle('jsf-ok', kind === 'ok');
+}
+
+function hideJSFileNotice() {
+  jsfileNotice.classList.add('hidden');
+  jsfileNotice.classList.remove('jsf-ok');
+}
+
+// 语法检查：只解析不执行。300ms 防抖后调用，用来边写边看红行。
+async function checkScriptFile() {
+  if (!jsfileCM || !jsfile.canEdit || jsfile.loading) return;
+  let r;
+  try {
+    r = await api('/api/jsapp/check', { path: jsfile.path, content: jsfileCM.getValue() });
+  } catch (e) {
+    return; // 检查失败不该打断写代码，静默即可
+  }
+  clearJSFileMarks();
+  if (r && r.ok) {
+    jsfile.hasError = false;
+    // 之前是报错、现在好了：把提示条收掉，别一直挂着旧错误
+    if (jsfileNotice.textContent.indexOf('行') >= 0) hideJSFileNotice();
+    return;
+  }
+  const e = (r && r.error) || {};
+  jsfile.hasError = true;
+  if (e.line) {
+    markJSFileError(e.line);
+    showJSFileNotice('第 ' + e.line + ' 行第 ' + e.col + ' 列：' + e.message);
+  } else {
+    showJSFileNotice('语法检查失败');
+  }
+}
+
+// 保存：先检查（有错要用户确认），PUT 带上 etag 防覆盖
+async function saveScriptFile() {
+  if (!jsfileCM || !jsfile.canEdit || !jsfile.path) return;
+  clearTimeout(jsfile.timer);
+  await checkScriptFile();
+  if (jsfile.hasError && !confirm('这个脚本现在有语法错误，保存后对应接口会一直报错。仍要保存？')) {
+    return;
+  }
+
+  let res;
+  try {
+    res = await fetch('/api/jsapp/file?path=' + encodeURIComponent(jsfile.path), {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        // 用打开/上次保存时的版本号：磁盘上被别人改过就不覆盖
+        'If-Match': jsfile.etag,
+      },
+      body: jsfileCM.getValue(),
+    });
+  } catch (e) {
+    showJSFileNotice('保存失败：' + e.message);
+    return;
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* 允许空响应 */ }
+
+  if (res.status === 409) {
+    showJSFileNotice(data.error || '文件在磁盘上被改过了，请重新打开再改');
+    return;
+  }
+  if (!res.ok) {
+    showJSFileNotice(data.error || ('保存失败：HTTP ' + res.status));
+    return;
+  }
+
+  // 保存成功：更新版本号与状态（不更新 etag 的话，下一次保存会被自己判成冲突）
+  jsfile.etag = data.etag || '';
+  jsfile.dirty = false;
+  jsfile.hasError = false;
+  hideJSFileNotice();
+  renderJSFileMeta();
+  showJSFileNotice('已保存 —— 下次请求即生效（不用重启）', 'ok');
+  if (data.hint && window.GojsHint) {
+    window.GojsHint.configure(data.hint);
+    window.GojsHint.setFile(data);
+  }
 }
 
 function closeScriptFile() {
+  if (jsfile.dirty && !confirm('还有未保存的改动，确定关闭？')) return;
   jsfilePanel.classList.add('hidden');
+  jsfile.dirty = false;
   syncTopNav();
 }
 
@@ -8510,6 +8644,7 @@ document.getElementById('btnSettings').addEventListener('click', openSettings);
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
 document.getElementById('btnJSFileClose').addEventListener('click', closeScriptFile);
+document.getElementById('btnJSFileSave').addEventListener('click', saveScriptFile);
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
   await api('/api/jsapp', { action: 'reset' });

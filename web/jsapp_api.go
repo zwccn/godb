@@ -179,6 +179,8 @@ type jsappFileView struct {
 	Symbols *gojs.FileSymbols `json:"symbols,omitempty"`
 	Modules []jsappModule     `json:"modules"`
 	Error   *jsappSyntaxError `json:"error,omitempty"`
+	// CanEdit 告诉前端"能不能改"：远程会话只读（写脚本等于让服务器执行代码）
+	CanEdit bool `json:"canEdit"`
 	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
 	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
 	Hint *jsHintView `json:"hint,omitempty"`
@@ -204,6 +206,11 @@ type jsappSyntaxError struct {
 
 // handleJSAppFile 提供 /api/jsapp/file?path=api/users.js。
 func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
+	// PUT 走保存（那条路有自己的"只允许本机"判断）
+	if r.Method == http.MethodPut {
+		s.handleJSAppSave(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -254,6 +261,7 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 		MTime:   st.ModTime().Format(time.RFC3339),
 		Modules: []jsappModule{},
 		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords},
+		CanEdit: isLocalRequest(r),
 	}
 
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)

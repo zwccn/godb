@@ -1,7 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -578,5 +582,185 @@ Response.Json({ aName: a.name, bName: b.name, bSawA: b.aName });
 	}
 	if !strings.Contains(rr.Body.String(), `"aName":"a"`) {
 		t.Errorf("响应是 %q", rr.Body.String())
+	}
+}
+
+// ---- M3-01：出网 ----
+
+// withFetch 给测试服务器挂上带出网配置的配置存储。
+func withFetch(t *testing.T, s *Server, enabled bool, hosts []string) {
+	t.Helper()
+	seed := config.Default()
+	seed.JS.Fetch = config.JSFetch{
+		Enabled:    config.Bool(enabled),
+		AllowHosts: hosts,
+	}
+	cfg, err := config.Load(t.TempDir(), seed, nil)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	s.WithConfig(cfg, nil)
+}
+
+// 没开的时候要给出"去哪儿开"，而不是 fetch 未定义
+func TestJSAppFetchDisabled(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "f.js", `
+const r = fetch("http://127.0.0.1:1/x");
+Response.Text("不应该走到这里");
+`)
+	rr := runApp(t, s, "GET", "/app/f", "", nil)
+	if rr.Code != 500 {
+		t.Fatalf("状态 %d，期望 500", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "未开启") {
+		t.Errorf("报错是 %q，期望提到未开启", rr.Body.String())
+	}
+}
+
+// 开是开了，但内网地址没白名单 → 拒（SSRF 的第一道门）
+func TestJSAppFetchBlocksPrivate(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("secret"))
+	}))
+	defer up.Close()
+
+	s, root := jsAppServer(t)
+	withFetch(t, s, true, nil)
+	writeScript(t, root, "f.js", `
+const r = fetch("`+up.URL+`/x");
+Response.Json({ body: r.body });
+`)
+	rr := runApp(t, s, "GET", "/app/f", "", nil)
+	// 被策略拒绝是"写错了地址"，必须抛出来（500 + 说明），不能变成 r.error 糊过去
+	if rr.Code != 500 {
+		t.Fatalf("状态 %d，期望 500；body=%q", rr.Code, rr.Body.String())
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "内网") {
+		t.Errorf("响应 %q 里应该说明被内网策略拒绝", body)
+	}
+	if strings.Contains(body, "secret") {
+		t.Errorf("内网内容泄出去了：%q", body)
+	}
+}
+
+// 白名单放行后能真的取到数据，方法/头/体都要透传
+func TestJSAppFetchWhitelisted(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Echo", "yes")
+		body, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, `{"method":%q,"body":%q,"ct":%q}`, r.Method, string(body), r.Header.Get("Content-Type"))
+	}))
+	defer up.Close()
+
+	s, root := jsAppServer(t)
+	withFetch(t, s, true, []string{"127.0.0.1"})
+	writeScript(t, root, "f.js", `
+const r = fetch("`+up.URL+`/echo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ a: 1 })
+});
+const j = r.json();
+Response.Json({ ok: r.ok, status: r.status, echo: r.headers["x-echo"], method: j.method, body: j.body, ct: j.ct });
+`)
+	rr := runApp(t, s, "GET", "/app/f", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	want := `{"ok":true,"status":200,"echo":"yes","method":"POST","body":"{\"a\":1}","ct":"application/json"}`
+	if got := strings.TrimSpace(rr.Body.String()); got != want {
+		t.Errorf("响应 %s\n期望 %s", got, want)
+	}
+}
+
+// 响应体超上限要截断并给出标记
+func TestJSAppFetchTruncates(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(bytes.Repeat([]byte("x"), 4096))
+	}))
+	defer up.Close()
+
+	s, root := jsAppServer(t)
+	seed := config.Default()
+	seed.JS.Fetch = config.JSFetch{Enabled: config.Bool(true), AllowHosts: []string{"127.0.0.1"}, MaxKB: 1}
+	cfg, err := config.Load(t.TempDir(), seed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithConfig(cfg, nil)
+
+	writeScript(t, root, "f.js", `
+const r = fetch("`+up.URL+`/big");
+Response.Json({ len: r.body.length, truncated: r.truncated });
+`)
+	rr := runApp(t, s, "GET", "/app/f", "", nil)
+	want := `{"len":1024,"truncated":true}`
+	if got := strings.TrimSpace(rr.Body.String()); got != want {
+		t.Errorf("响应 %s，期望 %s", got, want)
+	}
+}
+
+// ---- M3-03：insertMany ----
+
+func TestJSAppInsertMany(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "seed.js", `
+const n = db.query("select 1");
+Response.Text("ok");
+`)
+	// 建表 + 批量插 + 读回
+	writeScript(t, root, "many.js", `
+db.exec("create table bulk (id serial primary key, name varchar(20), n int)");
+const rows = [];
+for (let i = 0; i < 450; i++) {
+    rows.push({ name: "x" + i, n: i });
+}
+const inserted = db.insertMany("bulk", rows);
+const total = db.one("select count(*) as c from bulk").c;
+Response.Json({ inserted, total });
+`)
+	rr := runApp(t, s, "GET", "/app/many", "", nil)
+	want := `{"inserted":450,"total":450}`
+	if got := strings.TrimSpace(rr.Body.String()); got != want {
+		t.Fatalf("响应 %s，期望 %s（状态 %d）", got, want, rr.Code)
+	}
+
+	// 字段集合不一致必须拒绝，并指出第几行
+	writeScript(t, root, "mixed.js", `
+db.exec("create table bulk2 (id serial primary key, a int, b int)");
+db.insertMany("bulk2", [{ a: 1, b: 2 }, { a: 3 }]);
+`)
+	rr = runApp(t, s, "GET", "/app/mixed", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "第 2 行") {
+		t.Errorf("状态 %d，响应 %q", rr.Code, rr.Body.String())
+	}
+}
+
+// ---- M3-04：AST 缓存 ----
+
+// 缓存不能吃掉"改了文件就生效"，也不能把语法错误缓存下来
+func TestJSAppASTCacheInvalidates(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "v.js", `Response.Text("v1");`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/v", "", nil).Body.String()); got != "v1" {
+		t.Fatalf("第一次得到 %q", got)
+	}
+
+	writeScript(t, root, "v.js", `Response.Text("v2 longer");`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/v", "", nil).Body.String()); got != "v2 longer" {
+		t.Fatalf("改完文件后得到 %q，期望 v2 longer", got)
+	}
+
+	// 语法错误不进缓存：改好之后必须能跑
+	writeScript(t, root, "v.js", `Response.Text("oops")`)
+	rr := runApp(t, s, "GET", "/app/v", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "syntax_error") {
+		t.Fatalf("语法错误应回 500 + syntax_error，实际 %d %q", rr.Code, rr.Body.String())
+	}
+	writeScript(t, root, "v.js", `Response.Text("fixed");`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/v", "", nil).Body.String()); got != "fixed" {
+		t.Errorf("改好之后得到 %q", got)
 	}
 }

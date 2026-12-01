@@ -7858,6 +7858,26 @@ function renderPerfPane(box, d, rt) {
     + ' 死循环不会一直占着 CPU 和表锁。'
     + ' 注意 /app/* 不做登录校验，远程开放时由脚本自己判断。'));
 
+  /* 出网（fetch）：默认关。开了之后脚本能"往外伸手"，所以内网要白名单。
+     白名单写错等于没写，所以下面这行小字必须说清三种写法。 */
+  const fe = js.fetch || {};
+  box.appendChild(setRow('允许出网 fetch', checkInput('setJSFetch', !!fe.enabled),
+    '默认只放行公网地址'));
+  const hosts = (fe.allowHosts || []).join('\n');
+  const ta = document.createElement('textarea');
+  ta.id = 'setJSFetchHosts';
+  ta.className = 'set-textarea';
+  ta.rows = 3;
+  ta.placeholder = '10.0.0.5\n192.168.1.0/24\napi.internal';
+  ta.value = hosts;
+  box.appendChild(setRow('内网白名单', ta, '一行一个'));
+  box.appendChild(setRow('响应上限', numInput('setJSFetchMaxKB', fe.maxKB || 1024, 1, 8192), 'KB'));
+  box.appendChild(setRow('单次超时', numInput('setJSFetchTimeout', fe.timeoutMs || 3000, 100, 60000), '毫秒'));
+  box.appendChild(el('div', 'set-hint',
+    '回环、私有段、链路本地、组播默认一律拒绝 —— 挡的是"脚本去访问数据库自己的端口"。'
+    + ' 要连内网接口就把地址写进白名单：单个 IP、CIDR（192.168.1.0/24）或主机名都行。'
+    + ' 出网失败（连不上、超时）不抛错，回应对象里的 error 由脚本自己判断。'));
+
 
 }
 
@@ -8117,6 +8137,14 @@ async function saveSettings() {
     jsapp: {
       enabled: document.getElementById('setJSEnabled').checked,
       timeoutSec: val('setJSTimeout'),
+      fetch: {
+        enabled: document.getElementById('setJSFetch').checked,
+        // 一行一个；顺手去掉空行，免得"多敲了一个回车"变成一条解析失败的白名单
+        allowHosts: document.getElementById('setJSFetchHosts').value
+          .split('\n').map((s) => s.trim()).filter((s) => s !== ''),
+        maxKB: val('setJSFetchMaxKB'),
+        timeoutMs: val('setJSFetchTimeout'),
+      },
     },
     // 超时开关不在这页改（在「监控」面板），但后端是按整体替换的，
     // 不原样带回去就会把用户已开的超时清成 0。

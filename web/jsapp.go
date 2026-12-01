@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"godb/config"
 	"godb/db"
 	"godb/gojs"
 	"godb/hrtime"
@@ -80,7 +81,7 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 // 上一个请求的全局变量污染下一个请求。代价是每次都要重新解析 —— 脚本几 KB，
 // 解析是微秒级，换来的是"绝对不会有状态串台"。
 func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string) {
-	src, err := readScript(script)
+	src, st, err := readScript(script)
 	if err != nil {
 		log.Printf("[app] %s %s 500 读取脚本失败: %v", r.Method, r.URL.Path, err)
 		http.Error(w, "500 internal error: 读取脚本失败", http.StatusInternalServerError)
@@ -139,7 +140,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 			}
 			return "", "", err
 		}
-		src, err := readScript(abs)
+		src, _, err := readScript(abs)
 		if err != nil {
 			return "", "", err
 		}
@@ -150,6 +151,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	in.Globals().Set("Request", buildRequest(r, body))
 	in.Globals().Set("Response", buildResponse(resp))
 	in.Globals().Set("db", s.buildDBObject(d, sess))
+	in.SetFetch(s.fetchPolicy())
 
 	// console 输出进服务端日志，带脚本名和行号 —— 不回给客户端，
 	// 免得把内部结构（表名、SQL）漏到响应里。
@@ -162,8 +164,17 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 		log.Printf("[app:%s] %s %s %s", reqID, level, where, msg)
 	})
 
+	// 语法树有缓存就不重复解析；缓存按 mtime+size 失效，改完保存即生效（M3-04）
+	prog, parseErr := scriptAST.get(script, st, src, rel)
+	if parseErr != nil {
+		code, payload := scriptError(rel, parseErr)
+		writeJSON(w, code, payload)
+		log.Printf("[app:%s] %s %s %d 语法错误 %v", reqID, r.Method, rel, code, parseErr)
+		return
+	}
+
 	start := hrtime.Now()
-	_, runErr := in.RunSource(rel, string(src))
+	_, runErr := in.RunProgram(rel, prog)
 	tookMs := hrtime.Since(start) / 1e6 // 纳秒 → 毫秒
 
 	if runErr != nil {
@@ -184,6 +195,26 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 		status = http.StatusOK
 	}
 	log.Printf("[app:%s] %s %s %d %dms", reqID, r.Method, rel, status, tookMs)
+}
+
+// fetchPolicy 按当前配置造出网策略；没开就返回 nil（fetch 一调就报"未开启"）。
+//
+// 每次请求重新解析白名单：条目通常只有个位数，解析成本远低于一次 SQL；
+// 换来的是"设置页改完立刻生效"，不用重启也不用缓存失效逻辑。
+func (s *Server) fetchPolicy() *gojs.FetchPolicy {
+	var f config.JSFetch
+	if s.Config != nil {
+		f = s.Config.Get().JS.Fetch
+	}
+	if !f.EnabledOn() {
+		return nil
+	}
+	p := gojs.NewFetchPolicy(f.AllowHosts, f.MaxBytes(), f.Timeout())
+	if bad := p.Bad(); len(bad) > 0 {
+		// 白名单写错等于没写，必须说出来 —— 否则用户以为放行了，实际一直被拒
+		log.Printf("[app] 出网白名单有 %d 项无法解析，已忽略：%v", len(bad), bad)
+	}
+	return p
 }
 
 // dbForRequest 决定这次脚本打在哪个库上。
@@ -267,14 +298,18 @@ func shortID() string {
 	return id
 }
 
-// readScript 读脚本源码，带大小上限。
-func readScript(path string) ([]byte, error) {
+// readScript 读脚本源码，带大小上限。顺带把 FileInfo 返回给 AST 缓存做失效判据。
+func readScript(path string) ([]byte, os.FileInfo, error) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if st.Size() > maxScriptBytes {
-		return nil, fmt.Errorf("脚本 %d 字节，超过上限 %d", st.Size(), maxScriptBytes)
+		return nil, nil, fmt.Errorf("脚本 %d 字节，超过上限 %d", st.Size(), maxScriptBytes)
 	}
-	return os.ReadFile(path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return b, st, nil
 }

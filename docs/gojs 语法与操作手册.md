@@ -442,8 +442,8 @@ const id = db.insert("topic", {
     content: "……"
 });
 
-// 批量插入：返回插入的行数
-const inserted = db.insert("topic", [
+// 批量插入：返回插入的行数（和 db.insert 传数组等价，名字更直白）
+const inserted = db.insertMany("topic", [
     { title: "第一篇", categoryId: 5 },
     { title: "第二篇", categoryId: 5 }
 ]);
@@ -464,6 +464,8 @@ const deleted = db.delete("topic", { id: 5 });
 |---|---|
 | 键名匹配列 | 忽略下划线和大小写：`categoryId` 匹配 `category_id`，`CategoryID` 也可以 |
 | 键名对不上任何列 | **报错**，不会静默忽略（否则拼错字段会悄悄不生效） |
+| 每行字段集合 | 批量插入要求**每行一致**：少了字段会报"第 N 行缺少字段 x"。不一致就补 `null`，别指望它猜 |
+| 单条 SQL 的行数 | 每 200 行一条（一万行一条会把解析和持锁时间都拉长） |
 | 第三个参数（条件） | 只支持等值，多个键用 AND 连接 |
 | 条件为空对象 | **拒绝执行**，防止误把整张表删掉 |
 | 更复杂的条件 | 用 `db.exec("update topic set ... where ...", ...)` 写 SQL |
@@ -505,6 +507,66 @@ module.exports = { money };
 ```js
 module.exports = { money, join };     // 整体替换（推荐，一眼看清导出了什么）
 ```
+
+### 4.7 `fetch`（出网，默认关）
+
+**默认是关的**，要在设置页「性能 → 脚本 → 允许出网」勾上（或配置文件
+`jsapp.fetch.enabled = true`）。没开就调用会直接报"脚本出网未开启"。
+
+`fetch` 是同步的，直接返回响应对象：
+
+```js
+const r = fetch("https://api.example.com/rates?date=2026-12-01");
+
+if (r.error !== null) {
+    Response.Fail(502, "上游不可用：" + r.error);
+    return;
+}
+const data = r.json();          // 解析失败返回 null
+Response.Ok({ status: r.status, rates: data });
+```
+
+| 字段 | 说明 |
+|---|---|
+| `status` | HTTP 状态码；连不上时是 `0` |
+| `ok` | `status` 在 200~299 之间 |
+| `headers` | 响应头对象，键小写 |
+| `body` | 响应正文（字符串） |
+| `json()` | 把 `body` 当 JSON 解析，失败返回 `null` |
+| `error` | `null`，或者连不上/超时的说明（**连不上不抛错**） |
+| `truncated` | 响应超过上限被截断时为 `true` |
+
+第二个参数是选项：
+
+```js
+const r = fetch("https://api.example.com/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: 1 }),
+    timeoutMs: 2000
+});
+```
+
+**哪些地址能访问**：公网放行，内网一律拒 —— 回环（`127.0.0.1`、`::1`）、私有段
+（`10.` `172.16-31.` `192.168.`）、链路本地（`169.254.`，云上的 metadata 服务就在这）、
+组播、`0.0.0.0` 都在拒绝之列。挡的是 SSRF：脚本能出网之后，
+`fetch("http://127.0.0.1:6432")` 就是在打自己的 PG 端口。
+
+真要访问内网（公司里的接口、局域网设备），把地址写进白名单，一行一个：
+
+```
+10.0.0.5
+192.168.1.0/24
+api.internal
+```
+
+三种写法分别是单个 IP、CIDR、主机名（精确匹配，不支持通配）。
+白名单里的地址**不再做内网判断**；写错的条目会被忽略，并在服务端日志里报出来。
+另外，「地址检查」发生在真正拨号的那一刻 —— 域名解析完拿到 IP 才判断、连接的也是判断过的那个 IP，
+所以 DNS rebinding 换不了地址。
+
+> 为什么策略错误会抛错、连不上不抛：地址被拒是"你写了不该写的东西"（配置/代码问题，
+> 必须当场看见）；连不上是"对方的事"（网络问题，脚本自己决定要不要降级）。
 
 ## 五、完整示例
 

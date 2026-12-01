@@ -107,6 +107,23 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) *gojs.Object {
 	obj.Set("insert", gojs.NewNative("insert", func(args []gojs.Value) (gojs.Value, error) {
 		return dbInsert(run, argText(args, 0), argValueAt(args, 1))
 	}))
+	// insertMany：批量插入的显式入口（db.insert 传数组也走同一段逻辑），
+	// 返回插入行数。单独一个名字是为了让"这里要插很多行"在代码里看得见。
+	obj.Set("insertMany", gojs.NewNative("insertMany", func(args []gojs.Value) (gojs.Value, error) {
+		table := argText(args, 0)
+		if err := checkIdent(table); err != nil {
+			return gojs.Null, err
+		}
+		arr, ok := argValueAt(args, 1).(*gojs.Array)
+		if !ok {
+			return gojs.Null, fmt.Errorf("db.insertMany 的第二个参数必须是对象数组")
+		}
+		cols, err := tableColumns(run, table)
+		if err != nil {
+			return gojs.Null, err
+		}
+		return dbInsertMany(run, table, arr, cols)
+	}))
 	obj.Set("update", gojs.NewNative("update", func(args []gojs.Value) (gojs.Value, error) {
 		return dbUpdate(run, argText(args, 0), argValueAt(args, 1), argValueAt(args, 2))
 	}))
@@ -379,47 +396,7 @@ func dbInsert(run func(string) (*exec.Result, error), table string, val gojs.Val
 
 	// 批量：数组里每个元素是一行
 	if arr, ok := val.(*gojs.Array); ok {
-		if arr.Len() == 0 {
-			return gojs.Number(0), nil
-		}
-		var head []string
-		var tuples []string
-		for i, item := range arr.Items {
-			obj, ok := item.(*gojs.Object)
-			if !ok {
-				return gojs.Null, fmt.Errorf("批量插入的第 %d 行不是对象", i+1)
-			}
-			names, vals, err := mapKeys(table, obj, cols)
-			if err != nil {
-				return gojs.Null, err
-			}
-			if i == 0 {
-				head = names
-			}
-			lits := make([]string, len(vals))
-			for j, v := range vals {
-				s, err := sqlLiteral(v)
-				if err != nil {
-					return gojs.Null, fmt.Errorf("第 %d 行的 %s: %w", i+1, names[j], err)
-				}
-				lits[j] = s
-			}
-			tuples = append(tuples, "("+strings.Join(lits, ", ")+")")
-		}
-		sqlText := "insert into " + table + " (" + strings.Join(head, ", ") + ") values " +
-			strings.Join(tuples, ", ")
-		res, err := run(sqlText)
-		if err != nil {
-			return gojs.Null, err
-		}
-		n := 0
-		if res != nil {
-			n = res.Affected
-			if n == 0 {
-				n = res.RowCount
-			}
-		}
-		return gojs.Number(n), nil
+		return dbInsertMany(run, table, arr, cols)
 	}
 
 	obj, ok := val.(*gojs.Object)
@@ -458,6 +435,95 @@ func dbInsert(run func(string) (*exec.Result, error), table string, val gojs.Val
 		}
 	}
 	return gojs.Null, nil
+}
+
+// dbInsertMany 批量插入（M3-03）。db.insert 传数组时也走这里。
+//
+// 两条规矩，都是为了"错了能看懂"：
+//   - 每一行的字段集合必须和第一行**完全一致**。列顺序按第一行定，
+//     某行少一个字段就会被补成"值错位"—— 那种 bug 查起来比报错难十倍，
+//     所以这里宁可拒绝，并指出是第几行、差了哪个字段。
+//   - 每 200 行发一条 insert。一条 SQL 塞一万行会让解析器和 WAL 都很痛，
+//     而且 godb 是表级锁，一次持锁时间越长别人等得越久。
+func dbInsertMany(run func(string) (*exec.Result, error), table string, arr *gojs.Array, cols []string) (gojs.Value, error) {
+	if arr.Len() == 0 {
+		return gojs.Number(0), nil
+	}
+
+	first, err := rowObject(arr.Items[0], 1)
+	if err != nil {
+		return gojs.Null, err
+	}
+	head, _, err := mapKeys(table, first, cols)
+	if err != nil {
+		return gojs.Null, err
+	}
+	if len(head) == 0 {
+		return gojs.Null, fmt.Errorf("db.insert 的对象里没有任何字段")
+	}
+
+	const chunk = 200
+	total := 0
+	for start := 0; start < arr.Len(); start += chunk {
+		end := start + chunk
+		if end > arr.Len() {
+			end = arr.Len()
+		}
+		tuples := make([]string, 0, end-start)
+		for i := start; i < end; i++ {
+			obj, err := rowObject(arr.Items[i], i+1)
+			if err != nil {
+				return gojs.Null, err
+			}
+			names, vals, err := mapKeys(table, obj, cols)
+			if err != nil {
+				return gojs.Null, fmt.Errorf("第 %d 行：%w", i+1, err)
+			}
+			byName := make(map[string]gojs.Value, len(names))
+			for j, n := range names {
+				byName[n] = vals[j]
+			}
+			lits := make([]string, len(head))
+			for j, col := range head {
+				v, ok := byName[col]
+				if !ok {
+					return gojs.Null, fmt.Errorf("第 %d 行缺少字段 %s —— 批量插入要求每行的字段集合与第 1 行一致", i+1, col)
+				}
+				s, err := sqlLiteral(v)
+				if err != nil {
+					return gojs.Null, fmt.Errorf("第 %d 行的 %s: %w", i+1, col, err)
+				}
+				lits[j] = s
+			}
+			if len(names) != len(head) {
+				return gojs.Null, fmt.Errorf("第 %d 行有 %d 个字段，第 1 行有 %d 个 —— 批量插入要求每行的字段集合一致", i+1, len(names), len(head))
+			}
+			tuples = append(tuples, "("+strings.Join(lits, ", ")+")")
+		}
+
+		sqlText := "insert into " + table + " (" + strings.Join(head, ", ") + ") values " +
+			strings.Join(tuples, ", ")
+		res, err := run(sqlText)
+		if err != nil {
+			return gojs.Null, err
+		}
+		if res != nil {
+			n := res.Affected
+			if n == 0 {
+				n = res.RowCount
+			}
+			total += n
+		}
+	}
+	return gojs.Number(total), nil
+}
+
+// rowObject 把数组元素断言成对象，报错里带"第几行"。
+func rowObject(v gojs.Value, row int) (*gojs.Object, error) {
+	if o, ok := v.(*gojs.Object); ok {
+		return o, nil
+	}
+	return nil, fmt.Errorf("批量插入的第 %d 行不是对象", row)
 }
 
 func dbUpdate(run func(string) (*exec.Result, error), table string, val, cond gojs.Value) (gojs.Value, error) {

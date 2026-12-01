@@ -4124,6 +4124,25 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
   margin: 0;
 }
 
+/* 多行输入（出网白名单）：一行一个，等宽字体，宽度撑满剩下的空间 */
+.set-row .set-textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 420px;
+  padding: 6px 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(12px * var(--fs));
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.set-row .set-textarea:focus { border-color: var(--accent); }
+.set-row .set-textarea::placeholder { color: var(--text-3); }
+
 .set-hint {
   margin: -3px 0 10px 142px;
   color: var(--text-3);

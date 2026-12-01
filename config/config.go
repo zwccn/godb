@@ -162,6 +162,58 @@ type Timeouts struct {
 }
 
 // Config 是完整的配置文件内容。
+// JSFetch 是脚本出网（fetch）的配置。
+//
+// 默认**关闭**，和脚本本身的开关方向相反：
+// 脚本默认是开的（本地写文件就能跑），出网默认必须是关的 ——
+// 一个是往磁盘写，一个是往外伸手，风险不对等。
+type JSFetch struct {
+	// Enabled 控制脚本能不能出网。没配过 = 关。
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// AllowHosts 是内网白名单：CIDR（`192.168.1.0/24`）、单个 IP
+	// （`10.0.0.5`）或主机名（`api.internal`）。
+	//
+	// 默认情况下公网地址放行、内网地址一律拒 —— 这一条挡的是 SSRF：
+	// 脚本能出网之后，`fetch("http://127.0.0.1:6432")` 就是在打自己的 PG 端口。
+	// 真要打内网（公司里的接口、局域网设备），在这里显式列出。
+	AllowHosts []string `json:"allowHosts,omitempty"`
+
+	// MaxKB 是单次响应体上限（KB）。0 = 默认 1024（1MB）。
+	MaxKB int `json:"maxKB,omitempty"`
+
+	// TimeoutMs 是单次 fetch 的超时（毫秒）。0 = 默认 3000。
+	// 它还会被脚本总超时兜一层：fetch 不可能跑得比整段脚本更久。
+	TimeoutMs int `json:"timeoutMs,omitempty"`
+}
+
+// EnabledOn 报告脚本是否能出网（没配过 = 关）。
+func (f JSFetch) EnabledOn() bool { return f.Enabled != nil && *f.Enabled }
+
+// MaxBytes 返回响应体上限（字节）。
+func (f JSFetch) MaxBytes() int64 {
+	kb := f.MaxKB
+	if kb <= 0 {
+		kb = 1024
+	}
+	if kb > 8192 {
+		kb = 8192 // 8MB 封顶：再大就不是"接口返回"，是"下文件"
+	}
+	return int64(kb) * 1024
+}
+
+// Timeout 返回单次 fetch 超时。
+func (f JSFetch) Timeout() time.Duration {
+	ms := f.TimeoutMs
+	if ms <= 0 {
+		ms = 3000
+	}
+	if ms > 60000 {
+		ms = 60000
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // JSApp 是 gojs 脚本运行时（/app/*）的配置。
 type JSApp struct {
 	// Enabled 控制 /app/* 是否可用。
@@ -176,6 +228,9 @@ type JSApp struct {
 	// 故意**不提供 0 = 不限**：脚本里的死循环会一直占着 CPU，配合表级 2PL
 	// 还会把整张表锁死。上限 300 秒也是同理 —— 再大就等于没设。
 	TimeoutSec int `json:"timeoutSec"`
+
+	// Fetch 是出网配置（默认关）。
+	Fetch JSFetch `json:"fetch,omitempty"`
 }
 
 // EnabledOn 报告用户是否启用脚本运行时（没配过 = 开）。
@@ -233,6 +288,8 @@ func Default() Config {
 		JS: JSApp{
 			Enabled:    Bool(true),
 			TimeoutSec: 5,
+			// 出网出厂关闭：要开是显式决定（设置页勾选），不是"忘关了"。
+			Fetch: JSFetch{Enabled: Bool(false)},
 		},
 		Timeouts: Timeouts{
 			// 四个超时出厂全部「不限」：它们都是「主动回滚别人事务」或

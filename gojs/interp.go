@@ -67,6 +67,9 @@ type Interp struct {
 	file    string
 	loader  func(fromFile, spec string) (file, src string, err error)
 	modules map[string]Value
+
+	// fetch 是出网策略，nil 表示没开（M3-01）。
+	fetch *FetchPolicy
 }
 
 // NewInterp 建一个解释器并装好全部内置对象。
@@ -134,6 +137,14 @@ func (in *Interp) RunSource(file, src string) (Value, error) {
 	if err != nil {
 		return Null, err
 	}
+	return in.RunProgram(file, prog)
+}
+
+// RunProgram 执行一棵已经解析好的语法树（AST 缓存走这条路）。
+//
+// 语法树在执行期间**只读**：解释器不往节点上写任何东西，所以同一棵树可以被
+// 多个请求并发执行（每个请求有自己的 Scope 与 Interp）。
+func (in *Interp) RunProgram(file string, prog *Program) (Value, error) {
 	prev := in.file
 	in.file = file
 	defer func() { in.file = prev }()

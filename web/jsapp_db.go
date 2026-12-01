@@ -10,21 +10,31 @@ import (
 	"godb/txn"
 )
 
-// buildDBObject 造脚本能用的 db 对象。
+// buildDBObject 造脚本能用的 db 对象，外加一个"收尾"函数。
 //
-// 五个方法分两拨（手册 §4.3 / §4.4）：
+// 收尾函数必须由调用方在脚本执行完（无论成功失败）时调用一次：它负责把
+// 脚本忘了关的事务回滚掉（见函数末尾的 finish）。
+//
+// 方法分两拨（手册 §4.3 / §4.4）：
 //   - SQL 版：query / one / exec / try —— 写 SQL，参数走 `?` 绑定
 //   - 对象版：insert / update / delete —— 列名由对象的键决定，不用拼 SQL
 //
 // 对象版存在的理由很实在：字段一多，手写 `insert into t (a,b,c) values (?,?,?)`
 // 很容易把列名和值的顺序写错，而数据库**不会报错**，只会把值写进错的列。
-func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) *gojs.Object {
+func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) (*gojs.Object, func() (bool, error)) {
 	obj := gojs.NewObject()
+	tx := &dbTx{}
 
 	// run 执行一条 SQL，返回最后一个结果集（没有结果集时返回 nil）。
 	run := func(sqlText string) (*exec.Result, error) {
 		out, err := d.Exec(sess, sqlText)
 		if err != nil {
+			// 事务里失败一条，整个事务就作废了（PG 语义）：
+			// 之后再发什么都只会得到 "current transaction is aborted"。
+			// 记下来，好让 tx.commit() 别假装成功。
+			if tx.open {
+				tx.aborted = true
+			}
 			return nil, err
 		}
 		// 多条语句时取最后一个**带列**的结果；全是写操作就取最后一个
@@ -46,6 +56,11 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) *gojs.Object {
 		bound, err := bindSQL(sqlText, args)
 		if err != nil {
 			return nil, err
+		}
+		// 手写 BEGIN 会把锁带进下一个请求（脚本结束时没人知道有这么个事务），
+		// 所以挡在这里，让人走 db.begin()。
+		if kw := transactionKeyword(bound); kw != "" {
+			return nil, fmt.Errorf("不要手写 %s —— 事务请用 const tx = db.begin() / tx.commit() / tx.rollback()，它们知道自己在管哪个事务", kw)
 		}
 		return run(bound)
 	}
@@ -131,7 +146,107 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) *gojs.Object {
 		return dbDelete(run, argText(args, 0), argValueAt(args, 1))
 	}))
 
-	return obj
+	// ---- 事务（M3-02）----
+	//
+	// 为什么不给 db 直接加 commit/rollback：脚本里"忘了提交"和"提交了"在
+	// 调用点看起来一样，很容易把 `db.commit()` 写在 if 里面。发一个显式句柄
+	// `const tx = db.begin()`，读代码时一眼能看出这段在一个事务里。
+	//
+	// godb 是**表级 2PL**：BEGIN 就把涉及的表锁住，所以事务能持续多久直接等于
+	// "别人要等多久"。这里靠脚本总超时（默认 5 秒）兜底；超时后会话被打断、
+	// 事务被回滚，锁跟着释放。
+	obj.Set("begin", gojs.NewNative("begin", func(args []gojs.Value) (gojs.Value, error) {
+		if tx.open {
+			return gojs.Null, fmt.Errorf("已经在事务里了 —— gojs 不支持嵌套事务，先 commit 或 rollback")
+		}
+		tx.aborted = false
+		if _, err := run("BEGIN"); err != nil {
+			return gojs.Null, err
+		}
+		tx.open = true
+		// 事务句柄复用 db 上那几个方法（同一份闭包，跑在同一个会话上），
+		// 所以 tx.query 和 db.query 除了"是否在事务里"没有任何区别。
+		handle := gojs.NewObject()
+		for _, name := range dbMethodNames {
+			handle.Set(name, obj.Get(name))
+		}
+		handle.Set("commit", gojs.NewNative("commit", func(args []gojs.Value) (gojs.Value, error) {
+			if !tx.open {
+				return gojs.Null, fmt.Errorf("没有进行中的事务（已经 commit 或 rollback 过了）")
+			}
+			// 事务中间有一条语句失败过 → 这个事务在数据库那边已经作废，
+			// COMMIT 只会被当成 ROLLBACK。这里如实说出来，不能让人以为存进去了。
+			if tx.aborted {
+				tx.open = false
+				_, _ = run("ROLLBACK")
+				return gojs.Null, fmt.Errorf("事务里有语句失败了，整个事务已作废并回滚 —— 前面的写入没有生效，请修正后重开事务")
+			}
+			tx.open = false
+			_, err := run("COMMIT")
+			return gojs.Null, err
+		}))
+		handle.Set("rollback", gojs.NewNative("rollback", func(args []gojs.Value) (gojs.Value, error) {
+			if !tx.open {
+				return gojs.Null, fmt.Errorf("没有进行中的事务（已经 commit 或 rollback 过了）")
+			}
+			tx.open = false
+			tx.aborted = false
+			_, err := run("ROLLBACK")
+			return gojs.Null, err
+		}))
+		return handle, nil
+	}))
+
+	// finish 在脚本结束时收尾：还有没关的事务就回滚。
+	//
+	// 必须做这件事，因为会话（godb_sid）会被同一浏览器的下一个请求复用 ——
+	// 留着不开不关的事务，等于把表锁带进下一个请求，症状是"后来所有请求都卡住"。
+	finish := func() (rolledBack bool, err error) {
+		if !tx.open {
+			return false, nil
+		}
+		tx.open = false
+		tx.aborted = false
+		_, err = run("ROLLBACK")
+		return true, err
+	}
+
+	return obj, finish
+}
+
+// dbMethodNames 是事务句柄要复用的方法名。
+var dbMethodNames = []string{
+	"query", "one", "exec", "try", "insert", "insertMany", "update", "delete",
+}
+
+// dbTx 记录本次请求里事务的状态。
+//
+// aborted 是 PG 语义带来的：事务里只要有一条语句报错，整个事务就进入
+// "aborted"状态，后续语句一律被拒，COMMIT 被当成 ROLLBACK。
+// 不记这一位的话，脚本会以为“提交成功”，而数据其实一行都没写进去。
+type dbTx struct {
+	open    bool
+	aborted bool
+}
+
+// transactionKeyword 判断这条 SQL 是不是在手工管事务，返回那个关键字。
+//
+// 挡它的理由：脚本里的 BEGIN/COMMIT/ROLLBACK 会让 db.begin() 的句柄和真实状态
+// 对不上（句柄以为事务还开着，实际已经提交了），收尾时就回滚不掉、或者误报。
+func transactionKeyword(sqlText string) string {
+	f := strings.Fields(strings.ToUpper(sqlText))
+	if len(f) == 0 {
+		return ""
+	}
+	switch f[0] {
+	case "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "END":
+		return f[0]
+	case "START":
+		if len(f) > 1 && f[1] == "TRANSACTION" {
+			return "START TRANSACTION"
+		}
+	}
+	return ""
 }
 
 func argValueAt(args []gojs.Value, i int) gojs.Value {

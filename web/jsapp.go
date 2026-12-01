@@ -150,7 +150,8 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	resp := newJSResponse()
 	in.Globals().Set("Request", buildRequest(r, body))
 	in.Globals().Set("Response", buildResponse(resp))
-	in.Globals().Set("db", s.buildDBObject(d, sess))
+	dbObj, finishTx := s.buildDBObject(d, sess)
+	in.Globals().Set("db", dbObj)
 	in.SetFetch(s.fetchPolicy())
 
 	// console 输出进服务端日志，带脚本名和行号 —— 不回给客户端，
@@ -175,6 +176,15 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 
 	start := hrtime.Now()
 	_, runErr := in.RunProgram(rel, prog)
+	// 事务收尾要在写响应之前：脚本忘了 commit 的话，得让调用方知道"写没生效"，
+	// 而不是回一个 200 让人以为存进去了。
+	if rolledBack, txErr := finishTx(); runErr == nil {
+		if rolledBack {
+			runErr = fmt.Errorf("脚本结束时事务还没 commit 或 rollback —— 已自动回滚，未提交的写入全部丢弃")
+		} else if txErr != nil {
+			runErr = txErr
+		}
+	}
 	tookMs := hrtime.Since(start) / 1e6 // 纳秒 → 毫秒
 
 	if runErr != nil {

@@ -1,0 +1,227 @@
+package gojs
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// dtsMarker 是我们自己生成的文件的第一行。
+//
+// 只有带这行的文件才会被覆盖 —— 用户如果加了自定义声明，改动不能被启动流程冲掉。
+const dtsMarker = "// gojs.d.ts —— 由 godb 自动生成，请勿手工修改（改了会在下次启动时被覆盖）"
+
+// dtsName 是声明文件名，放在 web/ 根目录，和脚本同级。
+const dtsName = "gojs.d.ts"
+
+// DTS 是给编辑器看的类型声明（M3-05）。
+//
+// 为什么值得写：gojs 脚本是 `.js`，编辑器默认什么都不知道 —— 没有补全、没有
+// 参数提示、拼错的 `Response.Json` 也不会报警。一份 .d.ts 就能把这些补上，
+// 成本只是一次性的几百行声明。
+//
+// 声明里**只有真的实现了的东西**：写一条不存在的 API，等于给用户挖一个
+// "编辑器说有、跑起来说没有"的坑。
+const DTS = dtsMarker + `
+
+/// <reference lib="es2020" />
+
+// ---- 宿主注入的全局对象（/app/* 里可用）----
+
+/** 一行查询结果：键是列名（或别名）。 */
+interface GojsRow {
+    [column: string]: any;
+}
+
+interface GojsRequest {
+    /** 请求方法："GET" / "POST" … */
+    readonly Method: string;
+    /** 请求路径，含 /app 前缀，例如 "/app/api/employees" */
+    readonly Path: string;
+    /** 查询串，**值都是字符串**（数字要自己转） */
+    readonly Query: { [name: string]: string };
+    /** 请求头，键统一是小写 */
+    readonly Headers: { [name: string]: string };
+    /** 原始请求体 */
+    readonly Body: string;
+    /** 把 Body 当 JSON 解析；不合法时返回 null（不抛错） */
+    BodyJSON(): any;
+    /** 取整数查询参数；缺失或非法时返回 def */
+    Int(name: string, def?: number): number;
+}
+
+interface GojsResponse {
+    /** 返回 JSON，自动设置 Content-Type */
+    Json(v: any): void;
+    /** 返回纯文本 */
+    Text(s: string): void;
+    /** 等价于 Json(v)，状态 200 */
+    Ok(v: any): void;
+    /** 设状态码 + {"error": msg} */
+    Fail(code: number, msg: string): void;
+    /** 只设状态码 */
+    Status(code: number): void;
+    /** 设置响应头 */
+    Header(k: string, v: string): void;
+    /** 追加原始内容 */
+    Write(s: string): void;
+}
+
+/** db.try 拿到的错误对象。 */
+interface GojsDBError {
+    /** SQLSTATE，例如 "23505"（唯一约束冲突） */
+    code: string;
+    /** 人话版的错误说明 */
+    text: string;
+}
+
+/**
+ * 一次事务的句柄（db.begin() 的返回值）。
+ *
+ * 句柄上的方法与 db 上的同名方法行为一致，只是都跑在这个事务里。
+ * 脚本结束时还没 commit/rollback 的事务会被自动回滚，并且本次请求返回 500。
+ */
+interface GojsTx {
+    query(sql: string, ...params: any[]): GojsRow[];
+    one(sql: string, ...params: any[]): GojsRow | null;
+    exec(sql: string, ...params: any[]): number;
+    try(sql: string, ...params: any[]): [any, GojsDBError | null];
+    insert(table: string, row: object | object[]): number | null;
+    insertMany(table: string, rows: object[]): number;
+    update(table: string, values: object, cond: object): number;
+    delete(table: string, cond: object): number;
+    /** 提交。没有进行中的事务会报错。 */
+    commit(): void;
+    /** 回滚。没有进行中的事务会报错。 */
+    rollback(): void;
+}
+
+interface GojsDB {
+    /** 查询，返回对象数组；出错抛异常 */
+    query(sql: string, ...params: any[]): GojsRow[];
+    /** 只要第一行；查不到返回 null */
+    one(sql: string, ...params: any[]): GojsRow | null;
+    /** 写操作，返回影响行数 */
+    exec(sql: string, ...params: any[]): number;
+    /** 不抛错的版本：[结果, 错误] */
+    try(sql: string, ...params: any[]): [any, GojsDBError | null];
+    /** 插一行（返回新 id）或一批（返回行数） */
+    insert(table: string, row: object | object[]): number | null;
+    /** 批量插入，返回行数；每行字段集合必须与第一行一致 */
+    insertMany(table: string, rows: object[]): number;
+    /** 按等值条件更新，返回影响行数 */
+    update(table: string, values: object, cond: object): number;
+    /** 按等值条件删除，返回影响行数（条件不能是空对象） */
+    delete(table: string, cond: object): number;
+    /** 开事务（不支持嵌套） */
+    begin(): GojsTx;
+}
+
+interface GojsFetchOptions {
+    method?: string;
+    headers?: { [name: string]: string };
+    body?: string;
+    /** 单次请求超时（毫秒），默认 3000 */
+    timeoutMs?: number;
+}
+
+interface GojsFetchResult {
+    /** HTTP 状态码；连不上时是 0 */
+    status: number;
+    /** status 在 200~299 之间 */
+    ok: boolean;
+    /** 响应头，键小写 */
+    headers: { [name: string]: string };
+    /** 响应正文 */
+    body: string;
+    /** 把 body 当 JSON 解析，失败返回 null */
+    json(): any;
+    /** null，或者连不上/超时的说明（连不上不抛错） */
+    error: string | null;
+    /** 响应超过上限被截断时为 true */
+    truncated: boolean;
+}
+
+declare const Request: GojsRequest;
+declare const Response: GojsResponse;
+declare const db: GojsDB;
+
+/**
+ * 出网请求（同步）。默认关闭，需在设置页开启。
+ * 私网地址默认拒绝，除非在白名单里。
+ */
+declare function fetch(url: string, opts?: GojsFetchOptions): GojsFetchResult;
+
+// ---- 运行时内置（gojs 只实现了这些，别写不存在的）----
+
+interface GojsConsole {
+    log(...args: any[]): void;
+    warn(...args: any[]): void;
+    error(...args: any[]): void;
+}
+declare const console: GojsConsole;
+
+interface GojsMath {
+    round(x: number): number;
+    floor(x: number): number;
+    ceil(x: number): number;
+    abs(x: number): number;
+    max(...xs: number[]): number;
+    min(...xs: number[]): number;
+    random(): number;
+}
+declare const Math: GojsMath;
+
+interface GojsNumberConstructor {
+    (v: any): number;
+    isInteger(x: number): boolean;
+    isNaN(x: number): boolean;
+}
+declare const Number: GojsNumberConstructor;
+
+interface GojsJSON {
+    stringify(v: any): string;
+    parse(s: string): any;
+}
+declare const JSON: GojsJSON;
+
+interface GojsArrayConstructor {
+    isArray(v: any): v is any[];
+}
+declare const Array: GojsArrayConstructor;
+
+interface GojsObjectConstructor {
+    keys(o: object): string[];
+    values(o: object): any[];
+    entries(o: object): [string, any][];
+    assign(target: any, ...sources: any[]): any;
+}
+declare const Object: GojsObjectConstructor;
+
+declare function String(v: any): string;
+
+// ---- 语言边界（写给编辑器的提醒，也写给读代码的人）----
+//
+// 不支持：var / function / new / this / class / try…catch / == / != /
+//         for…of / for…in / do…while / 正则字面量 / 对象展开 ...
+// 因此不是所有 lib.dom / es2020 的类型都适用：以本文件为准。
+`
+
+// WriteDTS 把声明文件写进 web/。
+//
+// 规则：不存在就写；存在且第一行是我们的标记就刷新（让它跟着版本走）；
+// 用户自己写过东西（没有标记）就一个字节都不动。
+func WriteDTS(webRoot string) error {
+	path := filepath.Join(webRoot, dtsName)
+	b, err := os.ReadFile(path)
+	if err == nil && !strings.HasPrefix(string(b), dtsMarker) {
+		return nil // 用户的文件，不覆盖
+	}
+	if err == nil && string(b) == DTS {
+		return nil // 内容没变，不制造无谓的写
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(path, []byte(DTS), 0o644)
+}

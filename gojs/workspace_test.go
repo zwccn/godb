@@ -168,3 +168,44 @@ func TestResolveModule(t *testing.T) {
 		t.Errorf("不存在的模块错误是 %v，期望 ErrNotFound", err)
 	}
 }
+
+// ---- M3-05：类型声明 ----
+
+func TestWriteDTS(t *testing.T) {
+	dir := t.TempDir()
+	root := WebRoot(dir)
+	if err := EnsureWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "gojs.d.ts")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("声明文件没生成: %v", err)
+	}
+	// 声明里写的东西必须是真的实现了的（抽查几个）
+	for _, want := range []string{"declare const db", "begin(): GojsTx", "declare function fetch", "insertMany"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("声明里缺少 %q", want)
+		}
+	}
+
+	// 用户的改动不能被冲掉
+	mustWrite(t, path, "// 我自己的声明")
+	if err := EnsureWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(path)
+	if string(b) != "// 我自己的声明" {
+		t.Errorf("用户改过的声明被覆盖了: %s", b)
+	}
+
+	// 我们的旧版本要被刷新（跟着版本走）
+	mustWrite(t, path, dtsMarker+"\n// 旧内容")
+	if err := EnsureWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(path)
+	if string(b) != DTS {
+		t.Error("带标记的旧声明应被刷新成当前版本")
+	}
+}

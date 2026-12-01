@@ -2324,7 +2324,11 @@ Response.Json({ rows: rows });
   同一请求内只执行一次，循环依赖返回半成品 exports（与 Node 一致）。
 - **宿主 API**：`Request`（Method / Path / Query / Headers / Body / BodyJSON / Int）、
   `Response`（Json / Text / Ok / Fail / Status / Header / Write）、
-  `db`（query / one / exec / try / insert / insertMany / update / delete）、`console`。
+  `db`（query / one / exec / try / insert / insertMany / update / delete / begin）、`console`。
+- **事务**：`const tx = db.begin()` → `tx.xxx` → `tx.commit()` / `tx.rollback()`。
+  脚本结束时还没收尾的事务会**自动回滚并返回 500**（不会悄悄存一半）；
+  事务里有一条语句失败就整体作废，此时 `commit()` 直接报错而不是假装成功。
+  手写 `BEGIN`/`COMMIT` 会被拒绝（没有句柄就没人负责收尾，锁会漏给下一个请求）。
 - **出网**：`fetch(url, opts)` 同步版，**默认关**（设置页「性能 → 脚本 → 允许出网」）。
   开了之后默认只放行公网地址：回环、私有段、链路本地（`169.254.`，云 metadata 服务）、
   组播一律拒绝 —— 挡的是脚本用 `fetch` 去打数据库自己的端口。内网要按 IP/CIDR/主机名
@@ -2337,6 +2341,8 @@ Response.Json({ rows: rows });
   表级 2PL 意味着慢脚本会占着表锁。
 - **性能**：脚本的语法树按文件 `mtime+size` 缓存，改完保存即生效；
   语法错误不缓存（改好立刻能跑）。`db.insertMany` 每 200 行发一条 insert。
+- **编辑器补全**：启动时在 `<data>/web/` 生成 `gojs.d.ts`，配一个 `jsconfig.json`
+  就有补全与类型检查；完整示例工程见 `docs/gojs 示例工程/`。
 
 完整语法与示例见 [docs/gojs 语法与操作手册.md](docs/gojs%20语法与操作手册.md)，
 实现进度见 [docs/gojs 实施任务清单.md](docs/gojs%20实施任务清单.md)。

@@ -568,6 +568,66 @@ api.internal
 > 为什么策略错误会抛错、连不上不抛：地址被拒是"你写了不该写的东西"（配置/代码问题，
 > 必须当场看见）；连不上是"对方的事"（网络问题，脚本自己决定要不要降级）。
 
+### 4.8 事务
+
+```js
+const tx = db.begin();          // 开事务（不支持嵌套）
+
+const [rows, err] = tx.try(
+    "insert into topics (title) values (?) returning id", title
+);
+if (err !== null) {
+    tx.rollback();              // 出错先回滚，再决定回什么状态码
+    Response.Fail(409, err.text);
+    return;
+}
+tx.commit();                    // 提交，写入才真的生效
+```
+
+事务句柄上有和 `db` 一样的查询方法（`query` / `one` / `exec` / `try` /
+`insert` / `insertMany` / `update` / `delete`），另外加 `commit()` 和 `rollback()`。
+
+**三条必须知道的规矩**：
+
+1. **`db.begin()` 之后，`db.xxx` 也在这条事务里** —— 它们跑在同一个会话上。
+   想"跳到事务外"只能等 `commit()` 之后。
+2. **事务里不要放"允许失败"的语句**。任何一条语句报错，整个事务立刻作废
+   （PG 语义：后续语句都被拒，`COMMIT` 被当成 `ROLLBACK`）。
+   这时 `tx.commit()` 会**直接报错**告诉你"前面的写入没有生效"，不会假装成功。
+   需要"失败了也无所谓"的写入（比如更新一张统计表），放到 `commit()` 之后。
+3. **忘了 commit 会被自动回滚**，并且本次请求返回 500
+   （`脚本结束时事务还没 commit 或 rollback —— 已自动回滚`）。
+   同理，脚本中途报错、超时、客户端取消，事务都会被回滚掉，锁不会留给下一个请求。
+
+**别手写 `BEGIN` / `COMMIT`**：`db.exec("begin")` 会被拒绝。
+手写的事务没有句柄，脚本结束时没人知道它还开着，表锁就会跟着会话跑进下一个请求。
+
+**事务要短**。godb 是**表级锁**：`BEGIN` 就把涉及的表锁住，直到 `commit()` /
+`rollback()`。脚本总超时（默认 5 秒）是最后一道闸 —— 超时会打断会话并回滚，
+但那 5 秒里别人对这张表的读写都在排队。所以：事务里不要做网络请求、不要循环查大表。
+
+### 4.9 编辑器补全（`gojs.d.ts`）
+
+godb 启动时会在 `<数据目录>/web/` 下生成一份 `gojs.d.ts`，里面是 `Request` /
+`Response` / `db` / `fetch` / `console` / `Math` / `JSON` 的类型声明。
+有了它，VS Code（或 WebStorm）打开 `web/` 目录就有补全、参数提示和拼写检查。
+
+配一个 `web/jsconfig.json` 即可：
+
+```json
+{
+  "compilerOptions": { "target": "es2020", "checkJs": true, "allowJs": true, "noEmit": true },
+  "include": ["**/*.js", "gojs.d.ts"]
+}
+```
+
+完整示例工程（列表 / 详情 / 新增三个接口 + 拆模块 + 事务）在
+[`docs/gojs 示例工程/`](./gojs%20示例工程/)，把里面的内容复制到 `web/` 就能跑。
+
+> 这份 `.d.ts` 只声明**真的实现了的** API。文件第一行有"自动生成"标记，
+> 所以它跟着 godb 版本走；如果你想加自己的类型，把标记那行删掉，
+> godb 就不会再覆盖它。
+
 ## 五、完整示例
 
 使用 godb 自带的示例数据（`departments` / `employees`）。

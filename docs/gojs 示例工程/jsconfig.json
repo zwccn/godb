@@ -1,0 +1,15 @@
+{
+  // 编辑器（VS Code / WebStorm）用这个文件找类型声明，脚本里就有补全和参数提示。
+  //
+  // 假定本文件与 gojs.d.ts 一起放在 <数据目录>/web/ 下（godb 首次启动会自动
+  // 生成 gojs.d.ts）。把整个示例目录的内容复制进 web/ 即可。
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "none",
+    "checkJs": true,
+    "allowJs": true,
+    "noEmit": true,
+    "strict": false
+  },
+  "include": ["**/*.js", "gojs.d.ts"]
+}

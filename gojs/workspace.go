@@ -42,9 +42,14 @@ Response.Text("hello from gojs");
 // EnsureWorkspace 建好 web/ 目录，并在里面没有脚本时放一个示例。
 //
 // 只在目录为空（或 index.js 不存在）时写示例，绝不覆盖用户已有的文件。
+// 类型声明 gojs.d.ts 每次启动都会对齐（它有我们的标记时才会被刷新）。
 func EnsureWorkspace(dataDir string) error {
 	root := WebRoot(dataDir)
 	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	// 声明文件先写：即使 web/ 里已经有用户脚本，也要保证编辑器能补全
+	if err := WriteDTS(root); err != nil {
 		return err
 	}
 	index := filepath.Join(root, "index.js")

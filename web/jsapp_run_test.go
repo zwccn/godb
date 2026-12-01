@@ -764,3 +764,153 @@ func TestJSAppASTCacheInvalidates(t *testing.T) {
 		t.Errorf("改好之后得到 %q", got)
 	}
 }
+
+// ---- M3-02：事务 ----
+
+// 提交与回滚：两条路都要能立刻看到结果
+func TestJSAppTransaction(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "setup.js", `
+db.exec("create table tx_t (id serial primary key, v text)");
+Response.Text("ok");
+`)
+	if rr := runApp(t, s, "GET", "/app/setup", "", nil); rr.Code != 200 {
+		t.Fatalf("建表失败 %d %q", rr.Code, rr.Body.String())
+	}
+
+	// 提交后可见
+	writeScript(t, root, "commit.js", `
+const tx = db.begin();
+tx.insert("tx_t", { v: "committed" });
+tx.commit();
+Response.Json({ n: db.one("select count(*) as c from tx_t").c });
+`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/commit", "", nil).Body.String()); got != `{"n":1}` {
+		t.Errorf("提交后 count = %s，期望 1", got)
+	}
+
+	// 回滚后不可见
+	writeScript(t, root, "rollback.js", `
+const tx = db.begin();
+tx.insert("tx_t", { v: "discarded" });
+tx.rollback();
+Response.Json({ n: db.one("select count(*) as c from tx_t").c });
+`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/rollback", "", nil).Body.String()); got != `{"n":1}` {
+		t.Errorf("回滚后 count = %s，期望还是 1", got)
+	}
+
+	// 忘了 commit：报错 + 自动回滚（不能让写入悄悄生效，也不能把锁带进下一个请求）
+	writeScript(t, root, "forget.js", `
+const tx = db.begin();
+tx.insert("tx_t", { v: "forgotten" });
+Response.Json({ n: 1 });
+`)
+	rr := runApp(t, s, "GET", "/app/forget", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "自动回滚") {
+		t.Fatalf("忘提交应回 500 + 自动回滚，实际 %d %q", rr.Code, rr.Body.String())
+	}
+	writeScript(t, root, "count.js", `Response.Json({ n: db.one("select count(*) as c from tx_t").c });`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/count", "", nil).Body.String()); got != `{"n":1}` {
+		t.Errorf("忘提交之后 count = %s，期望 1（那次插入应被回滚）", got)
+	}
+
+	// 嵌套事务与重复收尾都要说清楚
+	writeScript(t, root, "nested.js", `
+const tx = db.begin();
+db.begin();
+Response.Text("不该到这里");
+`)
+	rr = runApp(t, s, "GET", "/app/nested", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "不支持嵌套") {
+		t.Errorf("嵌套 begin 的响应是 %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, root, "twice.js", `
+const tx = db.begin();
+tx.commit();
+tx.commit();
+`)
+	rr = runApp(t, s, "GET", "/app/twice", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "没有进行中的事务") {
+		t.Errorf("重复 commit 的响应是 %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// 事务里出错（唯一约束）之后，会话必须还能用 —— 不能把连接卡成 aborted 状态
+func TestJSAppTransactionErrorRecovers(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "setup2.js", `
+db.exec("create table tx_u (id serial primary key, k text unique)");
+db.exec("insert into tx_u (k) values ('a')");
+Response.Text("ok");
+`)
+	if rr := runApp(t, s, "GET", "/app/setup2", "", nil); rr.Code != 200 {
+		t.Fatalf("建表失败 %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, root, "dup.js", `
+const tx = db.begin();
+const [r, err] = tx.try("insert into tx_u (k) values ('a')");
+tx.rollback();
+Response.Json({ code: err === null ? null : err.code });
+`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/dup", "", nil).Body.String()); got != `{"code":"23505"}` {
+		t.Errorf("唯一冲突后的事务响应是 %s", got)
+	}
+
+	// 下一次请求照常能查
+	writeScript(t, root, "after.js", `Response.Json({ n: db.one("select count(*) as c from tx_u").c });`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/after", "", nil).Body.String()); got != `{"n":1}` {
+		t.Errorf("冲突回滚之后 count = %s，期望 1", got)
+	}
+}
+
+// 手写 BEGIN 要被挡下来：那种事务没人收尾，锁会跟着会话跑到下一个请求
+func TestJSAppRawBeginRejected(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "raw.js", `db.exec("BEGIN");`)
+	rr := runApp(t, s, "GET", "/app/raw", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "db.begin") {
+		t.Errorf("手写 BEGIN 的响应是 %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// 事务里失败一条 → 整个事务作废，commit 必须如实报错（不能假装成功）
+func TestJSAppTransactionAborted(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "setup3.js", `
+db.exec("create table tx_a (id serial primary key, v text)");
+Response.Text("ok");
+`)
+	if rr := runApp(t, s, "GET", "/app/setup3", "", nil); rr.Code != 200 {
+		t.Fatalf("建表失败 %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, root, "abort.js", `
+const tx = db.begin();
+tx.try("insert into tx_a (v) values ('lost')");
+tx.try("update no_such_table set x = 1");
+tx.commit();
+Response.Text("不该到这里");
+`)
+	rr := runApp(t, s, "GET", "/app/abort", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "作废") {
+		t.Fatalf("aborted 事务的 commit 应报错，实际 %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, root, "count3.js", `Response.Json({ n: db.one("select count(*) as c from tx_a").c });`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/count3", "", nil).Body.String()); got != `{"n":0}` {
+		t.Errorf("aborted 事务里的插入不该留下，count = %s", got)
+	}
+}
+
+// 手写的 COMMIT/ROLLBACK 也要挡：它们会让 tx 句柄和真实状态对不上
+func TestJSAppRawCommitRejected(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "raw2.js", `db.exec("commit");`)
+	rr := runApp(t, s, "GET", "/app/raw2", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "tx.commit") {
+		t.Errorf("手写 COMMIT 的响应是 %d %q", rr.Code, rr.Body.String())
+	}
+}

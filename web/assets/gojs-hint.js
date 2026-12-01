@@ -145,8 +145,22 @@
     box.appendChild(document.createTextNode(label.slice(at + w.length)));
   }
 
+  // inStringOrComment 判断光标是否在字符串/注释里。
+  //
+  // 在字符串里给人一堆 db/Response 候选是纯噪音：他正在写 SQL 或日志文案，
+  // 补一个 dw 进去只会让文本更难读。CM 的 getTokenAt 已经把当前 token 的类型
+  // 算好了（string / comment / string-2 …），直接用它，比自己扫引号可靠。
+  function inStringOrComment(cm, cur) {
+    if (typeof cm.getTokenAt !== 'function') return false;
+    const tok = cm.getTokenAt(cur);
+    const type = (tok && tok.type) || '';
+    return type.indexOf('string') >= 0 || type.indexOf('comment') >= 0;
+  }
+
   function complete(cm) {
     const cur = cm.getCursor();
+    // 字符串与注释里不补全（唯一的例外是算了也没用，不如干脆不弹）
+    if (inStringOrComment(cm, cur)) return null;
     const word = wordAt(cm, cur);
     const from = { line: cur.line, ch: cur.ch - word.length };
 

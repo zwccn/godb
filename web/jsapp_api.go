@@ -398,6 +398,30 @@ func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string)
 		out[a.Var] = jsappVar{Table: t.Name, Source: "annotation", Columns: colsOf(t, nil)}
 	}
 
+	// as(...) 的标注排在注解之后、推断之前：它是用户明确写的，比我们猜的可靠
+	for name, shape := range asShapes(s.DB, file, content) {
+		if _, done := out[name]; done {
+			continue
+		}
+		if shape.Table != "" {
+			t, ok := byName[strings.ToLower(shape.Table)]
+			if !ok {
+				continue
+			}
+			out[name] = jsappVar{Table: t.Name, Source: "as", Columns: colsOf(t, nil)}
+			continue
+		}
+		cols := make([]jsappColumn, 0, len(shape.Fields))
+		for _, f := range shape.Fields {
+			typ := f.Kind
+			if f.Kind == "array" {
+				typ = "[" + f.Elem + "]"
+			}
+			cols = append(cols, jsappColumn{Name: f.Name, Type: typ, NotNull: !f.Nullable})
+		}
+		out[name] = jsappVar{Source: "as", Columns: cols}
+	}
+
 	for name, shape := range inferRowShapes(s.DB, file, content) {
 		if _, done := out[name]; done {
 			continue // 注解优先

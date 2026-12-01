@@ -428,3 +428,88 @@ const rows = db.query("select a from both_t");
 }
 
 // 语法错误的文件也要能看到源码（否则用户没法在页面里修它），只是没有符号
+
+// as(...) 标注也要能让编辑器拿到列：表类型与自定义形状两种
+func TestJSAppFileAsShapes(t *testing.T) {
+	s, root := jsAppServer(t)
+	sess := s.DB.Session("as")
+	if _, err := s.DB.Exec(sess, `create table as_t (id serial primary key, name text not null, sal numeric(10,2))`); err != nil {
+		t.Fatalf("建表: %v", err)
+	}
+
+	writeScript(t, root, "as_table.js", `
+const T = type("as_t");
+const rows = as(T, db.query("select * from as_t"));
+const inlineRow = as(type("as_t"), db.query("select * from as_t"));
+`)
+	writeScript(t, root, "as_shape.js", `
+const ApiUser = type({ id: "number", name: "string", tags: ["string"], nick: "string?" });
+const u = as(ApiUser, JSON.parse("{}"));
+`)
+
+	check := func(file, wantVar, wantTable string, wantCols int) {
+		t.Helper()
+		_, body := jsappFileReq(t, s, file)
+		var v struct {
+			Vars map[string]struct {
+				Table   string `json:"table"`
+				Source  string `json:"source"`
+				Columns []struct {
+					Name    string `json:"name"`
+					Type    string `json:"type"`
+					NotNull bool   `json:"notNull"`
+				} `json:"columns"`
+			} `json:"vars"`
+		}
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatalf("%s: 响应不是 JSON: %q", file, body)
+		}
+		got, ok := v.Vars[wantVar]
+		if !ok {
+			t.Fatalf("%s: 没有 %s（现有 %v）\n%s", file, wantVar, keysOf(v.Vars), body)
+		}
+		if got.Source != "as" {
+			t.Errorf("%s: 来源 = %q，期望 as", file, got.Source)
+		}
+		if got.Table != wantTable {
+			t.Errorf("%s: 表 = %q，期望 %q", file, got.Table, wantTable)
+		}
+		if len(got.Columns) != wantCols {
+			t.Errorf("%s: 列 %d 个，期望 %d", file, len(got.Columns), wantCols)
+		}
+	}
+
+	check("as_table.js", "rows", "as_t", 3)
+	check("as_table.js", "inlineRow", "as_t", 3)
+	check("as_shape.js", "u", "", 4)
+
+	// 自定义形状的列类型来自字面量（数组写成 [string]）
+	_, body := jsappFileReq(t, s, "as_shape.js")
+	var v struct {
+		Vars map[string]struct {
+			Columns []struct {
+				Name string `json:"name"`
+				Type string `json:"type"`
+			} `json:"columns"`
+		} `json:"vars"`
+	}
+	_ = json.Unmarshal(body, &v)
+	types := map[string]string{}
+	for _, c := range v.Vars["u"].Columns {
+		types[c.Name] = c.Type
+	}
+	if types["tags"] != "[string]" {
+		t.Errorf("tags 类型 = %q，期望 [string]", types["tags"])
+	}
+	if types["id"] != "number" {
+		t.Errorf("id 类型 = %q，期望 number", types["id"])
+	}
+}
+
+func keysOf[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

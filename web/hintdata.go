@@ -137,6 +137,8 @@ var jsHintGlobals = []hintGlobal{
 	{Name: "String", Kind: "fn", Sig: "(v)"},
 	{Name: "fetch", Kind: "fn", Sig: "(url, opts)"},
 	{Name: "require", Kind: "fn", Sig: "(path)"},
+	{Name: "type", Kind: "fn", Sig: "(table | shape)"},
+	{Name: "as", Kind: "fn", Sig: "(type, value)"},
 	{Name: "module", Kind: "object", Members: []hintMember{{Name: "exports"}}},
 	{Name: "exports", Kind: "object"},
 }

@@ -162,3 +162,148 @@ func shapeOfSQL(d *db.DB, sqlText string) (rowShape, bool) {
 	}
 	return rowShape{Table: realName, Columns: picked}, true
 }
+
+// ---- as(...) 的类型标注 ----
+//
+// 脚本里的写法：
+//
+//	const Employee = type("employees");      // 或 type({ id: "number" })
+//	const rows = as(Employee, db.query("…"));
+//
+// 编辑器要的就是"rows 是 Employee 那个形状"。所以先扫出所有 type(...) 的名字，
+// 再看 as(...) 的第一个参数指到哪个。
+
+// asShape 是 as() 认出来的一条"变量 → 形状"。
+type asShape struct {
+	Table   string
+	Fields  []jsField // 自定义形状（Table 为空时有效）
+	Line    int
+}
+
+// asShapes 扫一遍脚本，认出 as(...) 标注的类型。
+func asShapes(d *db.DB, file, src string) map[string]asShape {
+	prog, err := gojs.Parse(file, src)
+	if err != nil {
+		return nil
+	}
+	// 第一遍：type(...) 造出来的类型名
+	named := map[string]asShape{}
+	for _, st := range prog.Body {
+		vd, ok := st.(*gojs.VarDecl)
+		if !ok {
+			continue
+		}
+		for i, name := range vd.Names {
+			if i >= len(vd.Inits) {
+				continue
+			}
+			if shape, ok := typeCallShape(d, vd.Inits[i]); ok {
+				named[name] = shape
+			}
+		}
+	}
+
+	// 第二遍：as(类型, 值)
+	out := map[string]asShape{}
+	for _, st := range prog.Body {
+		vd, ok := st.(*gojs.VarDecl)
+		if !ok {
+			continue
+		}
+		for i, name := range vd.Names {
+			if i >= len(vd.Inits) {
+				continue
+			}
+			call, ok := vd.Inits[i].(*gojs.Call)
+			if !ok || len(call.Args) != 2 || calleeName(call.Callee) != "as" {
+				continue
+			}
+			// 第一个参数：类型变量名，或者内联的 type(...)
+			if id, ok := call.Args[0].(*gojs.Ident); ok {
+				if shape, ok := named[id.Name]; ok {
+					out[name] = shape
+				}
+				continue
+			}
+			if shape, ok := typeCallShape(d, call.Args[0]); ok {
+				out[name] = shape
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// calleeName 取被调用者的名字：`type(...)` / `db.query(...)`。
+func calleeName(e gojs.Expr) string {
+	if id, ok := e.(*gojs.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+// typeCallShape 认 `type("表名")` 与 `type({ ... })`。
+func typeCallShape(d *db.DB, e gojs.Expr) (asShape, bool) {
+	call, ok := e.(*gojs.Call)
+	if !ok || calleeName(call.Callee) != "type" || len(call.Args) != 1 {
+		return asShape{}, false
+	}
+	switch arg := call.Args[0].(type) {
+	case *gojs.StringLit:
+		// 表名要真实存在，否则不给列（和注解那条路一致）
+		if d == nil {
+			return asShape{}, false
+		}
+		for _, t := range d.Tables() {
+			if strings.EqualFold(t.Name, arg.Val) {
+				return asShape{Table: t.Name}, true
+			}
+		}
+		return asShape{}, false
+	case *gojs.ObjectLit:
+		var fields []jsField
+		for i, k := range arg.Keys {
+			if i < len(arg.Computed) && arg.Computed[i] != nil {
+				return asShape{}, false // 计算属性名静态看不出来
+			}
+			spec, ok := fieldSpecOf(arg.Vals[i])
+			if !ok {
+				return asShape{}, false // 认不出的写法就整条放弃，别给半套列
+			}
+			spec.Name = k
+			fields = append(fields, spec)
+		}
+		if len(fields) == 0 {
+			return asShape{}, false
+		}
+		return asShape{Fields: fields}, true
+	}
+	return asShape{}, false
+}
+
+// fieldSpecOf 把 `"number?"` / `["string"]` 这类字面量翻成字段描述。
+//
+// 和运行期那套（parseFieldSpec）保持同一份词表：编辑器和运行期对"类型"的
+// 理解不一致，是最难排查的一种矛盾。
+func fieldSpecOf(v gojs.Expr) (jsField, bool) {
+	switch x := v.(type) {
+	case *gojs.StringLit:
+		f, err := fieldFromWord(x.Val, x.Val)
+		if err != nil {
+			return jsField{}, false
+		}
+		return f, true
+	case *gojs.ArrayLit:
+		if len(x.Elems) != 1 {
+			return jsField{}, false
+		}
+		elem, ok := fieldSpecOf(x.Elems[0])
+		if !ok || elem.Kind == "array" {
+			return jsField{}, false
+		}
+		return jsField{Kind: "array", Elem: elem.Kind}, true
+	}
+	return jsField{}, false
+}

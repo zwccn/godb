@@ -66,12 +66,16 @@
       // 行数组：悬停变量本身时说明它是什么、以及这个形状是怎么来的
       const shape = shapeOf(owner);
       if (shape && !member) {
-        return {
-          name: owner,
-          sig: '',
-          note: '行数组 · 表 ' + shape.table
-            + (shape.source === 'inferred' ? '（从 SQL 看出来）' : '（注解）'),
-        };
+        let note = '行数组 · ';
+        if (!shape.table) {
+          note += '自定义类型（as 标注）';
+        } else {
+          note += '表 ' + shape.table;
+          if (shape.source === 'inferred') note += '（从 SQL 看出来）';
+          else if (shape.source === 'as') note += '（as 标注）';
+          else note += '（注解）';
+        }
+        return { name: owner, sig: '', note: note };
       }
       // 模块变量：`fmt.money` 这种
       const mod = state.modules.find((m) => m.module === owner);

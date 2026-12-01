@@ -182,6 +182,53 @@ interface GojsFetchResult {
     truncated: boolean;
 }
 
+/**
+ * 一个"类型值"：type(...) 的结果。运行期就是个普通对象。
+ *
+ * 它是值的形态，不是编译器的概念 —— 所以能被赋值、传参、从模块导出，
+ * 也所以 as() 能在运行期真的检查。
+ */
+interface GojsType<T extends keyof GojsSchema = keyof GojsSchema> {
+    /** 表名；type({...}) 造的自定义类型是空串 */
+    readonly table: T | "";
+    readonly fields: GojsTypeField[];
+}
+
+interface GojsTypeField {
+    name: string;
+    /** number / string / boolean / any / object / array */
+    kind: string;
+    /** kind 为 array 时的元素类型 */
+    elem?: string;
+    nullable: boolean;
+}
+
+/**
+ * 声明一个类型。两种用法：
+ *
+ *     const Employee = type("employees");                  // 库表的行类型
+ *     const ApiUser  = type({ id: "number", name: "string" });   // 自定义形状
+ *
+ * 表名写错、类型词写错都会**当场抛错**（那是代码错误，必须立刻看见）。
+ * 类型词只有：number / string / boolean / any / object，末尾加 ? 表示可空，
+ * 数组写成 ["string"]。
+ */
+declare function type<T extends keyof GojsSchema>(table: T): GojsType<T>;
+declare function type(spec: object): GojsType;
+
+/**
+ * 用类型标注（并检查）一个值。
+ *
+ *     const rows = as(type("employees"), db.query("select * from employees"));
+ *     const u = as(ApiUser, JSON.parse(Request.Body));
+ *
+ * 匹配就返回原值本身；**不匹配返回 null**（不抛错）—— 符合 gojs
+ * "没有 try/catch，靠返回值判断"的写法，调用方自己决定怎么办。
+ * 数组只看第一行；类型里有、值里没有的字段不算失败（select 子集是正常的）。
+ */
+declare function as<T extends keyof GojsSchema>(t: GojsType<T>, v: any): GojsSchema[T][] | null;
+declare function as(t: GojsType, v: any): any;
+
 declare const Request: GojsRequest;
 declare const Response: GojsResponse;
 declare const db: GojsDB;

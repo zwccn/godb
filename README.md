@@ -2334,6 +2334,9 @@ Response.Json({ rows: rows });
 - **宿主 API**：`Request`（Method / Path / Query / Headers / Body / BodyJSON / Int）、
   `Response`（Json / Text / Ok / Fail / Status / Header / Write）、
   `db`（query / one / exec / try / insert / insertMany / update / delete / begin）、`console`。
+- **类型**：`type("employees")` 声明库表类型、`type({...})` 声明自定义形状；
+  `as(类型, 值)` 标注并检查 —— 匹配返回原值，**不匹配返回 null**（不抛错）。
+  数组只看第一行，`select` 子集算兼容。`type(...)` 写错（表名/类型词）则当场报错。
 - **事务**：`const tx = db.begin()` → `tx.xxx` → `tx.commit()` / `tx.rollback()`。
   脚本结束时还没收尾的事务会**自动回滚并返回 500**（不会悄悄存一半）；
   事务里有一条语句失败就整体作废，此时 `commit()` 直接报错而不是假装成功。

@@ -133,6 +133,8 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("/api/jsapp/file", s.handleJSAppFile)
 	// 只解析不执行：编辑器边打字边校验
 	mux.HandleFunc("/api/jsapp/check", s.handleJSAppCheck)
+	// 试运行：编辑器里点「运行」，走的就是 /app/* 那条路（只允许本机）
+	mux.HandleFunc("/api/jsapp/run", s.handleJSAppRun)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
 

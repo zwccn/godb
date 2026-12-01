@@ -146,6 +146,20 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) (*gojs.Object, func(
 		return dbDelete(run, argText(args, 0), argValueAt(args, 1))
 	}))
 
+	// from(table)：链式查询的入口（见 jsapp_query.go）。
+	//
+	//	db.from("employees").where("dept_id = ?", 1).orderBy("id", "desc").page(2, 20)
+	//
+	// 存在的理由不是"看起来像 ORM"，而是**动态条件**：没有它就得拼 where 字符串、
+	// 再把参数展开进 db.query，count 那条还要把同一段条件再抄一遍。
+	obj.Set("from", gojs.NewNative("from", func(args []gojs.Value) (gojs.Value, error) {
+		table := argText(args, 0)
+		if err := checkIdent(table); err != nil {
+			return gojs.Null, err
+		}
+		return newQuery(run, table).object(), nil
+	}))
+
 	// ---- 事务（M3-02）----
 	//
 	// 为什么不给 db 直接加 commit/rollback：脚本里"忘了提交"和"提交了"在
@@ -216,7 +230,7 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) (*gojs.Object, func(
 
 // dbMethodNames 是事务句柄要复用的方法名。
 var dbMethodNames = []string{
-	"query", "one", "exec", "try", "insert", "insertMany", "update", "delete",
+	"query", "one", "exec", "try", "insert", "insertMany", "update", "delete", "from",
 }
 
 // dbTx 记录本次请求里事务的状态。
@@ -701,26 +715,29 @@ func dbDelete(run func(string) (*exec.Result, error), table string, cond gojs.Va
 	return gojs.Number(res.Affected), nil
 }
 
-// whereClause 用等值条件拼出 where；**空条件一律拒绝**。
+// whereClause 用条件对象拼出 where；**空条件一律拒绝**。
 //
 // `db.delete("t", {})` 的语义是"删整张表"，而它看起来像是"条件没写全"。
 // 这种操作必须显式写成 SQL，不能靠一个空对象就完成。
+//
+// 值可以是标量（等值），也可以是操作符对象 —— 和链式查询那套完全一致
+// （condPart 是同一个函数），所以 `{salary: {gt: 3000}}` 在这里也能用。
 func whereClause(table string, cond gojs.Value, cols []string) (string, error) {
 	obj, ok := cond.(*gojs.Object)
 	if !ok || len(obj.Keys()) == 0 {
 		return "", fmt.Errorf("条件不能为空：整表更新/删除请写明确的 SQL（db.exec）")
 	}
-	names, vals, err := mapKeys(table, obj, cols)
-	if err != nil {
-		return "", err
-	}
-	parts := make([]string, len(names))
-	for i := range names {
-		lit, err := sqlLiteral(vals[i])
+	parts := make([]string, 0, len(obj.Keys()))
+	for _, k := range obj.Keys() {
+		real, err := resolveColIn(table, cols, k)
 		if err != nil {
-			return "", fmt.Errorf("条件 %s: %w", names[i], err)
+			return "", err
 		}
-		parts[i] = names[i] + " = " + lit
+		one, err := condPart(real, obj.Get(k))
+		if err != nil {
+			return "", fmt.Errorf("条件 %s: %w", k, err)
+		}
+		parts = append(parts, one)
 	}
 	return " where " + strings.Join(parts, " and "), nil
 }

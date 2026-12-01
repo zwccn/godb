@@ -8286,7 +8286,6 @@ const jsfile = {
   loading: false,    // setValue 期间屏蔽 change
   timer: 0,          // 防抖
 };
-
 function jsHintOptions() {
   return {
     hint: (cm) => (window.GojsHint ? window.GojsHint.complete(cm) : null),
@@ -8446,6 +8445,8 @@ function ensureJSFileEditor() {
       'Ctrl-Space': 'autocomplete',
       'Ctrl-S': () => { saveScriptFile(); return false; },
       'Cmd-S': () => { saveScriptFile(); return false; },
+      'Ctrl-Enter': () => { runScriptFile(); return false; },
+      'Cmd-Enter': () => { runScriptFile(); return false; },
     },
   });
   // 打字就弹补全：条件和 SQL 编辑器那套一致 —— 正在写一个词（`re`）、
@@ -8516,6 +8517,7 @@ async function openScriptFile(path) {
   document.getElementById('jsfilePath').textContent = path;
   document.getElementById('jsfileMeta').textContent = '加载中…';
   hideJSFileNotice();
+  clearJSFileRun();
 
   let d;
   try {
@@ -8638,11 +8640,11 @@ async function checkScriptFile() {
 
 // 保存：先检查（有错要用户确认），PUT 带上 etag 防覆盖
 async function saveScriptFile() {
-  if (!jsfileCM || !jsfile.canEdit || !jsfile.path) return;
+  if (!jsfileCM || !jsfile.canEdit || !jsfile.path) return false;
   clearTimeout(jsfile.timer);
   await checkScriptFile();
   if (jsfile.hasError && !confirm('这个脚本现在有语法错误，保存后对应接口会一直报错。仍要保存？')) {
-    return;
+    return false;
   }
 
   let res;
@@ -8658,18 +8660,18 @@ async function saveScriptFile() {
     });
   } catch (e) {
     showJSFileNotice('保存失败：' + e.message);
-    return;
+    return false;
   }
   let data = {};
   try { data = await res.json(); } catch (e) { /* 允许空响应 */ }
 
   if (res.status === 409) {
     showJSFileNotice(data.error || '文件在磁盘上被改过了，请重新打开再改');
-    return;
+    return false;
   }
   if (!res.ok) {
     showJSFileNotice(data.error || ('保存失败：HTTP ' + res.status));
-    return;
+    return false;
   }
 
   // 保存成功：更新版本号与状态（不更新 etag 的话，下一次保存会被自己判成冲突）
@@ -8682,6 +8684,85 @@ async function saveScriptFile() {
   if (data.hint && window.GojsHint) {
     window.GojsHint.configure(data.hint);
     window.GojsHint.setFile(data);
+  }
+  return true;
+}
+
+// 清掉上一次的试运行结果（换脚本时要清，否则上一个脚本的返回会看着像这次的）
+function clearJSFileRun() {
+  const out = document.getElementById('jsfileRunOut');
+  const meta = document.getElementById('jsfileRunMeta');
+  if (out) {
+    out.textContent = '';
+    out.classList.add('hidden');
+  }
+  if (meta) {
+    meta.textContent = '';
+    meta.className = 'jsf-run-meta';
+  }
+}
+
+// ---- 试运行 ----
+//
+// 跑的是**磁盘上那份**脚本（后端就是把请求转给 /app/* 同一条路），所以有
+// 未保存改动时先保存：否则点了「运行」看到的是旧代码的结果，比不能运行更
+// 让人困惑 —— 那种"改了没生效"的错觉最难查。
+async function runScriptFile() {
+  if (!jsfile.path) return;
+  if (!jsfile.canEdit) {
+    showJSFileNotice('远程会话不能运行脚本（改与运行都只允许本机）');
+    return;
+  }
+  const btn = document.getElementById('btnJSFileRun');
+  const meta = document.getElementById('jsfileRunMeta');
+  const out = document.getElementById('jsfileRunOut');
+
+  if (jsfile.dirty) {
+    const saved = await saveScriptFile();
+    if (!saved) return;
+  }
+
+  const method = document.getElementById('jsfileRunMethod').value;
+  const query = document.getElementById('jsfileRunQuery').value.trim();
+  const withBody = method === 'POST' || method === 'PUT';
+  const body = withBody ? document.getElementById('jsfileRunBody').value : '';
+
+  btn.disabled = true;
+  meta.textContent = '运行中…';
+  meta.className = 'jsf-run-meta';
+  try {
+    const d = await api('/api/jsapp/run', { path: jsfile.path, method, query, body });
+    if (d && d.error) {
+      meta.textContent = d.error;
+      meta.className = 'jsf-run-meta bad';
+      out.textContent = '';
+      out.classList.add('hidden');
+      return;
+    }
+    const ok = d.status >= 200 && d.status < 400;
+    meta.textContent = d.status + ' · ' + (d.ms < 1 ? '<1' : Math.round(d.ms)) + ' ms'
+      + (d.truncated ? ' · 响应已截断' : '');
+    meta.className = 'jsf-run-meta ' + (ok ? 'ok' : 'bad');
+    out.textContent = prettyRunBody(d.body);
+    out.classList.remove('hidden');
+    refreshJSFileEditor();
+  } catch (e) {
+    meta.textContent = '运行失败：' + e.message;
+    meta.className = 'jsf-run-meta bad';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// 是 JSON 就缩进，不是就原样 —— HTML/纯文本缩进一遍只会更难读。
+function prettyRunBody(s) {
+  if (!s) return '（空响应体）';
+  const t = s.trim();
+  if (t[0] !== '{' && t[0] !== '[') return s;
+  try {
+    return JSON.stringify(JSON.parse(t), null, 2);
+  } catch (e) {
+    return s;
   }
 }
 
@@ -8815,6 +8896,16 @@ document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
 document.getElementById('btnJSFileClose').addEventListener('click', closeScriptFile);
 document.getElementById('btnJSFileSave').addEventListener('click', saveScriptFile);
+document.getElementById('btnJSFileRun').addEventListener('click', runScriptFile);
+// 回车直接跑：查询串/请求体里敲回车就是「试一下」，不该还要去点按钮
+for (const id of ['jsfileRunQuery', 'jsfileRunBody']) {
+  document.getElementById(id).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      runScriptFile();
+    }
+  });
+}
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
   await api('/api/jsapp', { action: 'reset' });

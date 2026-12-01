@@ -3527,14 +3527,53 @@ class CDP {
     await sleep(400);
     check('JS 编辑器：字符串里不弹候选', !(await hintRead()));
 
-    // 收尾：内容还原（不许把示例脚本改脏）+ 关掉两个页面
+    // 先把内容还原：下面要真跑一次，跑的是磁盘上那份，不能把测试内容写进去
     await cdp.eval(`(() => {
       jsfileCM.setValue(window.__jsOrig || '');
       jsfile.dirty = false;
       renderJSFileMeta();
-      document.getElementById('btnJSFileClose').click();
       return true;
     })()`);
+    await sleep(200);
+
+    /* 试运行：编辑器下面那一栏。改完不用切浏览器，点一下就看到状态码与返回体。
+       跑的是磁盘上那份脚本 —— 所以有未保存改动时会先保存（这条行为在
+       runScriptFile 里，靠 dirty 判断，不在这个断言里测）。 */
+    const runBar = await cdp.eval(`(() => {
+      const bar = document.getElementById('jsfileRunBar');
+      if (!bar) return null;
+      const box = bar.getBoundingClientRect();
+      return {
+        h: Math.round(box.height),
+        method: document.getElementById('jsfileRunMethod').value,
+        query: !!document.getElementById('jsfileRunQuery'),
+        body: !!document.getElementById('jsfileRunBody'),
+        button: document.getElementById('btnJSFileRun').textContent.trim(),
+        outHidden: document.getElementById('jsfileRunOut').classList.contains('hidden'),
+      };
+    })()`);
+    check('脚本页：编辑器下面有试运行条（方法 / 查询串 / 请求体 / 运行）',
+      !!runBar && runBar.h > 20 && runBar.method === 'GET' && runBar.query && runBar.body
+        && runBar.button === '运行' && runBar.outHidden,
+      JSON.stringify(runBar));
+
+    await cdp.eval(`(() => {
+      document.getElementById('jsfileRunQuery').value = 'from=ui';
+      document.getElementById('btnJSFileRun').click();
+      return true;
+    })()`);
+    const runOut = await waitFor(cdp, `(() => {
+      const meta = document.getElementById('jsfileRunMeta').textContent;
+      const out = document.getElementById('jsfileRunOut');
+      if (!/\\d{3}/.test(meta) || out.classList.contains('hidden')) return null;
+      return { meta: meta, body: out.textContent.slice(0, 120), cls: out.className };
+    })()`, { label: '试运行结果', timeout: 6000 });
+    check('试运行：点「运行」就出状态码、耗时和返回体',
+      !!runOut && /200/.test(runOut.meta) && /ms/.test(runOut.meta) && /hello/.test(runOut.body),
+      runOut ? `${runOut.meta} · ${runOut.body}` : '没有结果');
+
+    // 收尾：关掉两个页面
+    await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
     await sleep(250);
     await cdp.eval(`document.getElementById('btnJSAppClose').click()`);
     await sleep(300);

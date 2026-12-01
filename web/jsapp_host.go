@@ -2,15 +2,18 @@ package web
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"godb/gojs"
-	"fmt"
-	"strconv"
-	"os"
-	"path/filepath"
 )
 
 // maxBodyBytes 是脚本能看到的请求体上限。
@@ -157,6 +160,33 @@ func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.
 	}
 	obj.Set("Cookies", ck)
 
+	// Cookie(name)：取一个，没有就是 null。
+	//
+	// Cookies 对象已经在了，但脚本里 `Request.Cookies.sid ?? ""` 这种写法一多就
+	// 没人愿意读 —— 给个名字版，和 Request.Int 一个风格。
+	obj.Set("Cookie", gojs.NewNative("Cookie", func(args []gojs.Value) (gojs.Value, error) {
+		name := argText(args, 0)
+		if name == "" {
+			return gojs.Null, nil
+		}
+		if v, ok := ck.Get(name).(gojs.String); ok {
+			return v, nil
+		}
+		return gojs.Null, nil
+	}))
+
+	// Form：表单字段（application/x-www-form-urlencoded 与 multipart 的文本部分）。
+	//
+	// 为什么要有：HTML 表单直接 POST 过来时 Body 是 `a=1&b=2`，每个脚本都得自己
+	// split 再 decode；而 urlencoded 的转义规则（+、%XX）自己写很容易漏。
+	// 文件上传不在这里处理 —— 那要的是流，不是"字段"。
+	form := formFields(r, body)
+	fm := gojs.NewObject()
+	for k, v := range form {
+		fm.Set(k, gojs.String(v))
+	}
+	obj.Set("Form", fm)
+
 	// Params：路径参数。没有就是空对象（不是 null）—— 脚本里可以无条件写
 	// `Request.Params.id ?? "0"`，不用先判空。
 	pm := gojs.NewObject()
@@ -180,6 +210,9 @@ func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.
 	//
 	// 参数一律是字符串，所以这里必须自己转 —— 让每个脚本都写
 	// Number(Request.Query.page) 再判 NaN 太啰嗦，而且很容易漏掉 NaN 那一支。
+	//
+	// 查询串找不到时再看表单字段：GET 和表单 POST 是同一件事的两种入口，
+	// 让 `Request.Int("id")` 对两者都成立，脚本里就不用按方法分叉。
 	obj.Set("Int", gojs.NewNative("Int", func(args []gojs.Value) (gojs.Value, error) {
 		if len(args) == 0 {
 			return gojs.Number(0), nil
@@ -189,6 +222,11 @@ func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.
 			def = args[1].(gojs.Number)
 		}
 		raw := q.Get(args[0].String())
+		if raw.Kind() != gojs.KindString {
+			if fv, ok := form[args[0].String()]; ok {
+				raw = gojs.String(fv)
+			}
+		}
 		if raw.Kind() != gojs.KindString {
 			return def, nil
 		}
@@ -200,6 +238,56 @@ func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.
 	}))
 
 	return obj
+}
+
+// formFields 解析表单字段：urlencoded 与 multipart 的**文本部分**。
+//
+// 只认这两种 Content-Type，别的（JSON 等）返回空 —— 沉默地"猜"一个解析器
+// 只会让人以为表单没生效。文件部分跳过：它是内容不是字段。
+func formFields(r *http.Request, body []byte) map[string]string {
+	out := map[string]string{}
+	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return out
+	}
+	switch mt {
+	case "application/x-www-form-urlencoded":
+		vs, err := url.ParseQuery(string(body))
+		if err != nil {
+			return out
+		}
+		for k, v := range vs {
+			if len(v) > 0 {
+				out[k] = v[0]
+			}
+		}
+	case "multipart/form-data":
+		boundary := params["boundary"]
+		if boundary == "" {
+			return out
+		}
+		mr := multipart.NewReader(bytes.NewReader(body), boundary)
+		for {
+			p, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			// 文件字段（带文件名）不在这里收：脚本要的是"字段"
+			if p.FileName() != "" {
+				_ = p.Close()
+				continue
+			}
+			b, err := io.ReadAll(io.LimitReader(p, maxBodyBytes))
+			_ = p.Close()
+			if err != nil {
+				break
+			}
+			if _, exists := out[p.FormName()]; !exists {
+				out[p.FormName()] = string(b)
+			}
+		}
+	}
+	return out
 }
 
 // buildResponse 把收集器包成脚本能用的 Response 对象。

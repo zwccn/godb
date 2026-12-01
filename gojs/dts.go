@@ -130,6 +130,8 @@ interface GojsTx {
     insertMany(table: string, rows: object[]): number;
     update(table: string, values: object, cond: object): number;
     delete(table: string, cond: object): number;
+    /** 链式查询，和 db.from 一样，只是跑在这个事务里 */
+    from(table: string): GojsQuery;
     /** 提交。没有进行中的事务会报错。 */
     commit(): void;
     /** 回滚。没有进行中的事务会报错。 */
@@ -149,12 +151,58 @@ interface GojsDB {
     insert(table: string, row: object | object[]): number | null;
     /** 批量插入，返回行数；每行字段集合必须与第一行一致 */
     insertMany(table: string, rows: object[]): number;
-    /** 按等值条件更新，返回影响行数 */
+    /** 按条件更新，返回影响行数 */
     update(table: string, values: object, cond: object): number;
-    /** 按等值条件删除，返回影响行数（条件不能是空对象） */
+    /** 按条件删除，返回影响行数（条件不能是空对象） */
     delete(table: string, cond: object): number;
+    /** 链式查询：db.from("表").where(...).orderBy(...).page(1, 20) */
+    from(table: string): GojsQuery;
     /** 开事务（不支持嵌套） */
     begin(): GojsTx;
+}
+
+/**
+ * 链式查询构造器（db.from 的返回值）。
+ *
+ * 每个方法都返回**新的**构造器（不可变），所以 q.count() 之后还能用同一个
+ * q 去 q.all()，不会互相影响。
+ */
+interface GojsQuery {
+    /** 只取这些列（不调就是 *）。只接受列名，表达式请用 db.query */
+    select(...cols: (string | string[])[]): GojsQuery;
+    /** 条件：片段加参数 where("dept_id = ?", 1)，或对象 where({id: 1}) */
+    where(cond: string | object, ...params: any[]): GojsQuery;
+    /** 条件为假时整段跳过 —— 动态筛选的常用形状 */
+    whereIf(cond: boolean, frag: string | object, ...params: any[]): GojsQuery;
+    /** 和前面的条件用 OR 连接 */
+    orWhere(cond: string | object, ...params: any[]): GojsQuery;
+    orderBy(col: string, dir?: "asc" | "desc"): GojsQuery;
+    limit(n: number): GojsQuery;
+    offset(n: number): GojsQuery;
+    /** 查全部（受 limit/offset 影响） */
+    all(): GojsRow[];
+    /** 只要第一行；查不到返回 null */
+    one(): GojsRow | null;
+    /** 行数（忽略 order by / limit） */
+    count(): number;
+    /** 有没有行 */
+    exists(): boolean;
+    /** 一页：rows + total + pages，两段 SQL 用同一份条件 */
+    page(page?: number, size?: number): GojsPage;
+    /** 按当前条件更新，返回影响行数（没有条件会报错） */
+    update(values: object): number;
+    /** 按当前条件删除，返回影响行数（没有条件会报错） */
+    delete(): number;
+    /** 生成的 SQL（值已绑定，调试用） */
+    sql(): string;
+}
+
+interface GojsPage {
+    rows: GojsRow[];
+    total: number;
+    page: number;
+    size: number;
+    pages: number;
 }
 
 interface GojsFetchOptions {

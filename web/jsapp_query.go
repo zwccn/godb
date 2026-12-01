@@ -1,0 +1,613 @@
+package web
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"godb/exec"
+	"godb/gojs"
+)
+
+// ---- 链式查询（db.from）----
+//
+// 为什么要这一层：手册 §5.1 的「列表 + 分页」得先拼 where 字符串、再把参数
+// 展开进 db.query，同一段条件在 count 那条 SQL 里还要再抄一遍。条件一多就要
+// 拼字符串拼到出错，而 db.update/delete 又只认等值条件。
+//
+// 这一层只做两件事：把条件攒起来、把 SQL 拼出来。**它不是 ORM** —— 不做 join、
+// 不做关联、不做延迟加载。值一律先经 sqlLiteral 变成字面量（字符串单引号加倍），
+// 和 db.query 的 `?` 绑定是同一条路径，所以没有新的注入面。
+//
+// 不可变：每个方法都先 clone 再返回新的构造器。这样 `q.count()` 之后还能用
+// 同一个 q 去 `q.all()`，不会出现「查过一次条件就被改了」这种暗坑。
+
+// qbFrag 是一个**已经绑定好参数**的条件片段（值已经变成字面量）。
+type qbFrag struct {
+	sql string
+	or  bool // 与前面的片段用 OR 连接（orWhere）
+}
+
+// qb 是一个链式构造器。
+type qb struct {
+	run     func(string) (*exec.Result, error)
+	table   string
+	selects []string
+	frags   []qbFrag
+	orders  []string
+	limitN  int // -1 表示没设
+	offsetN int
+
+	// 表结构缓存：select / orderBy / 对象条件都要核对列名。
+	// 一个构造器只查一次（`select * from t limit 0`），克隆时共享结果 ——
+	// 否则 `.where({a:1}).where({b:2})` 会发两次元数据查询。
+	cols    []string
+	colsErr error
+	colsGot bool
+}
+
+// newQuery 造一个指向某张表的构造器。
+func newQuery(run func(string) (*exec.Result, error), table string) *qb {
+	return &qb{run: run, table: table, limitN: -1}
+}
+
+// clone 复制一份，供链上下一步修改。
+func (q *qb) clone() *qb {
+	c := *q
+	c.selects = append([]string(nil), q.selects...)
+	c.frags = append([]qbFrag(nil), q.frags...)
+	c.orders = append([]string(nil), q.orders...)
+	return &c
+}
+
+// tableCols 取一次表结构并缓存。
+func (q *qb) tableCols() ([]string, error) {
+	if q.colsGot {
+		return q.cols, q.colsErr
+	}
+	q.colsGot = true
+	q.cols, q.colsErr = tableColumns(q.run, q.table)
+	return q.cols, q.colsErr
+}
+
+// resolveCol 把一个列名（忽略大小写和下划线）换成库里真实的名字。
+//
+// 必须换而不是原样拼：列名是**直接进 SQL 文本**的（不像值能当参数绑），
+// 而 `orderBy(Request.Query.sort)` 这种写法在接口里很常见 —— 不核对就等于
+// 把 SQL 拼接的口子开在了一个看起来无害的方法上。
+func (q *qb) resolveCol(name string) (string, error) {
+	cols, err := q.tableCols()
+	if err != nil {
+		return "", err
+	}
+	return resolveColIn(q.table, cols, name)
+}
+
+func resolveColIn(table string, cols []string, name string) (string, error) {
+	for _, c := range cols {
+		if normalizeCol(c) == normalizeCol(name) {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("表 %s 没有列 %q（可用的列：%s）", table, name, strings.Join(cols, ", "))
+}
+
+// object 把构造器包成脚本能用的对象。方法都返回**新的**对象（不可变）。
+func (q *qb) object() *gojs.Object {
+	obj := gojs.NewObject()
+
+	// step 注册一个"改完返回新构造器"的方法。
+	step := func(name string, fn func(n *qb, args []gojs.Value) error) {
+		obj.Set(name, gojs.NewNative(name, func(args []gojs.Value) (gojs.Value, error) {
+			n := q.clone()
+			if err := fn(n, args); err != nil {
+				return gojs.Null, err
+			}
+			return n.object(), nil
+		}))
+	}
+	// terminal 注册一个"执行并返回结果"的方法。
+	terminal := func(name string, fn func(args []gojs.Value) (gojs.Value, error)) {
+		obj.Set(name, gojs.NewNative(name, fn))
+	}
+
+	// ---- 拼装 ----
+
+	step("select", func(n *qb, args []gojs.Value) error {
+		names := expandStringArgs(args)
+		if len(names) == 0 {
+			return fmt.Errorf("select 需要列名，比如 select(\"id\", \"name\")；要全部列就别调 select")
+		}
+		for _, whole := range names {
+			for _, part := range strings.Split(whole, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				if part == "*" {
+					n.selects = nil
+					return nil
+				}
+				// `count(*) as n` 这种表达式不在这里拼：这个方法的契约是
+				// 「列名由我核对」，一旦放行表达式，核对就失效了。
+				if strings.ContainsAny(part, "() ") {
+					return fmt.Errorf("select 只接受列名（%q 是表达式）—— 要算东西请用 db.query 或 count()", part)
+				}
+				real, err := n.resolveCol(part)
+				if err != nil {
+					return err
+				}
+				n.selects = append(n.selects, real)
+			}
+		}
+		return nil
+	})
+
+	step("where", func(n *qb, args []gojs.Value) error {
+		sqlText, err := n.fragSQL("where", args)
+		if err != nil {
+			return err
+		}
+		n.frags = append(n.frags, qbFrag{sql: sqlText})
+		return nil
+	})
+
+	step("orWhere", func(n *qb, args []gojs.Value) error {
+		sqlText, err := n.fragSQL("orWhere", args)
+		if err != nil {
+			return err
+		}
+		if len(n.frags) == 0 {
+			// 第一个条件没有「或」可言，按普通条件处理 —— 报错只会让人多写一行
+			n.frags = append(n.frags, qbFrag{sql: sqlText})
+			return nil
+		}
+		n.frags = append(n.frags, qbFrag{sql: sqlText, or: true})
+		return nil
+	})
+
+	// whereIf(cond, ...)：条件为假时整段跳过。
+	//
+	// 这是「动态筛选」最常用的形状：`whereIf(dept > 0, "dept_id = ?", dept)`。
+	// 没有它就得先 `let where = ""` 再判空拼串，而那正是这个构造器要消灭的写法。
+	step("whereIf", func(n *qb, args []gojs.Value) error {
+		if len(args) == 0 {
+			return fmt.Errorf("whereIf 的第一个参数是条件（真/假），后面才是条件片段")
+		}
+		if !args[0].Truthy() {
+			return nil
+		}
+		sqlText, err := n.fragSQL("whereIf", args[1:])
+		if err != nil {
+			return err
+		}
+		n.frags = append(n.frags, qbFrag{sql: sqlText})
+		return nil
+	})
+
+	step("orderBy", func(n *qb, args []gojs.Value) error {
+		if len(args) == 0 {
+			return fmt.Errorf("orderBy 需要列名，比如 orderBy(\"id\", \"desc\")")
+		}
+		col, err := n.resolveCol(argText(args, 0))
+		if err != nil {
+			return err
+		}
+		dir := "asc"
+		if len(args) > 1 && args[1].Kind() == gojs.KindString {
+			d := strings.ToLower(strings.TrimSpace(args[1].String()))
+			switch d {
+			case "", "asc":
+			case "desc":
+				dir = "desc"
+			default:
+				return fmt.Errorf("orderBy 的方向只有 \"asc\" 和 \"desc\"，收到 %q", args[1].String())
+			}
+		}
+		n.orders = append(n.orders, col+" "+dir)
+		return nil
+	})
+
+	step("limit", func(n *qb, args []gojs.Value) error {
+		v, err := nonNegInt("limit", args, 0)
+		if err != nil {
+			return err
+		}
+		n.limitN = v
+		return nil
+	})
+
+	step("offset", func(n *qb, args []gojs.Value) error {
+		v, err := nonNegInt("offset", args, 0)
+		if err != nil {
+			return err
+		}
+		n.offsetN = v
+		return nil
+	})
+
+	// ---- 执行 ----
+
+	terminal("sql", func(args []gojs.Value) (gojs.Value, error) {
+		return gojs.String(q.selectSQL(q.limitN, q.offsetN)), nil
+	})
+
+	terminal("all", func(args []gojs.Value) (gojs.Value, error) {
+		return q.all(q.limitN, q.offsetN)
+	})
+
+	terminal("one", func(args []gojs.Value) (gojs.Value, error) {
+		// one 就是「只要第一行」，limit 由它自己定 —— 外面写的 limit 10 不该
+		// 让它返回 10 行
+		rows, err := q.all(1, q.offsetN)
+		if err != nil {
+			return gojs.Null, err
+		}
+		arr := rows.(*gojs.Array)
+		if arr.Len() == 0 {
+			return gojs.Null, nil
+		}
+		return arr.Items[0], nil
+	})
+
+	terminal("count", func(args []gojs.Value) (gojs.Value, error) {
+		return q.count()
+	})
+
+	terminal("exists", func(args []gojs.Value) (gojs.Value, error) {
+		res, err := q.run("select 1 as x from " + q.table + q.whereSQL() + " limit 1")
+		if err != nil {
+			return gojs.Null, err
+		}
+		return gojs.Bool(res != nil && len(res.Rows) > 0), nil
+	})
+
+	// page(p, size)：一次给出「这一页的行 + 总数 + 页数」。
+	//
+	// 分页永远是 count 加一次取行，两段 SQL 必须用**同一份条件** ——
+	// 手写时最容易在这里漂（改了 where 忘了改 count），结果是页码对不上。
+	terminal("page", func(args []gojs.Value) (gojs.Value, error) {
+		page := 1
+		if len(args) > 0 && args[0].Kind() == gojs.KindNumber {
+			page = int(args[0].Float())
+			if page < 1 {
+				page = 1
+			}
+		}
+		size := 20
+		if len(args) > 1 && args[1].Kind() == gojs.KindNumber {
+			size = int(args[1].Float())
+		}
+		if size <= 0 {
+			size = 20
+		}
+		if size > 500 {
+			return gojs.Null, fmt.Errorf("page 的每页行数最多 500（收到 %d）—— 要更多请自己用 limit/offset", size)
+		}
+		cnt, err := q.count()
+		if err != nil {
+			return gojs.Null, err
+		}
+		total := int(cnt.(gojs.Number))
+		rows, err := q.all(size, (page-1)*size)
+		if err != nil {
+			return gojs.Null, err
+		}
+		out := gojs.NewObject()
+		out.Set("rows", rows)
+		out.Set("total", gojs.Number(total))
+		out.Set("page", gojs.Number(page))
+		out.Set("size", gojs.Number(size))
+		pages := 0
+		if total > 0 {
+			pages = (total + size - 1) / size
+		}
+		out.Set("pages", gojs.Number(pages))
+		return out, nil
+	})
+
+	terminal("update", func(args []gojs.Value) (gojs.Value, error) {
+		if len(q.frags) == 0 {
+			return gojs.Null, fmt.Errorf("没有条件就不改全表：先用 where(...) 限定，整表更新请写明确的 SQL（db.exec）")
+		}
+		obj, ok := argValueAt(args, 0).(*gojs.Object)
+		if !ok || len(obj.Keys()) == 0 {
+			return gojs.Null, fmt.Errorf("update 需要一个带字段的对象，比如 update({active: false})")
+		}
+		cols, err := q.tableCols()
+		if err != nil {
+			return gojs.Null, err
+		}
+		names, vals, err := mapKeys(q.table, obj, cols)
+		if err != nil {
+			return gojs.Null, err
+		}
+		sets := make([]string, len(names))
+		for i := range names {
+			lit, err := sqlLiteral(vals[i])
+			if err != nil {
+				return gojs.Null, fmt.Errorf("%s: %w", names[i], err)
+			}
+			sets[i] = names[i] + " = " + lit
+		}
+		res, err := q.run("update " + q.table + " set " + strings.Join(sets, ", ") + q.whereSQL())
+		if err != nil {
+			return gojs.Null, err
+		}
+		if res == nil {
+			return gojs.Number(0), nil
+		}
+		return gojs.Number(res.Affected), nil
+	})
+
+	terminal("delete", func(args []gojs.Value) (gojs.Value, error) {
+		if len(q.frags) == 0 {
+			return gojs.Null, fmt.Errorf("没有条件就不删全表：先用 where(...) 限定，整表删除请写明确的 SQL（db.exec）")
+		}
+		res, err := q.run("delete from " + q.table + q.whereSQL())
+		if err != nil {
+			return gojs.Null, err
+		}
+		if res == nil {
+			return gojs.Number(0), nil
+		}
+		return gojs.Number(res.Affected), nil
+	})
+
+	return obj
+}
+
+// all 取行，limit/offset 由调用方给（page 会覆盖外面的 limit/offset）。
+func (q *qb) all(limit, offset int) (gojs.Value, error) {
+	res, err := q.run(q.selectSQL(limit, offset))
+	if err != nil {
+		return gojs.Null, err
+	}
+	return resultRows(res), nil
+}
+
+// count 只数行数，忽略 order by / limit / offset。
+func (q *qb) count() (gojs.Value, error) {
+	res, err := q.run("select count(*) as n from " + q.table + q.whereSQL())
+	if err != nil {
+		return gojs.Null, err
+	}
+	if res == nil || len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
+		return gojs.Number(0), nil
+	}
+	return gojs.FromGo(res.Rows[0][0]), nil
+}
+
+// selectSQL 拼出查询语句。
+func (q *qb) selectSQL(limit, offset int) string {
+	cols := "*"
+	if len(q.selects) > 0 {
+		cols = strings.Join(q.selects, ", ")
+	}
+	var b strings.Builder
+	b.WriteString("select ")
+	b.WriteString(cols)
+	b.WriteString(" from ")
+	b.WriteString(q.table)
+	b.WriteString(q.whereSQL())
+	if len(q.orders) > 0 {
+		b.WriteString(" order by ")
+		b.WriteString(strings.Join(q.orders, ", "))
+	}
+	if limit >= 0 {
+		b.WriteString(" limit ")
+		b.WriteString(strconv.Itoa(limit))
+	}
+	if offset > 0 {
+		b.WriteString(" offset ")
+		b.WriteString(strconv.Itoa(offset))
+	}
+	return b.String()
+}
+
+// whereSQL 拼出 ` where (..) and (..)`，没有条件时是空串。
+//
+// 每个片段都套一层括号：片段里可能自带 `or`，不套的话外面的 and 会按优先级
+// 把它吃掉（`a and b or c` 变成 `(a and b) or c`），条件就悄悄宽松了。
+func (q *qb) whereSQL() string {
+	if len(q.frags) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(" where ")
+	for i, f := range q.frags {
+		if i > 0 {
+			if f.or {
+				b.WriteString(" or ")
+			} else {
+				b.WriteString(" and ")
+			}
+		}
+		b.WriteString("(")
+		b.WriteString(f.sql)
+		b.WriteString(")")
+	}
+	return b.String()
+}
+
+// fragSQL 把 where/whereIf 的实参变成一段 SQL。
+//
+// 两种写法：
+//
+//	where("dept_id = ? and salary > ?", 1, 3000)   片段 + 参数
+//	where({dept_id: 1, salary: {gt: 3000}})        对象 + 操作符
+func (q *qb) fragSQL(name string, args []gojs.Value) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("%s 需要条件：片段加参数（%s(\"dept_id = ?\", 1)）或对象（%s({id: 1})）", name, name, name)
+	}
+	if obj, ok := args[0].(*gojs.Object); ok && len(args) == 1 {
+		return q.condSQL(obj)
+	}
+	if len(args) > 1 && args[0].Kind() == gojs.KindObject {
+		return "", fmt.Errorf("%s 的对象形式和参数不能混用：写 %s({id: 1})，或者用片段 %s(\"id = ?\", 1)", name, name, name)
+	}
+	// 立刻绑定：顺便把「? 的个数和参数个数不一致」挡在拼装阶段，
+	// 而不是等到执行时才冒出来一条难对位的报错
+	return bindSQL(args[0].String(), args[1:])
+}
+
+// condSQL 把对象条件编译成 SQL：{a: 1, b: {gt: 2}} → `a = 1 and b > 2`。
+func (q *qb) condSQL(obj *gojs.Object) (string, error) {
+	keys := obj.Keys()
+	if len(keys) == 0 {
+		return "", fmt.Errorf("条件对象不能为空（整表操作请写明确的 SQL）")
+	}
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		col, err := q.resolveCol(k)
+		if err != nil {
+			return "", err
+		}
+		one, err := condPart(col, obj.Get(k))
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", k, err)
+		}
+		parts = append(parts, one)
+	}
+	return strings.Join(parts, " and "), nil
+}
+
+// condOps 是条件对象里认识的操作符（文档和小报错都要它）。
+var condOps = []string{"gt", "gte", "lt", "lte", "ne", "in", "notIn", "like", "is", "between"}
+
+// condPart 编译单个列的条件。值是对象时按操作符解释，否则就是等值。
+func condPart(col string, v gojs.Value) (string, error) {
+	obj, ok := v.(*gojs.Object)
+	if !ok {
+		lit, err := sqlLiteral(v)
+		if err != nil {
+			return "", err
+		}
+		// {id: null} 绝不可能是 `= NULL`（它对任何行都不成立，等于条件失效）。
+		// 判空就按判空来写。
+		if lit == "NULL" {
+			return col + " is null", nil
+		}
+		return col + " = " + lit, nil
+	}
+	ops := obj.Keys()
+	if len(ops) == 0 {
+		return "", fmt.Errorf("操作符对象不能为空")
+	}
+	parts := make([]string, 0, len(ops))
+	for _, op := range ops {
+		one, err := condOp(col, op, obj.Get(op))
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, one)
+	}
+	return strings.Join(parts, " and "), nil
+}
+
+func condOp(col, op string, v gojs.Value) (string, error) {
+	switch strings.ToLower(op) {
+	case "gt", "gte", "lt", "lte", "ne":
+		lit, err := sqlLiteral(v)
+		if err != nil {
+			return "", err
+		}
+		if lit == "NULL" {
+			return "", fmt.Errorf("%s 不能和 null 比较 —— 判空请用 {is: null}", op)
+		}
+		sym := map[string]string{"gt": ">", "gte": ">=", "lt": "<", "lte": "<=", "ne": "<>"}[strings.ToLower(op)]
+		return col + " " + sym + " " + lit, nil
+
+	case "in", "notin":
+		arr, ok := v.(*gojs.Array)
+		if !ok {
+			return "", fmt.Errorf("%s 的值必须是数组，比如 {id: {in: [1, 2, 3]}}", op)
+		}
+		lits := make([]string, 0, arr.Len())
+		for _, it := range arr.Items {
+			lit, err := sqlLiteral(it)
+			if err != nil {
+				return "", err
+			}
+			lits = append(lits, lit)
+		}
+		// 空集合：`in ()` 是语法错，这里直接给恒假/恒真
+		if len(lits) == 0 {
+			if strings.ToLower(op) == "in" {
+				return "1 = 0", nil
+			}
+			return "1 = 1", nil
+		}
+		if strings.ToLower(op) == "in" {
+			return col + " in (" + strings.Join(lits, ", ") + ")", nil
+		}
+		return col + " not in (" + strings.Join(lits, ", ") + ")", nil
+
+	case "like":
+		if v.Kind() != gojs.KindString {
+			return "", fmt.Errorf("like 的值必须是字符串，比如 {name: {like: \"张%%\"}}")
+		}
+		return col + " like '" + strings.ReplaceAll(v.String(), "'", "''") + "'", nil
+
+	case "is":
+		switch v.Kind() {
+		case gojs.KindNull:
+			return col + " is null", nil
+		case gojs.KindBool:
+			if v.Truthy() {
+				return col + " is true", nil
+			}
+			return col + " is false", nil
+		}
+		return "", fmt.Errorf("is 只接受 null / true / false，收到 %s", v.Kind())
+
+	case "between":
+		arr, ok := v.(*gojs.Array)
+		if !ok || arr.Len() != 2 {
+			return "", fmt.Errorf("between 的值必须是两个元素的数组，比如 {id: {between: [10, 20]}}")
+		}
+		lo, err := sqlLiteral(arr.Items[0])
+		if err != nil {
+			return "", err
+		}
+		hi, err := sqlLiteral(arr.Items[1])
+		if err != nil {
+			return "", err
+		}
+		return col + " between " + lo + " and " + hi, nil
+	}
+	return "", fmt.Errorf("不认识的操作符 %q（可用：%s）", op, strings.Join(condOps, ", "))
+}
+
+// expandStringArgs 把 select(...) 的实参摊平：字符串、字符串数组都认。
+func expandStringArgs(args []gojs.Value) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		switch x := a.(type) {
+		case gojs.String:
+			out = append(out, string(x))
+		case *gojs.Array:
+			for _, it := range x.Items {
+				if it.Kind() == gojs.KindString {
+					out = append(out, it.String())
+				}
+			}
+		}
+	}
+	return out
+}
+
+// nonNegInt 取一个非负整数实参。
+func nonNegInt(name string, args []gojs.Value, idx int) (int, error) {
+	if idx >= len(args) || args[idx].Kind() != gojs.KindNumber {
+		return 0, fmt.Errorf("%s 需要一个数字，比如 %s(20)", name, name)
+	}
+	f := args[idx].Float()
+	if f != f {
+		return 0, fmt.Errorf("%s 需要一个数字", name)
+	}
+	if f < 0 {
+		return 0, fmt.Errorf("%s 不能是负数（收到 %s）", name, gojs.FormatNumber(f))
+	}
+	return int(f), nil
+}

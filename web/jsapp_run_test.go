@@ -975,3 +975,137 @@ Response.Json({ id: Request.Params.id, path: Request.Path });
 		t.Errorf("无参数时得到 %s", got)
 	}
 }
+
+// 表单与 cookie：Request.Form / Request.Form 与 Request.Cookie(name)。
+//
+// 为什么单独测：HTML 表单直接 POST 过来时 Body 是 `a=1&b=2`，没有这两个之前
+// 每个脚本都要自己 split + decode（`+` 和 %XX 的转义最容易漏）。
+func TestJSAppRequestFormAndCookie(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "form.js", `
+Response.Json({
+    name: Request.Form.name,
+    city: Request.Form["city"],
+    id: Request.Int("id", 0),
+    missing: Request.Form.nope === null ? "null" : "obj",
+    sid: Request.Cookie("sid"),
+    noCookie: Request.Cookie("nope") === null ? "null" : "obj"
+});
+`)
+
+	rr := runApp(t, s, "POST", "/app/form",
+		"name=%E5%BC%A0%E4%BC%9F&city=%E6%B7%B1%E5%9C%B3+A&id=7",
+		map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"Cookie":       "sid=abc123; other=1",
+		})
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("响应不是 JSON：%s", rr.Body.String())
+	}
+	want := map[string]interface{}{
+		"name": "张伟",
+		"city": "深圳 A", // `+` 要当空格
+		"id":   7.0,      // Int 在查询串里找不到时退到表单
+		// 没这个字段时 Form.xxx 是 null（对象里没有键）
+		"missing":  "null",
+		"sid":      "abc123",
+		"noCookie": "null",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v，期望 %v（body=%s）", k, got[k], v, rr.Body.String())
+		}
+	}
+
+	// multipart：文本字段照收，文件字段跳过
+	body := strings.Join([]string{
+		"--BOUNDARY",
+		`Content-Disposition: form-data; name="title"`,
+		"",
+		"季度报表",
+		"--BOUNDARY",
+		`Content-Disposition: form-data; name="upload"; filename="a.txt"`,
+		"Content-Type: text/plain",
+		"",
+		"file-content",
+		"--BOUNDARY--",
+		"",
+	}, "\r\n")
+	writeScript(t, root, "mp.js", `Response.Json({ title: Request.Form.title, up: Request.Form.upload === null ? "null" : "obj" });`)
+	rr = runApp(t, s, "POST", "/app/mp", body,
+		map[string]string{"Content-Type": "multipart/form-data; boundary=BOUNDARY"})
+	if rr.Code != 200 {
+		t.Fatalf("multipart 状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	got = nil
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("multipart 响应不是 JSON：%s", rr.Body.String())
+	}
+	if got["title"] != "季度报表" || got["up"] != "null" {
+		t.Errorf("multipart 表单字段不对：%v", got)
+	}
+}
+
+// 试运行：把 /app/* 的结果收进 JSON 回给编辑器。
+func TestJSAppRunEndpoint(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "api/echo.js", `
+Response.Json({
+    method: Request.Method,
+    q: Request.Query.q,
+    body: Request.Body
+});
+`)
+	run := func(remote, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/jsapp/run", strings.NewReader(payload))
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := run("127.0.0.1:5000", `{"path":"api/echo.js","method":"POST","query":"?q=hi","body":"{\"a\":1}"}`)
+	if rec.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Status  int               `json:"status"`
+		Ms      float64           `json:"ms"`
+		Path    string            `json:"path"`
+		Method  string            `json:"method"`
+		Body    string            `json:"body"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("响应不是 JSON：%s", rec.Body.String())
+	}
+	if out.Status != 200 || out.Path != "/app/api/echo" || out.Method != "POST" {
+		t.Errorf("外壳不对：%+v", out)
+	}
+	if !strings.Contains(out.Body, `"q":"hi"`) || !strings.Contains(out.Body, `"method":"POST"`) {
+		t.Errorf("脚本拿到的请求不对：%s", out.Body)
+	}
+	if !strings.HasPrefix(out.Headers["Content-Type"], "application/json") {
+		t.Errorf("Content-Type 没带回来：%+v", out.Headers)
+	}
+
+	// 脚本不存在：HTTP 200，但外壳里的 status 是 404（编辑器要能显示出来）
+	rec = run("127.0.0.1:5000", `{"path":"nope.js"}`)
+	var miss struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &miss)
+	if rec.Code != 200 || miss.Status != 404 {
+		t.Errorf("不存在的脚本应当外壳 200 / 内部 404，实际 %d / %d", rec.Code, miss.Status)
+	}
+
+	// 远程不许跑
+	if rec := run("10.1.2.3:5000", `{"path":"api/echo.js"}`); rec.Code != 403 {
+		t.Errorf("远程应当 403，实际 %d", rec.Code)
+	}
+}

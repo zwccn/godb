@@ -7348,6 +7348,64 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   margin: 6px 12px 10px;
 }
 
+/* ---- 试运行条 ----
+   夹在编辑器和提示条之间：改完代码视线不用离开这一页，点「运行」就能看到
+   状态码和返回体。三个控件宽度各自固定比例，窄屏下也不会把「运行」挤出去。 */
+#jsfilePanel .jsf-run {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-2);
+}
+#jsfilePanel .jsf-run-method,
+#jsfilePanel .jsf-run-input {
+  padding: 5px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(12px * var(--fs));
+  outline: none;
+}
+#jsfilePanel .jsf-run-method { flex: 0 0 auto; width: 86px; }
+#jsfilePanel .jsf-run-input { flex: 1 1 0; min-width: 0; }
+/* 请求体比查询串长得多，给它多一倍宽度 */
+#jsfilePanel .jsf-run-body { flex: 1.6 1 0; }
+#jsfilePanel .jsf-run-method:focus,
+#jsfilePanel .jsf-run-input:focus { border-color: var(--accent); }
+#jsfilePanel .jsf-run-meta {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: calc(11.5px * var(--fs));
+  color: var(--text-3);
+  white-space: nowrap;
+}
+/* 2xx/3xx 用主色、4xx/5xx 用危险色：一眼分开"跑通了"和"脚本报错了" */
+#jsfilePanel .jsf-run-meta.ok { color: var(--accent); }
+#jsfilePanel .jsf-run-meta.bad { color: var(--danger); }
+
+/* 结果面板：占剩下的空间里的一块，超长自己滚，不把编辑器挤没 */
+#jsfilePanel .jsf-run-out {
+  flex: 0 1 auto;
+  max-height: 34%;
+  overflow: auto;
+  margin: 0 12px 8px;
+  padding: 9px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(12px * var(--fs));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* true / false / null 用数字色（和 JS 主题的习惯一致，也区别于关键字） */
 .cm-s-godb .cm-atom { color: var(--warn-text); }
 /* 单引号字符串在 gojs 里是语法错误（只认双引号），模式把它染成 cm-error，

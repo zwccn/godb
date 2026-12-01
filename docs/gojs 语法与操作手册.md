@@ -395,10 +395,12 @@ const handlers = { ok, fail };           // 一组函数当"命名空间"
 | `Query` | 对象 | `{ page: "2" }`，**值都是字符串** |
 | `Headers` | 对象 | `{ "content-type": "application/json" }`，键是小写 |
 | `Cookies` | 对象 | `{ session: "abc" }`，解析好的，没有就是空对象 |
+| `Cookie(name)` | 函数 | 取一个 cookie，没有返回 `null` |
+| `Form` | 对象 | 表单字段（urlencoded / multipart 的文本部分），没有就是空对象 |
 | `Params` | 对象 | `{ id: "42" }`，来自 `[id].js` 文件名，没有就是空对象 |
 | `Body` | 字符串 | 原始请求体 |
 | `BodyJSON()` | 函数 | 解析 JSON，失败返回 `null` |
-| `Int(name, def)` | 函数 | 取整数参数，缺失或非法返回 `def` |
+| `Int(name, def)` | 函数 | 取整数参数（先查 `Query` 再查 `Form`），缺失或非法返回 `def` |
 
 ```js
 const page = Request.Int("page", 1);
@@ -454,6 +456,7 @@ Response.Write("id,name\n1,张三\n");
 | `db.one(sql, ...params)` | 对象或 `null` | 只要第一行 |
 | `db.exec(sql, ...params)` | 数字 | 写操作，返回影响行数 |
 | `db.try(sql, ...params)` | `[结果, 错误]` | 不抛错，用返回值判断 |
+| `db.from(table)` | 构造器 | 链式查询，见 §4.3.1 |
 
 **读用 `query`，写用 `try`**：查询出错通常是 SQL 写错了（bug，该 500 暴露出来），
 写入出错通常是数据冲突（业务，该返回 409 让人重试）。
@@ -484,6 +487,63 @@ if (err !== null) {
 
 - `err.text`：错误说明
 - `err.code`：SQLSTATE，比如 `"23505"`（唯一约束冲突）
+
+### 4.3.1 链式查询（`db.from`）
+
+条件一多，手拼 where 就变成「拼字符串 + 展开参数」，而 `count` 那条还得把同一段
+条件再抄一遍。`db.from` 把这些攒在一处：
+
+```js
+const q = db.from("employees")
+    .select("id", "name", "salary")
+    .where("dept_id = ?", 1)
+    .whereIf(kw !== "", "name like ?", "%" + kw + "%")
+    .orderBy("salary", "desc");
+
+const page = q.page(2, 20);   // { rows, total, page, size, pages }
+```
+
+`page` 的 `total` 和 `rows` 用的是**同一份条件** —— 手写时最容易在这里漂（改了
+where 忘了改 count），结果是页码对不上。
+
+| 方法 | 说明 |
+|---|---|
+| `select(...列)` | 只取这些列（不调就是 `*`）。只认列名，`count(*)` 这类表达式请用 `db.query` |
+| `where(片段, ...参数)` | 条件片段，`?` 绑定，规则和 `db.query` 完全一样 |
+| `where({...})` | 对象条件，列名忽略大小写和下划线：`{categoryId: 5}` |
+| `whereIf(条件, ...)` | 条件为假时整段跳过 —— 动态筛选就靠它，不用再拼 `let where = ""` |
+| `orWhere(...)` | 和前面的条件用 OR 连接（每个条件都会各自套括号，不会被优先级吃掉） |
+| `orderBy(列, "asc"/"desc")` | 列名会核对，排序方向只认这两个词 |
+| `limit(n)` / `offset(n)` | 取多少行 / 跳过多少行 |
+| `all()` / `one()` | 结果集 / 第一行（查不到是 `null`） |
+| `count()` / `exists()` | 行数 / 有没有行（都忽略 order by 与 limit） |
+| `page(p, size)` | 一页：`{ rows, total, page, size, pages }`，`size` 默认 20、上限 500 |
+| `update({...})` / `delete()` | 用同一套条件改 / 删，**没有条件会直接报错** |
+| `sql()` | 打出生成的 SQL（值已绑定），排查时看它 |
+
+每个方法都返回**新的**构造器，所以 `q.count()` 之后还能用同一个 `q` 去 `q.all()`，
+两者互不影响。
+
+条件对象里的操作符：
+
+| 写法 | 等价于 |
+|---|---|
+| `{id: 5}` | `id = 5` |
+| `{id: null}` | `id is null`（`= NULL` 对任何行都不成立，所以按判空来理解） |
+| `{salary: {gt: 3000, lte: 9000}}` | `salary > 3000 and salary <= 9000` |
+| `{id: {in: [1, 2, 3]}}` | `id in (1, 2, 3)`；空数组给恒假，`notIn` 空数组给恒真 |
+| `{name: {like: "张%"}}` | `name like '张%'` |
+| `{note: {is: null}}`、`{active: {is: false}}` | `note is null`、`active is false` |
+| `{id: {between: [10, 20]}}` | `id between 10 and 20` |
+
+同一套操作符在 `db.update` / `db.delete` 的第三个参数里也能用：
+
+```js
+db.update("emp", { active: false }, { salary: { gte: 9500 } });
+```
+
+**它不是 ORM**：不做 join、不做关联、不做延迟加载，也不替你写 DDL。复杂的查询
+照样写 SQL —— `db.query` 一直都在。
 
 ### 4.4 对象式增删改
 
@@ -522,9 +582,9 @@ const deleted = db.delete("topic", { id: 5 });
 | 键名对不上任何列 | **报错**，不会静默忽略（否则拼错字段会悄悄不生效） |
 | 每行字段集合 | 批量插入要求**每行一致**：少了字段会报"第 N 行缺少字段 x"。不一致就补 `null`，别指望它猜 |
 | 单条 SQL 的行数 | 每 200 行一条（一万行一条会把解析和持锁时间都拉长） |
-| 第三个参数（条件） | 只支持等值，多个键用 AND 连接 |
+| 第三个参数（条件） | 等值或操作符对象（`{gt: 3}`、`{in: [...]}`，见 §4.3.1），多个键用 AND 连接 |
 | 条件为空对象 | **拒绝执行**，防止误把整张表删掉 |
-| 更复杂的条件 | 用 `db.exec("update topic set ... where ...", ...)` 写 SQL |
+| 更复杂的条件 | 用链式查询（§4.3.1），或者直接 `db.exec("update topic set ... where ...", ...)` |
 
 返回值：单条 `insert` 给新行的 id（表没有自增主键时给 `null`），批量 `insert`、`update`、`delete`
 给影响的行数。
@@ -713,7 +773,15 @@ Response.Json(rows[0].salary);   // 写错列名，编辑器当场标红
 | 成员补全 | 打在点后面自动弹：`db.` 给 query/one/insert…，`fmt.` 给这个模块导出的 money/pct |
 | 实时检查 | 停手 300ms 后调后端解析（只解析，不执行），出错的那行标红、**底部**写明「第几行第几列」（放底部是为了不把正在看的代码往下推） |
 | 保存 | `Ctrl+S` 或右上「保存」：写盘 → **下次请求即生效**，不用重启 |
+| 试运行 | 编辑器下面一栏：选方法、填查询串与请求体，点「运行」或 `Ctrl+Enter`，直接看到状态码、耗时、返回体 |
 | 只回滚一代 | 每次保存前把旧内容备份到 `<数据目录>/.jsapp-backup/`（不在 `web/` 里，所以不会被当成接口访问） |
+
+**试运行不是仿真**：它把请求转给 `/app/*` 同一条执行路径（鉴权、路径越界、超时、
+事务收尾、`console` 日志全都一样），只是把响应收回来显示在编辑器下面。所以看到的
+状态码和返回体，就是浏览器直接访问那个地址会拿到的。
+
+一个必须知道的点：**它跑的是磁盘上那份脚本**。有未保存改动时会先保存再运行 ——
+否则你看到的会是旧代码的结果，「改了没生效」是最难查的一类错觉。
 
 **列名补全**：`db.query` 的返回值是哪张表的行，编辑器**自己看得懂** ——
 表名就写在你的 SQL 里，不用额外声明：
@@ -760,8 +828,8 @@ const rows = db.query("select id, name from employees join departments d on d.id
 
 三条边界：
 
-1. **只有本机能改**。改脚本等于让服务器执行任意 JS（能读 wwwroot、能查库、能出网），
-   所以远程会话可以**看**但保存按钮是灰的 —— 和"配置只能本机改"同一个理由。
+1. **只有本机能改、能运行**。改脚本等于让服务器执行任意 JS（能读 wwwroot、能查库、
+   能出网），所以远程会话可以**看**，但保存与试运行都是灰的 —— 和"配置只能本机改"同一个理由。
 2. **冲突不覆盖**。打开时会记下文件的版本号，保存时带回去；磁盘上的版本变了就报
    「文件在磁盘上被改过了」，让你重新打开 —— 免得把外部编辑器的改动顶掉。
 3. **有语法错误要你确认**。检查出错仍允许保存（可能你正改到一半），但会先问一句，
@@ -1082,29 +1150,14 @@ const page = Request.Int("page", 1);
 const size = Request.Int("size", 20);
 const dept = Request.Int("dept", 0);
 
-let where = "";
-let args = [];
-if (dept > 0) {
-    where = "where dept_id = ?";
-    args = [dept];
-}
+const q = db.from("employees")
+    .select("id", "name", "title", "salary", "active")
+    .whereIf(dept > 0, "dept_id = ?", dept)
+    .orderBy("id");
 
-const rows = db.query(
-    `select id, name, title, salary, active
-       from employees ${where}
-      order by id
-      limit ? offset ?`,
-    ...args, size, (page - 1) * size
-);
+const p = q.page(page, size);   // { rows, total, page, size, pages }
 
-const total = db.one(`select count(*) as n from employees ${where}`, ...args).n;
-
-Response.Ok({
-    page: page,
-    size: size,
-    total: total,
-    rows: rows
-});
+Response.Ok(p);
 ```
 
 ```

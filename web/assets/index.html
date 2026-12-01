@@ -1060,6 +1060,20 @@ try {
       <div class="jsf-editor">
         <textarea id="jsfileEditor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
       </div>
+      <!-- 试运行：改完不用切浏览器，点一下就看到状态码和返回的 JSON。
+           跑的是**磁盘上那份**，所以有未保存改动时会先保存。 -->
+      <div id="jsfileRunBar" class="jsf-run">
+        <select id="jsfileRunMethod" class="jsf-run-method" title="请求方法" aria-label="请求方法">
+          <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
+        </select>
+        <input id="jsfileRunQuery" class="jsf-run-input" spellcheck="false"
+               placeholder="查询串，如 page=2&amp;dept=1" aria-label="查询串">
+        <input id="jsfileRunBody" class="jsf-run-input jsf-run-body" spellcheck="false"
+               placeholder="请求体（POST/PUT 时用，按 JSON 发）" aria-label="请求体">
+        <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
+        <span id="jsfileRunMeta" class="jsf-run-meta"></span>
+      </div>
+      <pre id="jsfileRunOut" class="jsf-run-out hidden" aria-live="polite"></pre>
       <div id="jsfileNotice" class="set-warn jsf-notice hidden"></div>
     </div>
   </div>

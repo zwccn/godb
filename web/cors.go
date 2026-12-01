@@ -53,7 +53,11 @@ func (s *Server) corsPolicyFrom() *corsPolicy {
 // 预检必须由宿主答：浏览器发 OPTIONS 时根本没打算执行业务逻辑，跑一遍脚本既浪费
 // 又可能因为脚本不认 OPTIONS 而回 405，导致真正的请求永远发不出去。
 func (s *Server) applyCORS(w http.ResponseWriter, r *http.Request) bool {
-	p := s.corsPolicyFrom()
+	return s.applyCORSWith(s.corsPolicyFrom(), w, r)
+}
+
+// applyCORSWith 用指定规则处理一次请求（全局配置和脚本里的 @cors 声明都走这里）。
+func (s *Server) applyCORSWith(p *corsPolicy, w http.ResponseWriter, r *http.Request) bool {
 	if p == nil {
 		return false
 	}

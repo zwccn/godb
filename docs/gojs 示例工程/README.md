@@ -71,7 +71,8 @@ web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === 
 | `db.try` + `err.code` | topic-create.js | 没有 try/catch，唯一约束冲突要靠返回值判断 |
 | `tx.rollback()` | topic-create.js | 事务里出错必须显式回滚，否则错误会串成两条 |
 | `module.exports` | lib/reply.js | 状态码和形状只写一遍 |
-| `cors.support("a", "b")` | lib/cors.js | 只想给一个接口开跨域时用它，别动全局配置 |
+| `// @cors https://a.com` | 任意脚本顶部 | 只给这一个接口开跨域：一行注释，脚本里零代码 |
+| `cors.support("a", "b")` | lib/cors.js | 名单要运行时才算得出来时才用它（固定名单用上面那行） |
 
 ## 别踩的坑
 

@@ -109,6 +109,22 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	}
 	rel = filepath.ToSlash(rel)
 
+	// 脚本顶部的 `// @cors ...` 声明：由宿主在**执行之前**处理完。
+	// 预检直接答 204 返回，正式请求则先把响应头挂上再跑脚本 ——
+	// 脚本里因此一行跨域代码都不用写。
+	if d := parseCORSDirective(src); d.found {
+		if len(d.origins) == 0 {
+			log.Printf("[app] %s 的 @cors 声明没写来源，已忽略", rel)
+			http.Error(w, "500: // @cors 后面要写允许的来源，例如 // @cors https://a.example.com", http.StatusInternalServerError)
+			return
+		}
+		if s.applyCORSWith(d.policy(), w, r) {
+			log.Printf("[app] %s %s 204 预检（脚本声明）", r.Method, rel)
+			return
+		}
+	}
+
+
 	d := s.dbForRequest(r)
 	sess := s.sessionOf(w, r, d)
 

@@ -239,3 +239,79 @@ Response.Json({ ok: 1 });
 		t.Errorf("脚本写的头没生效，实际 %q", vals[0])
 	}
 }
+
+// ---- 声明式跨域：脚本顶部一行注释，宿主负责预检与响应头 ----
+
+func TestCORSDirective(t *testing.T) {
+	s, root := jsAppServer(t) // 全局配置没开
+	// 脚本里放一个必然报错的语句：预检如果真去执行，就会 500
+	writeScript(t, root, "api/p.js", `// @cors https://partner.example.com, https://ops.example.com
+null.x;
+Response.Json({ ok: 1 });
+`)
+
+	pre := corsReq(t, s, "OPTIONS", "/app/api/p", "https://ops.example.com", map[string]string{
+		"Access-Control-Request-Method": "POST",
+	})
+	if pre.Code != http.StatusNoContent {
+		t.Fatalf("预检 %d，期望 204（没执行脚本）", pre.Code)
+	}
+	if got := pre.Header().Get("Access-Control-Allow-Origin"); got != "https://ops.example.com" {
+		t.Errorf("ACAO = %q", got)
+	}
+
+	// 正式请求：头在，脚本照常执行（这里会 500，但头必须还在）
+	rr := corsReq(t, s, "GET", "/app/api/p", "https://partner.example.com", nil)
+	if rr.Code != 500 {
+		t.Fatalf("正式请求 %d，期望 500（脚本自己报错）", rr.Code)
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "https://partner.example.com" {
+		t.Errorf("错误响应缺 CORS 头（ACAO=%q）", got)
+	}
+
+	// 不在名单的来源：不带头
+	bad := corsReq(t, s, "GET", "/app/api/p", "https://evil.com", nil)
+	if bad.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("非名单来源拿到了 ACAO")
+	}
+}
+
+func TestCORSDirectiveWildcard(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "w.js", `// @cors *
+// @cors-credentials
+Response.Text("ok");
+`)
+	rr := corsReq(t, s, "GET", "/app/w", "https://any.example.com", nil)
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "https://any.example.com" {
+		t.Errorf("带凭据时应回显来源，实际 %q", got)
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Errorf("Allow-Credentials = %q", got)
+	}
+}
+
+// 声明必须在文件顶部；藏在代码后面的不该生效
+func TestCORSDirectiveMustBeAtTop(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "late.js", `const a = 1;
+// @cors https://partner.example.com
+Response.Text("ok");
+`)
+	rr := corsReq(t, s, "GET", "/app/late", "https://partner.example.com", nil)
+	if rr.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("代码之后的 @cors 不该生效")
+	}
+}
+
+// 写了 @cors 却没写来源：明确报错，而不是静默不生效
+func TestCORSDirectiveEmpty(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "empty.js", `// @cors
+Response.Text("ok");
+`)
+	rr := corsReq(t, s, "GET", "/app/empty", "https://partner.example.com", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "@cors") {
+		t.Errorf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+}

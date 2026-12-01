@@ -42,6 +42,10 @@ interface GojsRequest {
     readonly Query: { [name: string]: string };
     /** 请求头，键统一是小写 */
     readonly Headers: { [name: string]: string };
+    /** 解析好的 cookie（没有就是空对象，不是 null） */
+    readonly Cookies: { [name: string]: string };
+    /** 路径参数，来自 web/api/users/[id].js 这种文件名；没有就是空对象 */
+    readonly Params: { [name: string]: string };
     /** 原始请求体 */
     readonly Body: string;
     /** 把 Body 当 JSON 解析；不合法时返回 null（不抛错） */

@@ -914,3 +914,64 @@ func TestJSAppRawCommitRejected(t *testing.T) {
 		t.Errorf("手写 COMMIT 的响应是 %d %q", rr.Code, rr.Body.String())
 	}
 }
+
+// ---- Request.Cookies ----
+
+func TestJSAppCookies(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "ck.js", `
+Response.Json({
+    session: Request.Cookies.session ?? null,
+    theme: Request.Cookies.theme ?? null,
+    missing: Request.Cookies.nope ?? "空"
+});
+`)
+	rr := runApp(t, s, "GET", "/app/ck", "", map[string]string{
+		"Cookie": "session=abc123; theme=dark",
+	})
+	want := `{"session":"abc123","theme":"dark","missing":"空"}`
+	if got := strings.TrimSpace(rr.Body.String()); got != want {
+		t.Errorf("响应 %s，期望 %s", got, want)
+	}
+
+	// 没有 cookie 时是空对象，不是 null，脚本可以无条件取
+	writeScript(t, root, "ck2.js", `Response.Json({ keys: Object.keys(Request.Cookies).length });`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/ck2", "", nil).Body.String()); got != `{"keys":0}` {
+		t.Errorf("无 cookie 时得到 %s", got)
+	}
+}
+
+// ---- 路径参数 [id].js ----
+
+func TestJSAppPathParams(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "api/users/[id].js", `
+Response.Json({ id: Request.Params.id, path: Request.Path });
+`)
+	rr := runApp(t, s, "GET", "/app/api/users/42", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	want := `{"id":"42","path":"/app/api/users/42"}`
+	if got := strings.TrimSpace(rr.Body.String()); got != want {
+		t.Errorf("响应 %s，期望 %s", got, want)
+	}
+
+	// 精确文件优先于参数文件
+	writeScript(t, root, "api/users/me.js", `Response.Text("exact");`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/api/users/me", "", nil).Body.String()); got != "exact" {
+		t.Errorf("精确文件被参数文件盖住了：%s", got)
+	}
+
+	// 目录里没有 [x].js 时照旧 404
+	writeScript(t, root, "api/orders/list.js", `Response.Text("list");`)
+	if rr := runApp(t, s, "GET", "/app/api/orders/9", "", nil); rr.Code != 404 {
+		t.Errorf("没有参数文件时应 404，实际 %d", rr.Code)
+	}
+
+	// 没有参数时是空对象
+	writeScript(t, root, "plain.js", `Response.Json({ n: Object.keys(Request.Params).length });`)
+	if got := strings.TrimSpace(runApp(t, s, "GET", "/app/plain", "", nil).Body.String()); got != `{"n":0}` {
+		t.Errorf("无参数时得到 %s", got)
+	}
+}

@@ -2319,6 +2319,9 @@ Response.Json({ rows: rows });
 - **语言**：gojs，15 个关键字（`let const if else for while return break continue switch case default true false null`），
   完整 ES5.1 控制流 + 箭头函数 + 模板字符串 + 解构（含 rest / 默认值 / 嵌套）+
   可选链 `?.` + 空值合并 `??` + 展开 `...`。一切同步，没有 Promise / async。
+- **路由**：文件即路由；`web/api/users/[id].js` 吃 `/app/api/users/42`，参数在
+  `Request.Params.id`（精确文件优先于参数文件，参数只吃最后一段）。
+- **Cookie**：`Request.Cookies.session`，已解析（没有就是空对象）。
 - **模块**：`require("./lib/util")` + `module.exports`。只能引用 `web/` 内部的相对路径
   （`../` 出去报"模块路径越界"，裸名字报"只支持相对路径"）；模块每次请求重新执行，
   同一请求内只执行一次，循环依赖返回半成品 exports（与 Node 一致）。
@@ -2349,6 +2352,27 @@ Response.Json({ rows: rows });
 
 关掉这个功能：设置页「性能 → 脚本」取消勾选（`/app/*` 整体 404），或配置文件
 `"jsapp": {"enabled": false}`。
+
+
+## 静态文件（`/wwwroot/*`）
+
+页面与资源放在 `<数据目录>/wwwroot/`，按路径直接访问，和接口互不干扰：
+
+```
+<data>/wwwroot/index.html   →  GET /wwwroot/
+<data>/wwwroot/css/app.css  →  GET /wwwroot/css/app.css
+<data>/wwwroot/img/logo.png →  GET /wwwroot/img/logo.png
+<data>/wwwroot/video/a.mp4  →  GET /wwwroot/video/a.mp4
+```
+
+- 按扩展名给 `Content-Type`：html / css / js / json / svg / png / jpg / webp / ico /
+  woff2 / ttf / mp4 / webm / mp3 / wav / ogg / pdf / wasm…（认不出的走 `application/octet-stream`）
+- 支持 `Range`（音视频能拖进度条）与 `If-Modified-Since`（没改回 304）
+- 目录只找 `index.html`，**不列目录**；`..` / 反斜杠 / 符号链接逃逸一律 403
+- `Cache-Control: no-cache`：改完刷新就是新的，不用清浏览器缓存
+
+一句话分工：**`web/` 里的会被执行，`wwwroot/` 里的只被原样发出去**。
+所以接口放 `web/`，页面和资源放 `wwwroot/`。
 
 
 ## 测试

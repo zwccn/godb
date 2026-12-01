@@ -1,11 +1,12 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.0，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.1，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
 > 改动记录：v1.0 补 §3.3 可选链与空值合并、§3.6 数组/字符串方法补齐、§3.7 解构进阶与计算属性名、
 > §4.4 `insertMany`、§4.7 出网、§4.8 事务、§4.9 编辑器补全。
+> v1.1 补 §2.1 目录（新增 `wwwroot/`）、§2.2 路径参数、§4.1 `Cookies`/`Params`、§4.10 静态文件。
 
 ## 一、gojs 是什么
 
@@ -26,14 +27,22 @@
 
 ```
 <数据目录>/
-  web/
+  web/                   ← 脚本（跟着库走）
     index.js             ← /app/index
     api/
       employees.js       ← /app/api/employees
-      employee.js        ← /app/api/employee
+      users/[id].js      ← /app/api/users/42（[id] 是路径参数）
     lib/
       util.js            ← 不给 URL，只给 require 用
+    gojs.d.ts            ← 编辑器补全（启动时自动生成）
+  wwwroot/               ← 静态文件（不跟库走，一套页面服务所有库）
+    index.html           ← /wwwroot/
+    css/app.css          ← /wwwroot/css/app.css
+    img/logo.png         ← /wwwroot/img/logo.png
 ```
+
+两个目录分工不同：**`web/` 是接口，`wwwroot/` 是页面与资源**。
+`web/` 里的文件会被**执行**，`wwwroot/` 里的文件只会被**原样发出去**。
 
 ### 2.2 路由
 
@@ -42,10 +51,19 @@
 | `/app/index` | `web/index.js` |
 | `/app/api/employees` | `web/api/employees.js` |
 | `/app/api/employees.js` | 同上（多写后缀也行） |
+| `/app/api/users/42` | `web/api/users/[id].js`（`Request.Params.id === "42"`） |
 | `/app/../config.json` | **403**（不许跳出 `web/`） |
 | `/app/nothing` | 404 |
+| `/wwwroot/logo.png` | `<数据目录>/wwwroot/logo.png`（原样返回，不执行） |
 
-`/app/*` 只执行脚本，不提供静态文件服务。
+`/app/*` 只执行脚本；静态文件在 `/wwwroot/*`（见 §4.10）。
+
+精确文件优先于参数文件：同时有 `users/42.js` 和 `users/[id].js` 时，
+`/app/api/users/42` 走前者。
+
+参数只支持**最后一段**（一个 `[...].js` 只吃一段）。参数在中间的情况
+（`/users/42/posts`）现在做不到 —— 改用查询串写 `/app/api/posts?userId=42`，
+SQL 一样能走索引，路由也不用学新规则。
 
 ### 2.3 第一个脚本
 
@@ -363,6 +381,8 @@ const handlers = { ok, fail };           // 一组函数当"命名空间"
 | `Path` | 字符串 | `"/app/api/employees"` |
 | `Query` | 对象 | `{ page: "2" }`，**值都是字符串** |
 | `Headers` | 对象 | `{ "content-type": "application/json" }`，键是小写 |
+| `Cookies` | 对象 | `{ session: "abc" }`，解析好的，没有就是空对象 |
+| `Params` | 对象 | `{ id: "42" }`，来自 `[id].js` 文件名，没有就是空对象 |
 | `Body` | 字符串 | 原始请求体 |
 | `BodyJSON()` | 函数 | 解析 JSON，失败返回 `null` |
 | `Int(name, def)` | 函数 | 取整数参数，缺失或非法返回 `def` |
@@ -632,6 +652,32 @@ godb 启动时会在 `<数据目录>/web/` 下生成一份 `gojs.d.ts`，里面�
 > 所以它跟着 godb 版本走；如果你想加自己的类型，把标记那行删掉，
 > godb 就不会再覆盖它。
 
+### 4.10 静态文件（`/wwwroot/*`）
+
+把页面、样式、图片、音视频放进 `<数据目录>/wwwroot/`，就能按路径直接访问 ——
+**不执行、原样发出去**：
+
+```
+<数据目录>/wwwroot/index.html   →  /wwwroot/
+<数据目录>/wwwroot/css/app.css  →  /wwwroot/css/app.css
+<数据目录>/wwwroot/img/logo.png →  /wwwroot/img/logo.png
+<数据目录>/wwwroot/video/a.mp4  →  /wwwroot/video/a.mp4
+```
+
+| 行为 | 说明 |
+|---|---|
+| 目录 | 访问目录只找 `index.html`，**不列目录**（不把"这里有什么文件"告诉所有人） |
+| 类型 | 按扩展名给 `Content-Type`：html/css/js/json/txt/svg/png/jpg/gif/webp/ico、woff2/ttf、mp4/webm、mp3/wav/ogg、pdf、wasm…认不出的一律 `application/octet-stream`（下载而不是乱猜） |
+| 拖进度条 | 支持 `Range`（206）—— 音视频不加这条就没法 seek，Safari 干脆不播 |
+| 缓存 | `Cache-Control: no-cache` + `Last-Modified`：文件没改回 304，改了刷新就是新的 |
+| 大文件 | 流式发送，不读进内存 |
+| 越界 | `..`、反斜杠、符号链接逃逸一律 **403**（和 `/app/*` 同一套判据） |
+
+和 `web/` 的区别一句话：**`web/` 是代码（会被执行），`wwwroot/` 是文件（只发出去）**。
+所以别把 `.js` 放进 `wwwroot/` 当接口 —— 那只会被当静态文件下载下来。
+
+首次启动会放一个示例 `index.html` 进去，改它或删掉都行（不会覆盖你已有的）。
+
 ## 五、完整示例
 
 使用 godb 自带的示例数据（`departments` / `employees`）。
@@ -872,9 +918,8 @@ reply.ok({ count: rows.length, rows: rows });
 | 5 秒超时 | 大报表跑不完 | 分批查，或者把计算压到 SQL 聚合里 |
 | **慢脚本会占表锁** | godb 是表级锁，脚本里开了事务不提交，整张表被堵 | 尽量单语句完成；必须开事务就尽快提交 |
 | 模块按请求重跑 | 每个请求都会执行模块顶层代码 | 模块顶层只放函数定义 |
-| 没有 Cookie 解析 | `Request.Headers["cookie"]` 是一整串，要自己 split | 三五行就能解析；或者改用请求头传 token |
-| 路径里没有 `:id` 参数 | `/app/api/users/123` 会被当成找 `api/users/123.js` | 用查询串传参（`?id=123`） |
-| 不提供静态文件 | `web/` 只执行 `.js`，放进去的 html/css 不会对外 | 页面放别处（nginx / 对象存储），`/app/*` 只当 API |
+| 路径参数只吃最后一段 | `/users/42/posts` 这种做不到 | 用查询串 `?userId=42` |
+| 静态文件没有压缩/合并 | 每个文件一个请求，大站点首屏慢 | 前端自己打包；或者在大站点外面套 nginx |
 | 出网是同步阻塞 | `fetch` 期间整个请求卡住 | 一次请求只调一个上游；批量拉取放到上游合并 |
 | `/app/*` 不做鉴权 | 谁能访问 8080 谁就能调你的接口 | 脚本里自己判断 `Request.Headers`；远程暴露时务必想清楚 |
 

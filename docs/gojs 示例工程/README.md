@@ -46,6 +46,19 @@ api/topic-create.js    新增（含事务）       POST /app/api/topic-create
    curl http://127.0.0.1:8080/app/api/topic?id=1
    ```
 
+## 另一种写法：路径参数
+
+`api/topic.js?id=3` 是"查询串传参"。如果你更喜欢 REST 风格的 `/app/api/topics/3`，
+把文件名写成一个方括号占位即可：
+
+```
+web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === "3"）
+```
+
+规则只有两条：**精确文件优先**（有 `topics/3.js` 就走它），**参数只吃最后一段**
+（`/topics/3/comments` 做不到，用 `?topicId=3`）。两种写法没有对错，
+代码里统一一种就行 —— 混着写会让前端猜不出 URL 该长什么样。
+
 ## 这几个文件在教什么
 
 | 写法 | 出现在哪 | 为什么 |

@@ -55,7 +55,7 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 	// "/app"，最后去找 app.js —— 明明是这个前缀的根，却报 404。
 	urlPath := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/app"), "/")
 
-	script, err := gojs.ResolveScript(webRoot, urlPath)
+	script, params, err := gojs.ResolveRoute(webRoot, urlPath)
 	if err != nil {
 		switch {
 		case errors.Is(err, gojs.ErrForbidden):
@@ -72,7 +72,7 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.runScript(w, r, webRoot, script)
+	s.runScript(w, r, webRoot, script, params)
 }
 
 // runScript 执行一次脚本，把 Response 写下的内容发给客户端。
@@ -80,7 +80,7 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 // 一请求一运行时（每次 NewInterp）：脚本之间不共享任何变量，所以不用担心
 // 上一个请求的全局变量污染下一个请求。代价是每次都要重新解析 —— 脚本几 KB，
 // 解析是微秒级，换来的是"绝对不会有状态串台"。
-func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string) {
+func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string, params map[string]string) {
 	src, st, err := readScript(script)
 	if err != nil {
 		log.Printf("[app] %s %s 500 读取脚本失败: %v", r.Method, r.URL.Path, err)
@@ -148,7 +148,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	})
 
 	resp := newJSResponse()
-	in.Globals().Set("Request", buildRequest(r, body))
+	in.Globals().Set("Request", buildRequest(r, body, params))
 	in.Globals().Set("Response", buildResponse(resp))
 	dbObj, finishTx := s.buildDBObject(d, sess)
 	in.Globals().Set("db", dbObj)

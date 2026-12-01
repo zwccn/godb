@@ -97,6 +97,10 @@ func (s *Server) Routes() *http.ServeMux {
 	// 前缀比 "/" 长，所以不会被静态资源兜底吃掉。
 	mux.HandleFunc("/app/", s.handleJSApp)
 	mux.HandleFunc("/app", s.handleJSApp)
+	// 静态文件：/wwwroot/* → <数据目录>/wwwroot/*。
+	// 同样要注册两条，" /wwwroot" 本身落到目录 → index.html。
+	mux.HandleFunc("/wwwroot/", s.handleStatic)
+	mux.HandleFunc("/wwwroot", s.handleStatic)
 
 	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/schema", s.handleSchema)

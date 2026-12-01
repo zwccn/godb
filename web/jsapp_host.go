@@ -81,7 +81,9 @@ func (r *jsResponse) flush(w http.ResponseWriter) {
 }
 
 // buildRequest 把 HTTP 请求包成脚本能用的 Request 对象。
-func buildRequest(r *http.Request, body []byte) *gojs.Object {
+//
+// params 是路径参数（来自 `web/api/users/[id].js` 这种文件名），没有就是 nil。
+func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.Object {
 	obj := gojs.NewObject()
 	obj.Set("Method", gojs.String(r.Method))
 	obj.Set("Path", gojs.String(r.URL.Path))
@@ -104,6 +106,24 @@ func buildRequest(r *http.Request, body []byte) *gojs.Object {
 		}
 	}
 	obj.Set("Headers", h)
+
+	// Cookies：解析好的对象，省得每个脚本自己 split 那串 "a=1; b=2"。
+	// 同名 cookie 取第一个（浏览器不该发重名的）。
+	ck := gojs.NewObject()
+	for _, c := range r.Cookies() {
+		if _, exists := ck.Get(c.Name).(gojs.String); !exists {
+			ck.Set(c.Name, gojs.String(c.Value))
+		}
+	}
+	obj.Set("Cookies", ck)
+
+	// Params：路径参数。没有就是空对象（不是 null）—— 脚本里可以无条件写
+	// `Request.Params.id ?? "0"`，不用先判空。
+	pm := gojs.NewObject()
+	for k, v := range params {
+		pm.Set(k, gojs.String(v))
+	}
+	obj.Set("Params", pm)
 
 	obj.Set("Body", gojs.String(string(body)))
 

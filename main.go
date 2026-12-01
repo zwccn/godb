@@ -163,6 +163,11 @@ func main() {
 	if err := gojs.EnsureWorkspace(*dir); err != nil {
 		log.Printf("注意: 准备 gojs 脚本目录失败（/app/* 将不可用）: %v", err)
 	}
+	// 静态文件目录：<data>/wwwroot/，对外是 /wwwroot/*。建不出来只警告，
+	// 控制台和接口照常可用。
+	if err := web.EnsureSite(*dir); err != nil {
+		log.Printf("注意: 准备静态目录失败（/wwwroot/* 将不可用）: %v", err)
+	}
 
 	for _, w := range warns {
 		log.Printf("注意: %v", w)

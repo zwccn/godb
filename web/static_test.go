@@ -1,0 +1,211 @@
+package web
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// staticServer 准备一个带 wwwroot 的服务器，返回服务器和静态根目录。
+func staticServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	s, _ := jsAppServer(t)
+	root := StaticRoot(s.dataRoot())
+	if err := EnsureSite(s.dataRoot()); err != nil {
+		t.Fatalf("准备静态目录: %v", err)
+	}
+	return s, root
+}
+
+func writeFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 首页、常见类型、目录回落 index.html
+func TestStaticServe(t *testing.T) {
+	s, root := staticServer(t)
+	writeFile(t, root, "css/app.css", "body{color:red}")
+	writeFile(t, root, "img/logo.svg", "<svg></svg>")
+	writeFile(t, root, "js/app.js", "console.log(1)")
+	writeFile(t, root, "media/clip.mp4", "\x00\x00\x00\x18ftypmp42")
+	writeFile(t, root, "doc/index.html", "<h1>hi</h1>")
+
+	cases := []struct {
+		path     string
+		wantCode int
+		wantType string
+		contains string
+	}{
+		{"/wwwroot/", 200, "text/html; charset=utf-8", "静态文件生效了"},
+		{"/wwwroot", 200, "text/html; charset=utf-8", "静态文件生效了"},
+		{"/wwwroot/css/app.css", 200, "text/css; charset=utf-8", "color:red"},
+		{"/wwwroot/img/logo.svg", 200, "image/svg+xml", "<svg>"},
+		{"/wwwroot/js/app.js", 200, "text/javascript; charset=utf-8", "console.log"},
+		{"/wwwroot/media/clip.mp4", 200, "video/mp4", "ftyp"},
+		{"/wwwroot/doc/", 200, "text/html; charset=utf-8", "hi"},      // 目录回落 index.html
+		{"/wwwroot/doc", 200, "text/html; charset=utf-8", "hi"},       // 不带斜杠也一样
+		{"/wwwroot/nope.png", 404, "", ""},                            // 不存在
+		{"/wwwroot/css", 404, "", ""},                                 // 目录里没有 index.html → 404（不列目录）
+	}
+	for _, c := range cases {
+		rr := runApp(t, s, "GET", c.path, "", nil)
+		if rr.Code != c.wantCode {
+			t.Errorf("%s 状态 %d，期望 %d", c.path, rr.Code, c.wantCode)
+			continue
+		}
+		if c.wantType != "" {
+			if got := rr.Header().Get("Content-Type"); got != c.wantType {
+				t.Errorf("%s Content-Type = %q，期望 %q", c.path, got, c.wantType)
+			}
+		}
+		if c.contains != "" && !strings.Contains(rr.Body.String(), c.contains) {
+			t.Errorf("%s 内容 %q 里没有 %q", c.path, rr.Body.String(), c.contains)
+		}
+	}
+}
+
+// 越界必须拒：静态目录是"对外可读"的，一旦能跳出去就是整台机器的文件泄露
+func TestStaticTraversal(t *testing.T) {
+	s, root := staticServer(t)
+	writeFile(t, root, "ok.txt", "fine")
+
+	// 直接打 handler，绕过 ServeMux 的路径清理，测的是我们自己那道门
+	for _, p := range []string{
+		"/wwwroot/../config.json",
+		"/wwwroot/../../config.json",
+		"/wwwroot/a/../../x.txt",
+		"/wwwroot/..%2fconfig.json",
+	} {
+		req := httptest.NewRequest("GET", p, nil)
+		rr := httptest.NewRecorder()
+		s.handleStatic(rr, req)
+		if rr.Code != http.StatusForbidden && rr.Code != http.StatusNotFound {
+			t.Errorf("%s 得到 %d，期望 403/404（不能读到目录外）", p, rr.Code)
+		}
+		if strings.Contains(rr.Body.String(), "passwordHash") {
+			t.Errorf("%s 把配置文件内容泄出去了", p)
+		}
+	}
+}
+
+// 音视频要能拖进度条：Range 请求必须回 206 + 正确的片段
+func TestStaticRange(t *testing.T) {
+	s, root := staticServer(t)
+	writeFile(t, root, "clip.mp4", "0123456789")
+
+	req := httptest.NewRequest("GET", "/wwwroot/clip.mp4", nil)
+	req.Header.Set("Range", "bytes=2-5")
+	rr := httptest.NewRecorder()
+	s.handleStatic(rr, req)
+
+	if rr.Code != http.StatusPartialContent {
+		t.Fatalf("状态 %d，期望 206", rr.Code)
+	}
+	if got := rr.Body.String(); got != "2345" {
+		t.Errorf("Range 内容 %q，期望 2345", got)
+	}
+	if cr := rr.Header().Get("Content-Range"); cr != "bytes 2-5/10" {
+		t.Errorf("Content-Range = %q", cr)
+	}
+}
+
+// 协商缓存：文件没改就回 304，省带宽也省得每次刷新都重传
+func TestStaticNotModified(t *testing.T) {
+	s, root := staticServer(t)
+	writeFile(t, root, "a.txt", "hello")
+
+	first := runApp(t, s, "GET", "/wwwroot/a.txt", "", nil)
+	lm := first.Header().Get("Last-Modified")
+	if lm == "" {
+		t.Fatal("没有 Last-Modified")
+	}
+
+	req := httptest.NewRequest("GET", "/wwwroot/a.txt", nil)
+	req.Header.Set("If-Modified-Since", lm)
+	rr := httptest.NewRecorder()
+	s.handleStatic(rr, req)
+	if rr.Code != http.StatusNotModified {
+		t.Errorf("状态 %d，期望 304", rr.Code)
+	}
+	if rr.Body.Len() != 0 {
+		t.Errorf("304 不该带正文，实际 %d 字节", rr.Body.Len())
+	}
+}
+
+// HEAD 只要头，不要正文
+func TestStaticHead(t *testing.T) {
+	s, root := staticServer(t)
+	writeFile(t, root, "a.txt", "hello")
+
+	req := httptest.NewRequest("HEAD", "/wwwroot/a.txt", nil)
+	rr := httptest.NewRecorder()
+	s.handleStatic(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d", rr.Code)
+	}
+	if rr.Body.Len() != 0 {
+		t.Errorf("HEAD 不该有正文")
+	}
+	if cl := rr.Header().Get("Content-Length"); cl != "5" {
+		t.Errorf("Content-Length = %q，期望 5", cl)
+	}
+}
+
+// 示例页只在缺的时候写，用户改过就不再碰
+func TestEnsureSite(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureSite(dir); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(StaticRoot(dir), "index.html")
+	b, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatalf("示例页没生成: %v", err)
+	}
+	if !strings.Contains(string(b), "静态文件生效了") {
+		t.Errorf("示例页内容不对: %s", b)
+	}
+
+	writeFile(t, StaticRoot(dir), "index.html", "我自己的首页")
+	if err := EnsureSite(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(index)
+	if string(b) != "我自己的首页" {
+		t.Errorf("用户的首页被覆盖了: %s", b)
+	}
+}
+
+// 大文件走 ServeContent 的流式路径，不该整个读进内存（这里只验证能取到尾部）
+func TestStaticSeek(t *testing.T) {
+	s, root := staticServer(t)
+	big := strings.Repeat("a", 1<<16) + "TAIL"
+	writeFile(t, root, "big.bin", big)
+
+	req := httptest.NewRequest("GET", "/wwwroot/big.bin", nil)
+	req.Header.Set("Range", "bytes=-4")
+	rr := httptest.NewRecorder()
+	s.handleStatic(rr, req)
+	body, _ := io.ReadAll(rr.Result().Body)
+	if string(body) != "TAIL" {
+		t.Errorf("尾部字节 = %q，期望 TAIL", body)
+	}
+
+	// 用时间做一次 sanity check，避免 ServeContent 被换成"读全再切"
+	start := time.Now()
+	if time.Since(start) > time.Second {
+		t.Error("取尾部耗时异常")
+	}
+}

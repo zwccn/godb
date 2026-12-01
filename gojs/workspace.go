@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -228,4 +229,64 @@ func within(root, child string) bool {
 		return false
 	}
 	return !filepath.IsAbs(rel)
+}
+
+// paramFilePattern 匹配路径参数文件名：`[id].js`。
+//
+// 为什么用文件名而不是"在脚本里写路由表"：gojs 的模型是"文件即路由"，
+// 加一张路由表就变成了两套规则（文件一套、路由表一套），谁先谁后要解释半天。
+// `[id].js` 一眼能看出"这一段是变量"。
+var paramFilePattern = regexp.MustCompile(`^\[([A-Za-z_][A-Za-z0-9_]*)\]\.js$`)
+
+// ResolveRoute 解析 URL 路径，返回脚本文件与路径参数。
+//
+// 查找顺序只有两条，且是"先精确、后模板"：
+//
+//	/app/api/users/42  →  web/api/users/42.js        （精确文件）
+//	                   →  web/api/users/[id].js      （参数文件，id = "42"）
+//
+// 只支持**最后一段**作为参数：`/app/api/users/42/posts` 这种要参数在中间的，
+// 得往上再套目录（web/api/users/[id]/posts.js），真到那一步就该考虑改成
+// 查询串传参了（`?userId=42`），不必让路由规则长成框架。
+func ResolveRoute(webRoot, urlPath string) (string, map[string]string, error) {
+	file, err := ResolveScript(webRoot, urlPath)
+	if err == nil {
+		return file, nil, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return "", nil, err
+	}
+
+	// 规范化后切段：路径安全已经由 checkRawPath 在 ResolveScript 里查过一遍，
+	// 这里只用来定位"父目录 + 最后一段"。
+	clean := path.Clean("/" + urlPath)
+	segs := splitSegs(clean)
+	if len(segs) == 0 {
+		return "", nil, ErrNotFound
+	}
+	dir := strings.Join(segs[:len(segs)-1], "/")
+	last := segs[len(segs)-1]
+
+	// 父目录本身也可能不存在（比如 /app/a/b/c 但只有 a/），ReadDir 报错就是没匹配
+	entries, err := os.ReadDir(filepath.Join(webRoot, filepath.FromSlash(dir)))
+	if err != nil {
+		return "", nil, ErrNotFound
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		m := paramFilePattern.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		// 用拼出来的相对路径再走一遍 ResolveScript：三层安全检查（含符号链接）
+		// 原样复用，不在这里重写一份。
+		full, err := ResolveScript(webRoot, path.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		return full, map[string]string{m[1]: last}, nil
+	}
+	return "", nil, ErrNotFound
 }

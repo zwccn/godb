@@ -70,9 +70,11 @@ let const if else for while return break continue switch case default true false
 | 阶段 | 目标 | 交付物 | 规模 | 进度 |
 |---|---|---|---|---|
 | **M0** | 骨架与契约 | 包结构、Value 模型、错误类型、路由接入（脚本先返回固定文本） | ~300 行 | ✅ 8/8 |
-| **M1** | 语言核心 + 宿主闭环 | 能写「查表 → 过滤 → 返回 JSON」的真实接口 | ~1600 行 | 词法 ✅ / 语法 ✅ / 解释器与内置对象 ✅ / 宿主桥接（Request/Response/db）未开始 |
+| **M1** | 语言核心 + 宿主闭环 | 能写「查表 → 过滤 → 返回 JSON」的真实接口 | ~1600 行 | 语言层 ✅（101 条测试、覆盖 87%）/ 宿主桥接（Request/Response/db）未开始 |
 | **M2** | 语法糖 + 模块化 | 能写正常业务脚本（模板字符串、解构、`require`） | ~1500 行 | 未开始 |
 | **M3** | 网络与进阶 | 出网、事务、性能优化、编辑器提示 | ~800 行 | 未开始 |
+
+状态图例：✅ 完成（代码进仓库 + 有测试）· ◐ 部分 · ⬜ 未开始。
 
 进度按「代码进仓库 + 测试覆盖」算，不按「写了一半」。M1 的词法与语法部分可在
 `godb -lex <file.js>` / `godb -parse <file.js>` 上直接验证，不需要解释器就位。
@@ -83,16 +85,16 @@ let const if else for while return break continue switch case default true false
 
 > 这一阶段不写语言实现，只把"壳"和"契约"定死。定错了后面全要改。
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M0-01 | 包结构：`js/`（`lexer.go` / `parser.go` / `ast.go` / `interp.go` / `runtime.go`）、`webapp/`（HTTP 编排） | `go build ./...` 通过，无循环依赖 |
-| M0-02 | Value 模型：`Undefined` / `Null` / `Bool` / `Number(float64)` / `String` / `Object` / `Function` / `NativeFn` | 单测覆盖每种类型的构造与相等判断 |
-| M0-03 | 数字表示与格式化：内部 `float64`，输出时按 JS 规则（`1` 而非 `1.000000`，`0.1+0.2` 输出 `0.30000000000000004`） | 单测：`1`、`1.5`、`1e21`、`-0`、`Infinity`、`NaN` 的字符串化 |
-| M0-04 | 错误类型：`SyntaxError{File,Line,Col,Msg}`、`RuntimeError{File,Line,Col,Stack,Msg}`、`TimeoutError` | 三种错误都能被 `errors.As` 区分 |
-| M0-05 | 配置：`<data>/web/` 目录、启用开关、超时秒数（默认 5） | 设置页能显示，改完不重启生效 |
-| M0-06 | 路由接入：`Routes()` 注册 `/app/` 前缀，脚本文件存在则执行、不存在回 404 | `curl /app/x` 返回脚本写的内容；`/app/nothing` 返回 404 |
-| M0-07 | 路径安全：解析后必须落在 `web/` 内，`../` 一律 403 | 单测：`/app/../../config.json` → 403；符号链接逃逸 → 403 |
-| M0-08 | 脚本目录初始化：首次启动建 `web/` 并放一个 `index.js` 示例 | 新数据目录启动后 `web/index.js` 存在 |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M0-01 | 包结构：`gojs/`（`token.go` `lexer.go` `ast.go` `parser.go` `scope.go` `interp.go` `ops.go` `builtin.go` `value.go` `errors.go` `workspace.go`）、`web/jsapp.go`（HTTP 编排） | `go build ./...` 通过，无循环依赖 | ✅ |
+| M0-02 | Value 模型：`Null` / `Bool` / `Number(float64)` / `String` / `Array` / `Object` / `Function`（**没有 Undefined**，空值统一 null） | 单测覆盖每种类型的构造与相等判断 | ✅ |
+| M0-03 | 数字表示与格式化：内部 `float64`，输出时按 JS 规则（`1` 而非 `1.000000`，`0.1+0.2` 输出 `0.30000000000000004`） | 单测：`1`、`1.5`、`1e21`、`-0`、`Infinity`、`NaN` 的字符串化 | ✅ |
+| M0-04 | 错误类型：`SyntaxError{File,Line,Col,Msg}`、`RuntimeError{File,Line,Col,Stack,Msg}`、`TimeoutError` | 三种错误都能被 `errors.As` 区分 | ✅ |
+| M0-05 | 配置：`<data>/web/` 目录、启用开关、超时秒数（默认 5） | 设置页能显示，改完不重启生效 | ✅ |
+| M0-06 | 路由接入：`Routes()` 注册 `/app/` 前缀，脚本文件存在则执行、不存在回 404 | `curl /app/x` 返回脚本写的内容；`/app/nothing` 返回 404 | ✅ |
+| M0-07 | 路径安全：解析后必须落在 `web/` 内，`../` 一律 403 | 单测：`/app/../../config.json` → 403；符号链接逃逸 → 403 | ✅ |
+| M0-08 | 脚本目录初始化：首次启动建 `web/` 并放一个 `index.js` 示例 | 新数据目录启动后 `web/index.js` 存在 | ✅ |
 
 **M0 结束标志**：`/app/index` 能返回一段由 Go 硬编码的文本，路径安全与配置链路全通。
 
@@ -104,65 +106,65 @@ let const if else for while return break continue switch case default true false
 
 > 编号有跳号的地方，是被 §0.5 砍掉的条目（保留原编号，方便既有引用不变）。
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M1-01 | Token 定义：**15 个保留字**（见 §0.5），外加 **16 个禁用关键字**（`var` `function` `new` `this` `try` `catch` `finally` `throw` `typeof` `instanceof` `in` `do` `class` `async` `await` `yield`，再加 `undefined` —— 它在 JS 里不是关键字，但 `x === undefined` 太常见，值得单独拦一次） | 保留字不能当标识符；`var a = 1` 报 `gojs 不支持 var，请用 let/const`；`function f(){}` 报 `请写成 const f = () => {}`，都不是 `unexpected token` |
-| M1-02 | 标识符、数字（整数/小数/指数/十六进制）、字符串（**只认双引号** + 转义 `\n \t \\ \r \b \f \v \0 \uXXXX \xXX`）、模板字符串（整段收入一个 token，`${}` 的展开留到 M2-06） | 单测：`"\u4e2d"`→`中`、`0x1f`→31、`1e-3`、`"a\qb"`→`aqb`（和 JS 一致）、`'abc'` 报「只支持双引号」、未闭合与换行各自有专门报错 |
-| M1-03 | 运算符表（含 `===` `!==` `**` `&&` `||` `?` `:` `.` `[]` `()` `,` `++` `--` `+=` 等复合赋值）；`==` `!=` 照常切词，但只用于给出友好报错 | 最长匹配正确：`>=` 不被切成 `>` `=`；`a == b` 报 `gojs 不支持 ==，请用 ===` |
-| M1-04 | 注释（`//` 与 `/* */`）、空白与换行（换行只用于错误定位，不做自动补分号） | 单测：行号列号准确 |
-| M1-05 | 词法错误定位 | `let 1x = 2` → `line 1, col 5: unexpected number` |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M1-01 | Token 定义：**15 个保留字**（见 §0.5），外加 **16 个禁用关键字**（`var` `function` `new` `this` `try` `catch` `finally` `throw` `typeof` `instanceof` `in` `do` `class` `async` `await` `yield`，再加 `undefined` —— 它在 JS 里不是关键字，但 `x === undefined` 太常见，值得单独拦一次） | 保留字不能当标识符；`var a = 1` 报 `gojs 不支持 var，请用 let/const`；`function f(){}` 报 `请写成 const f = () => {}`，都不是 `unexpected token` | ✅ |
+| M1-02 | 标识符、数字（整数/小数/指数/十六进制）、字符串（**只认双引号** + 转义 `\n \t \\ \r \b \f \v \0 \uXXXX \xXX`）、模板字符串（整段收入一个 token，`${}` 的展开留到 M2-06） | 单测：`"\u4e2d"`→`中`、`0x1f`→31、`1e-3`、`"a\qb"`→`aqb`（和 JS 一致）、`'abc'` 报「只支持双引号」、未闭合与换行各自有专门报错 | ✅ |
+| M1-03 | 运算符表（含 `===` `!==` `**` `&&` `||` `?` `:` `.` `[]` `()` `,` `++` `--` `+=` 等复合赋值）；`==` `!=` 照常切词，但只用于给出友好报错 | 最长匹配正确：`>=` 不被切成 `>` `=`；`a == b` 报 `gojs 不支持 ==，请用 ===` | ✅ |
+| M1-04 | 注释（`//` 与 `/* */`）、空白与换行（换行只用于错误定位，不做自动补分号） | 单测：行号列号准确 | ✅ |
+| M1-05 | 词法错误定位 | `let 1x = 2` → `line 1, col 5: unexpected number` | ✅ |
 
 ### 3.2 语法
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M1-06 | AST 节点定义，每个节点带 `Line`/`Col` | 遍历时能取到任意节点的位置 |
-| M1-07 | 表达式解析：优先级爬升（`||` → `&&` → `===`/`!==` → 关系 → `+ -` → `* / %` → 一元 → 后缀 → 调用/成员），外加**箭头函数** `(a) => expr` 与 `(a) => { ... }` | 单测：`1+2*3`、`a.b[c](d)`、`!x && y`、`(a, b) => a + b`、`x => x * 2` 的形状正确 |
-| M1-08 | 语句解析：`let`/`const`（含逗号多声明）、**解构声明** `const [a, b] = ...` / `const { a, b } = ...`、表达式语句、块、`if/else`、`for(;;)`、`while`、`switch/case/default`、`break`、`continue`、`return` | 单测覆盖嵌套（`for` 里 `if` 里 `return`）；`switch` 语义与 C 一致，不写 `break` 会贯穿；`for (const x of arr)` 报 `gojs 不支持 for...of，请用下标循环` |
-| M1-09 | **强制分号**：语句结束必须写 `;`，缺了报错并指出行号（不实现 ASI） | `let a = 1`（无分号）→ `line 1: 语句缺少分号` |
-| M1-10 | 语法错误定位 | `if (` → `1:5: 意外的输入结束，期望 一个表达式`；`if (a {` → `1:7: 意外的 "{"，期望 ")"`。递归下降从**最内层**报错，位置仍然准（都指向输入结束/出问题的那个 token） |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M1-06 | AST 节点定义，每个节点带 `Line`/`Col` | 遍历时能取到任意节点的位置 | ✅ |
+| M1-07 | 表达式解析：优先级爬升（`||` → `&&` → `===`/`!==` → 关系 → `+ -` → `* / %` → 一元 → 后缀 → 调用/成员），外加**箭头函数** `(a) => expr` 与 `(a) => { ... }` | 单测：`1+2*3`、`a.b[c](d)`、`!x && y`、`(a, b) => a + b`、`x => x * 2` 的形状正确 | ✅ |
+| M1-08 | 语句解析：`let`/`const`（含逗号多声明）、**解构声明** `const [a, b] = ...` / `const { a, b } = ...`、表达式语句、块、`if/else`、`for(;;)`、`while`、`switch/case/default`、`break`、`continue`、`return` | 单测覆盖嵌套（`for` 里 `if` 里 `return`）；`switch` 语义与 C 一致，不写 `break` 会贯穿；`for (const x of arr)` 报 `gojs 不支持 for...of，请用下标循环` | ✅ |
+| M1-09 | **强制分号**：语句结束必须写 `;`，缺了报错并指出行号（不实现 ASI） | `let a = 1`（无分号）→ `line 1: 语句缺少分号` | ✅ |
+| M1-10 | 语法错误定位 | `if (` → `1:5: 意外的输入结束，期望 一个表达式`；`if (a {` → `1:7: 意外的 "{"，期望 ")"`。递归下降从**最内层**报错，位置仍然准（都指向输入结束/出问题的那个 token） | ✅ |
 
 ### 3.3 执行
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M1-11 | 环境与作用域链：函数作用域 + **块级作用域** + 暂时性死区（只有 `let`/`const`，无 `var`） | 闭包捕获外层变量；`{ let x = 1 }` 外面看不见；`console.log(x); const x = 1` → `ReferenceError` |
-| M1-13 | 调用栈与 `return`/`break`/`continue` 的信号传递 | 深递归 1000 层不崩（设递归深度上限并给出清晰报错） |
-| M1-14 | 类型转换：`+` 的数字/字符串分派、真值判断（`0` `''` `null` `undefined` `NaN` 为假）、`===` 的同值语义 | 单测：`1 + '2'` → `'12'`、`null` 为假、`NaN === NaN` 为 false |
-| M1-15 | 成员访问（**不实现原型链**）：只查自有属性，内置方法直接挂在对象或内置构造上 | `({}).toString()` 可调用；`a.__proto__` 为 `undefined` |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M1-11 | 环境与作用域链：函数作用域 + **块级作用域** + 暂时性死区（只有 `let`/`const`，无 `var`） | 闭包捕获外层变量；`{ let x = 1 }` 外面看不见；`console.log(x); const x = 1` → `ReferenceError` | ✅ |
+| M1-13 | 调用栈与 `return`/`break`/`continue` 的信号传递 | 深递归 1000 层不崩（设递归深度上限并给出清晰报错） | ✅ |
+| M1-14 | 类型转换：`+` 的数字/字符串分派、真值判断（`0` `''` `null` `undefined` `NaN` 为假）、`===` 的同值语义 | 单测：`1 + '2'` → `'12'`、`null` 为假、`NaN === NaN` 为 false | ✅ |
+| M1-15 | 成员访问（**不实现原型链**）：只查自有属性，内置方法直接挂在对象或内置构造上 | `({}).toString()` 可调用；`a.__proto__` 为 `undefined` | ✅ |
 
 ### 3.4 内置对象
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M1-17 | `Object`（`keys` `values` `entries` `assign`） | 单测 |
-| M1-18 | `Array` 基础（`length` `push` `pop` `shift` `unshift` `indexOf` `join` `slice` `concat`） | 单测；`length` 赋值要能截断 |
-| M1-19 | `String` 基础（`length` `charAt` `indexOf` `substring` `toUpperCase` `toLowerCase` `trim`） | 单测，含中文（按 UTF-16 或 rune？→ **定 rune**，见风险 R2） |
-| M1-20 | `Math`（`round` `floor` `ceil` `abs` `max` `min` `random`） | `Math.random()` 落在 `[0,1)` |
-| M1-21 | `JSON.parse` / `JSON.stringify`（含 `undefined` 与循环引用的处理） | 循环引用抛 `TypeError: Converting circular structure to JSON` |
-| M1-22 | `console.log/error/warn`，输出到服务端日志并带请求 id + 文件:行 | 日志里能定位到脚本行 |
-| M1-23 | 全局函数：`Number()` / `String()` / `Array.isArray()` / `Object.keys()` | 单测：`Number("12")` → 12、`Number("x")` → NaN、`Array.isArray([])` → true |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M1-17 | `Object`（`keys` `values` `entries` `assign`） | 单测 | ✅ |
+| M1-18 | `Array` 基础（`length` `push` `pop` `shift` `unshift` `indexOf` `join` `slice` `concat`） | 单测；`length` 赋值要能截断 | ✅ |
+| M1-19 | `String` 基础（`length` `charAt` `indexOf` `substring` `toUpperCase` `toLowerCase` `trim`） | 单测，含中文（按 UTF-16 或 rune？→ **定 rune**，见风险 R2） | ✅ |
+| M1-20 | `Math`（`round` `floor` `ceil` `abs` `max` `min` `random`） | `Math.random()` 落在 `[0,1)` | ✅ |
+| M1-21 | `JSON.parse` / `JSON.stringify`（含 `undefined` 与循环引用的处理） | 循环引用抛 `TypeError: Converting circular structure to JSON` | ✅ |
+| M1-22 | `console.log/error/warn`，输出到服务端日志并带请求 id + 文件:行 | 日志里能定位到脚本行 | ◐ 脚本侧好了，请求 id 待 M1-d |
+| M1-23 | 全局函数：`Number()` / `String()` / `Array.isArray()` / `Object.keys()` | 单测：`Number("12")` → 12、`Number("x")` → NaN、`Array.isArray([])` → true | ✅ |
 
 ### 3.5 宿主桥接
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M1-24 | `Request`：`Method` `Path` `Query`（对象）`Headers` `Body`（字符串）`BodyJSON()` `Int(name, def)` | 端到端：POST JSON 能取到；`Request.Int("page", 1)` 参数缺失时返回 1 |
-| M1-25 | `Response`：`Json(v)` `Text(s)` `Ok(v)` `Fail(code, msg)` `Status(code)` `Header(k,v)` `Write(s)` | 端到端：`Fail(404, "x")` 返回 404 + `{"error":"x"}`；`Json` 自动设 `Content-Type` |
-| M1-26 | `Response` 默认值：`200`、`text/html; charset=utf-8` | 不调 `Status`/`Header` 也能正常返回 |
-| M1-27 | `db.query` / `db.one` / `db.exec`：参数绑定走 `?`；`db.one` 无结果返回 `null` | 端到端：`db.query("select * from t where id = ?", 1)`；`db.one` 查不到返回 `null` 而不是报错 |
-| M1-28 | `db.try(sql, ...params)`：返回 `[结果, 错误]`，错误对象带 `text` 与 `code`（SQLSTATE），**不抛异常** | 端到端：唯一约束冲突时 `err.code === "23505"`，脚本继续往下走并返回 409 |
-| M1-29 | 多库选择：`?db=` 或 cookie `godb_db`，默认 `godb` | 端到端：切库后 `db.query` 打到另一个库 |
-| M1-30 | 执行超时检查点（循环回边 + 函数调用），超时抛 `TimeoutError` | 端到端：`while(true){}` 5 秒后返回 500，进程不卡死 |
-| M1-34 | 对象式增删改：`db.insert(表, 对象或数组)` / `db.update(表, 新值, 条件)` / `db.delete(表, 条件)`；键名按「去下划线 + 忽略大小写」匹配列；条件只支持等值 | 端到端：`db.insert("departments", { name: "测试部" })` 返回新 id；键名对不上任何列时报错；`db.delete("departments", {})` 拒绝执行 |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M1-24 | `Request`：`Method` `Path` `Query`（对象）`Headers` `Body`（字符串）`BodyJSON()` `Int(name, def)` | 端到端：POST JSON 能取到；`Request.Int("page", 1)` 参数缺失时返回 1 | ⬜ |
+| M1-25 | `Response`：`Json(v)` `Text(s)` `Ok(v)` `Fail(code, msg)` `Status(code)` `Header(k,v)` `Write(s)` | 端到端：`Fail(404, "x")` 返回 404 + `{"error":"x"}`；`Json` 自动设 `Content-Type` | ⬜ |
+| M1-26 | `Response` 默认值：`200`、`text/html; charset=utf-8` | 不调 `Status`/`Header` 也能正常返回 | ⬜ |
+| M1-27 | `db.query` / `db.one` / `db.exec`：参数绑定走 `?`；`db.one` 无结果返回 `null` | 端到端：`db.query("select * from t where id = ?", 1)`；`db.one` 查不到返回 `null` 而不是报错 | ⬜ |
+| M1-28 | `db.try(sql, ...params)`：返回 `[结果, 错误]`，错误对象带 `text` 与 `code`（SQLSTATE），**不抛异常** | 端到端：唯一约束冲突时 `err.code === "23505"`，脚本继续往下走并返回 409 | ⬜ |
+| M1-29 | 多库选择：`?db=` 或 cookie `godb_db`，默认 `godb` | 端到端：切库后 `db.query` 打到另一个库 | ⬜ |
+| M1-30 | 执行超时检查点（循环回边 + 函数调用），超时抛 `TimeoutError` | 端到端：`while(true){}` 5 秒后返回 500，进程不卡死 | ⬜ |
+| M1-34 | 对象式增删改：`db.insert(表, 对象或数组)` / `db.update(表, 新值, 条件)` / `db.delete(表, 条件)`；键名按「去下划线 + 忽略大小写」匹配列；条件只支持等值 | 端到端：`db.insert("departments", { name: "测试部" })` 返回新 id；键名对不上任何列时报错；`db.delete("departments", {})` 拒绝执行 | ⬜ |
 
 ### 3.6 错误与可观测
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
-| M1-31 | HTTP 500 响应体（JSON：`{error, message, file, line, col}`） | 端到端断言字段齐全 |
-| M1-32 | 控制台堆栈（模拟 V8 格式：`at func (file:line:col)`） | 嵌套调用时能看到完整调用链 |
-| M1-33 | 请求级日志：方法、路径、耗时、状态码、脚本文件 | 每条 `/app/*` 请求一行 |
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| M1-31 | HTTP 500 响应体（JSON：`{error, message, file, line, col}`） | 端到端断言字段齐全 | ⬜ |
+| M1-32 | 控制台堆栈（模拟 V8 格式：`at func (file:line:col)`） | 嵌套调用时能看到完整调用链 | ⬜ |
+| M1-33 | 请求级日志：方法、路径、耗时、状态码、脚本文件 | 每条 `/app/*` 请求一行 | ⬜ |
 
 **M1 结束标志**：能写出并跑通下面这段真实脚本，且错误能定位到行号。
 
@@ -188,20 +190,20 @@ if (rows.length === 0) {
 > 提前的原因都一样：**手册里的示例代码要用到它们**。文档说 `const [row, err] = db.try(...)`
 > 是错误处理的主力写法，语法层却不认识解构，就是把用户往墙上带。
 
-| 编号 | 任务 | 验收标准 |
-|---|---|---|
+| 编号 | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
 | ~~M2-04~~ | 模板字符串 + `${}` 插值 —— **已并入 M1-07**：多行、`${a+b}`、嵌套模板（`` `${ `x${1}` }` ``）都能解析 | 单测覆盖 8 种 |
-| M2-05 | 解构的**进阶形态**：rest（`[a, ...rest]`）、默认值（`{a = 1}`）、嵌套（`{a: {b}}`）。（一层解构已并入 M1-08） | 单测 6 种形态 |
-| M2-06 | 可选链 `?.` 与空值合并 `??` | `a?.b?.c` 在 `a` 为 null 时短路；`0 ?? 1` → `0` |
-| M2-07 | 展开运算符 `...`：函数实参与数组字面量（**对象展开不做**，用 `Object.assign`） | `Math.max(...[1, 2])` → 2；`[...a, 99]` 能拼数组 |
-| M2-08 | 计算属性名 `{ [k]: v }`。（`{ x }` 简写已并入 M1-07；**方法简写不做**，函数一律用箭头函数） | 单测 |
-| M2-09 | `require(path)` + `module.exports` | 相对路径、省略 `.js`、`index.js` 回落 |
-| M2-10 | 模块解析限制：不能跳出 `web/`、不支持 `node_modules` | `require('../../etc/passwd')` → 403 |
-| M2-11 | 模块缓存策略：**按请求隔离**（每个请求重新执行模块） | 单测：两个请求之间模块内的 `let counter` 不共享 |
-| M2-12 | 循环依赖处理（返回半成品 exports，与 Node 一致） | `a.js` ↔ `b.js` 不崩溃 |
-| M2-13 | 数组方法补齐：`reverse` `splice` `flat`（`map`/`filter`/`reduce`/`forEach`/`find`/`findIndex`/`some`/`every`/`sort` 已并入 M1-18 —— 手册里已经承诺，不实现就写不出真实接口） | 单测；`sort` 已在 M1 落地：**必须传比较函数**，不传直接报错 |
-| M2-14 | 字符串方法补齐：`split` `replace`（仅字符串，不含正则） `slice` `padStart` `padEnd` `includes` `startsWith` `endsWith` `repeat` | 单测 |
-| M2-15 | 正则字面量：**不做**（设计文档已明确「不处理复杂的正则字面量」） | — |
+| M2-05 | 解构的**进阶形态**：rest（`[a, ...rest]`）、默认值（`{a = 1}`）、嵌套（`{a: {b}}`）。（一层解构已并入 M1-08） | 单测 6 种形态 | ⬜ |
+| M2-06 | 可选链 `?.` 与空值合并 `??` | `a?.b?.c` 在 `a` 为 null 时短路；`0 ?? 1` → `0` | ⬜ |
+| M2-07 | 展开运算符 `...`：函数实参与数组字面量（**对象展开不做**，用 `Object.assign`） | `Math.max(...[1, 2])` → 2；`[...a, 99]` 能拼数组 | ⬜ |
+| M2-08 | 计算属性名 `{ [k]: v }`。（`{ x }` 简写已并入 M1-07；**方法简写不做**，函数一律用箭头函数） | 单测 | ⬜ |
+| M2-09 | `require(path)` + `module.exports` | 相对路径、省略 `.js`、`index.js` 回落 | ⬜ |
+| M2-10 | 模块解析限制：不能跳出 `web/`、不支持 `node_modules` | `require('../../etc/passwd')` → 403 | ⬜ |
+| M2-11 | 模块缓存策略：**按请求隔离**（每个请求重新执行模块） | 单测：两个请求之间模块内的 `let counter` 不共享 | ⬜ |
+| M2-12 | 循环依赖处理（返回半成品 exports，与 Node 一致） | `a.js` ↔ `b.js` 不崩溃 | ⬜ |
+| M2-13 | 数组方法补齐：`reverse` `splice` `flat`（`map`/`filter`/`reduce`/`forEach`/`find`/`findIndex`/`some`/`every`/`sort` 已并入 M1-18 —— 手册里已经承诺，不实现就写不出真实接口） | 单测；`sort` 已在 M1 落地：**必须传比较函数**，不传直接报错 | ⬜ |
+| M2-14 | 字符串方法补齐：`split` `replace`（仅字符串，不含正则） `slice` `padStart` `padEnd` `includes` `startsWith` `endsWith` `repeat` | 单测 | ⬜ |
+| M2-15 | 正则字面量：**不做**（设计文档已明确「不处理复杂的正则字面量」） | — | ⬜ |
 
 **M2 结束标志**：能用 `require` 拆模块，写一个含列表 + 详情 + 新增三个接口的小应用。
 
@@ -211,11 +213,11 @@ if (rows.length === 0) {
 
 | 编号 | 任务 | 说明 |
 |---|---|---|
-| M3-01 | `fetch(url, opts)` 同步版 | 需要连接池、超时、响应体上限；**必须**默认禁止访问内网地址（可配白名单） |
-| M3-02 | 事务 API：`db.begin()` / `tx.commit()` / `tx.rollback()` | 注意：godb 是表级 2PL，脚本里的事务会长时间持锁 |
-| M3-03 | 批量插入辅助：`db.insertMany(table, rows)` | 减少脚本拼 SQL |
-| M3-04 | AST 缓存优化（`mtime+size` 命中直接复用） | 压测对比 QPS |
-| M3-05 | `.d.ts` 声明文件 + 示例工程 | 编辑器里有补全 |
+| M3-01 | `fetch(url, opts)` 同步版 | 需要连接池、超时、响应体上限；**必须**默认禁止访问内网地址（可配白名单） | ⬜ |
+| M3-02 | 事务 API：`db.begin()` / `tx.commit()` / `tx.rollback()` | 注意：godb 是表级 2PL，脚本里的事务会长时间持锁 | ⬜ |
+| M3-03 | 批量插入辅助：`db.insertMany(table, rows)` | 减少脚本拼 SQL | ⬜ |
+| M3-04 | AST 缓存优化（`mtime+size` 命中直接复用） | 压测对比 QPS | ⬜ |
+| M3-05 | `.d.ts` 声明文件 + 示例工程 | 编辑器里有补全 | ⬜ |
 
 ---
 

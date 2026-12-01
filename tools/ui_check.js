@@ -3446,6 +3446,99 @@ class CDP {
     check('Esc 收起「更多」',
       await cdp.eval(`document.getElementById('moreMenu').classList.contains('hidden')`));
 
+    /* JS 脚本编辑器的补全：打着字就该有候选。
+       原来只认点号，输入 `re` 一个候选都不弹 —— 补全写了却等不到，等于没接上。
+       inputRead 只对真键盘输入触发，所以这里用 CDP 往聚焦的编辑区里打字，
+       而不是 setValue（那样补全永远不弹，测了个寂寞）。 */
+    await cdp.eval(`document.getElementById('btnMore').click()`);
+    await sleep(180);
+    await cdp.eval(`document.querySelector('#moreMenu #btnJSApp').click()`);
+    await waitFor(cdp, `!document.getElementById('jsappPanel').classList.contains('hidden')`, { label: 'JS 应用页' });
+    await waitFor(cdp, `typeof openScriptFile === 'function'`, { label: '脚本页就绪' });
+    await cdp.eval(`openScriptFile('index.js')`);
+    await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')
+      && !!jsfileCM && jsfileCM.getValue().length > 0`, { label: '打开 index.js' });
+    await cdp.eval(`(() => { window.__jsOrig = jsfileCM.getValue(); jsfileCM.setValue(''); jsfileCM.focus(); return true; })()`);
+    await sleep(120);
+
+    const hintRead = () => cdp.eval(`(() => {
+      const box = document.querySelector('.CodeMirror-hints');
+      if (!box) return null;
+      const items = [...box.querySelectorAll('li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim());
+      return items.length ? { n: items.length, items: items } : null;
+    })()`);
+
+    await cdp.send('Input.insertText', { text: 're' });
+    const hintRe = await waitFor(cdp, `(() => {
+      const box = document.querySelector('.CodeMirror-hints');
+      if (!box) return null;
+      const items = [...box.querySelectorAll('li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim());
+      return items.length ? { n: items.length, items: items } : null;
+    })()`, { label: '输入 re 后的候选', timeout: 2500 });
+    const reText = hintRe ? hintRe.items.join(' | ') : '';
+    check('JS 编辑器：输入 re 就弹候选，Response / Request / require 都在里面',
+      !!hintRe && /^Response/.test(reText) && /Request/.test(reText) && /require/.test(reText),
+      hintRe ? `${hintRe.n} 项 · ${reText.slice(0, 120)}` : '没弹出来');
+
+    // Esc 收掉候选：不收的话它会一直挂着，挡住下一行
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(200);
+    check('JS 编辑器：Esc 收起候选', !(await hintRead()));
+
+    // 点号仍然给成员（这是原来唯一会弹的场景，别越改越回去）
+    await cdp.eval(`(() => { jsfileCM.setValue('Response'); jsfileCM.setCursor({ line: 0, ch: 8 }); jsfileCM.focus(); return true; })()`);
+    await sleep(100);
+    await cdp.send('Input.insertText', { text: '.' });
+    const hintDot = await waitFor(cdp, `(() => {
+      const box = document.querySelector('.CodeMirror-hints');
+      if (!box) return null;
+      const items = [...box.querySelectorAll('li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim());
+      return items.length ? { n: items.length, items: items } : null;
+    })()`, { label: 'Response. 的成员', timeout: 2500 });
+    const dotText = hintDot ? hintDot.items.join(' | ') : '';
+    check('JS 编辑器：打完 Response. 弹成员，且只有成员（不掺全局名）',
+      !!hintDot && /Text/.test(dotText) && /Json/.test(dotText) && !/^db\b/.test(dotText),
+      hintDot ? `${hintDot.n} 项 · ${dotText.slice(0, 100)}` : '没弹出来');
+
+    // 注解里的表名：`@type {GojsSchema["` 这会儿人在字符串里，但正是最该给候选的时候
+    await cdp.eval(`(() => { jsfileCM.setValue('// @type {GojsSchema['); jsfileCM.setCursor({ line: 0, ch: 21 }); jsfileCM.focus(); return true; })()`);
+    await sleep(100);
+    await cdp.send('Input.insertText', { text: '"' });
+    const hintAnno = await waitFor(cdp, `(() => {
+      const box = document.querySelector('.CodeMirror-hints');
+      if (!box) return null;
+      const items = [...box.querySelectorAll('li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim());
+      return items.length ? { n: items.length, items: items } : null;
+    })()`, { label: '注解里的表名', timeout: 2500 });
+    const annoText = hintAnno ? hintAnno.items.join(' | ') : '';
+    check('JS 编辑器：注解里打 GojsSchema[" 就列表名（字符串里也照样给）',
+      !!hintAnno && /employees/.test(annoText),
+      hintAnno ? `${hintAnno.n} 项 · ${annoText.slice(0, 80)}` : '没弹出来');
+
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(150);
+
+    // 字符串里不弹：正在写文案时给一堆名字是纯噪音
+    await cdp.eval(`(() => { jsfileCM.setValue('Response.Text("'); jsfileCM.setCursor({ line: 0, ch: 15 }); jsfileCM.focus(); return true; })()`);
+    await sleep(100);
+    await cdp.send('Input.insertText', { text: 're' });
+    await sleep(400);
+    check('JS 编辑器：字符串里不弹候选', !(await hintRead()));
+
+    // 收尾：内容还原（不许把示例脚本改脏）+ 关掉两个页面
+    await cdp.eval(`(() => {
+      jsfileCM.setValue(window.__jsOrig || '');
+      jsfile.dirty = false;
+      renderJSFileMeta();
+      document.getElementById('btnJSFileClose').click();
+      return true;
+    })()`);
+    await sleep(250);
+    await cdp.eval(`document.getElementById('btnJSAppClose').click()`);
+    await sleep(300);
+
     await cdp.eval(`document.getElementById('btnSkin').click()`);
     const skinUi = await waitFor(cdp, `(() => {
       const m = document.getElementById('skinMenu');

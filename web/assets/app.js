@@ -8448,10 +8448,30 @@ function ensureJSFileEditor() {
       'Cmd-S': () => { saveScriptFile(); return false; },
     },
   });
-  // 打一个点就弹成员：`db.` / `Response.` / `fmt.`，这是补全最常用的入口
+  // 打字就弹补全：条件和 SQL 编辑器那套一致 —— 正在写一个词（`re`）、
+  // 刚打完点号（`Response.`）、刚开了注解里的引号（GojsSchema["…）。
+  //
+  // 原来只认点号，于是输入 `re` 一个候选都不弹，而 require / Response / Request
+  // 恰好是最常敲的几个名字 —— 补全写了却等不到，等于没有。
+  // 空格、逗号、括号、引号之后不弹：那会儿弹出来只会挡住下一行代码；
+  // 字符串/注释里的过滤交给 GojsHint.complete（它自己看 token 类型）。
   jsfileCM.on('inputRead', (cm, ch) => {
-    const t = ch.text && ch.text[0];
-    if (t === '.') cm.showHint(jsHintOptions());
+    if (cm.state.completionActive) return;
+    const typed = (ch.text || []).join('');
+    const last = typed.slice(-1);
+    if (!/[A-Za-z_$."]/.test(last)) return;
+    const cur = cm.getCursor();
+    const before = cm.getLine(cur.line).slice(0, cur.ch);
+    // 注解里的表名：`{GojsSchema["top` 处在字符串里，单独放行
+    if (!/GojsSchema\s*\[\s*"[^"]*$/.test(before)) {
+      if (last === '.') {
+        // 小数不弹：`1.` 后面不可能有成员
+        if (!/[A-Za-z0-9_$)\]}"']$/.test(before.slice(0, -1))) return;
+      } else if (!/(^|[^\w$"])[A-Za-z_$][\w$]*$/.test(before)) {
+        return;
+      }
+    }
+    cm.showHint(jsHintOptions());
   });
   attachJSFileHover(jsfileCM);
 

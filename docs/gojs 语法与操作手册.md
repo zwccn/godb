@@ -1,12 +1,13 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.1，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.2，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
 > 改动记录：v1.0 补 §3.3 可选链与空值合并、§3.6 数组/字符串方法补齐、§3.7 解构进阶与计算属性名、
 > §4.4 `insertMany`、§4.7 出网、§4.8 事务、§4.9 编辑器补全。
 > v1.1 补 §2.1 目录（新增 `wwwroot/`）、§2.2 路径参数、§4.1 `Cookies`/`Params`、§4.10 静态文件。
+> v1.2 补 §4.11 跨域（CORS）：配置项、前端调用示例、预检排查、四个坑。
 
 ## 一、gojs 是什么
 
@@ -677,6 +678,89 @@ godb 启动时会在 `<数据目录>/web/` 下生成一份 `gojs.d.ts`，里面�
 所以别把 `.js` 放进 `wwwroot/` 当接口 —— 那只会被当静态文件下载下来。
 
 首次启动会放一个示例 `index.html` 进去，改它或删掉都行（不会覆盖你已有的）。
+
+### 4.11 跨域（CORS）
+
+页面和接口不在同一个源（端口不同也算不同源）时，浏览器会拦下请求。开启跨域后
+`/app/*` 与 `/wwwroot/*` 都会带上 CORS 头。
+
+**默认是关的**。设置页「性能 → 脚本 → 允许跨域 CORS」勾上，或者配置文件：
+
+```json
+"jsapp": {
+  "cors": {
+    "enabled": true,
+    "origins": ["http://localhost:3000", "http://127.0.0.1:5173"],
+    "credentials": false,
+    "maxAgeSec": 600
+  }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `enabled` | 总开关。默认关：开了等于任何（或名单内的）网站都能用访客浏览器打这些接口 |
+| `origins` | 允许的来源，**写全**：协议 + 主机 + 端口，末尾不带斜杠。**留空 = 任意来源** |
+| `credentials` | 允许跨域带上 cookie。打开后 `Allow-Origin` 不再是 `*`，而是回显来源 |
+| `maxAgeSec` | 预检结果缓存多久，默认 600 秒（预检本身不执行脚本，只回头） |
+
+**前端这样调**（示例：跳板页在 `http://localhost:3000`，接口在 `http://127.0.0.1:8080`）：
+
+```js
+// 普通请求：不带 cookie
+const res = await fetch("http://127.0.0.1:8080/app/api/topics?size=10");
+const body = await res.json();
+
+// 带 cookie（脚本里自己 Set-Cookie 的那种会话）：两边都要开
+const res2 = await fetch("http://127.0.0.1:8080/app/api/me", {
+    credentials: "include"          // ← 前端这侧
+});
+```
+
+带凭据时，服务端要同时配 `credentials: true`，并且 `origins` 不能留空：
+
+```json
+"cors": { "enabled": true, "credentials": true,
+          "origins": ["http://localhost:3000"] }
+```
+
+脚本这边不用做任何事 —— 头是宿主加的。如果要给某个接口单独加自定义响应头，
+照常 `Response.Header(...)`，两者不冲突：
+
+```js
+Response.Header("X-Request-Id", "abc123");
+Response.Json({ ok: true });
+```
+
+**验证预检**（真出问题时先看这条，浏览器控制台只会说"被 CORS 拦了"）：
+
+```bash
+curl -i -X OPTIONS http://127.0.0.1:8080/app/api/topics \
+  -H "Origin: http://localhost:3000" \
+  -H "Access-Control-Request-Method: POST" \
+  -H "Access-Control-Request-Headers: content-type"
+```
+
+应当看到 `204`，外加：
+
+```
+Access-Control-Allow-Origin: http://localhost:3000
+Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
+Access-Control-Allow-Headers: content-type
+Access-Control-Max-Age: 600
+Vary: Origin
+```
+
+四个容易踩的点：
+
+1. **`Origin` 要一字不差**。`http://localhost:3000` 和 `http://127.0.0.1:3000`
+   是两个来源；多一个尾部斜杠也不匹配。
+2. **`*` 不能和 cookie 一起用**。浏览器规范禁止，所以带凭据时服务端回显具体来源，
+   名单必须写实。
+3. **错误响应也带 CORS 头**（这是宿主做的）。否则接口 500 时浏览器只会报跨域失败，
+   真正的报错被藏起来 —— 那是最难查的一类问题。
+4. **不在名单里的来源不会被拒**，只是不回头（浏览器自己拦）。这样同源调用、
+   `curl` 调试都不受影响。
 
 ## 五、完整示例
 

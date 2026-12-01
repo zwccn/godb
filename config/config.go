@@ -231,6 +231,46 @@ type JSApp struct {
 
 	// Fetch 是出网配置（默认关）。
 	Fetch JSFetch `json:"fetch,omitempty"`
+
+	// CORS 是跨域配置（默认关）。
+	CORS JSCORS `json:"cors,omitempty"`
+}
+
+// JSCORS 是跨域配置。
+//
+// 默认关：开了之后任何网站的页面都能用访客浏览器打这些接口。本机开发时无所谓，
+// 但同一个二进制可能被放到公网上 —— 和 fetch 一样，往外开口子必须是显式决定。
+type JSCORS struct {
+	// Enabled 控制是否回 CORS 头。没配过 = 关。
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Origins 是允许的来源（协议+主机+端口，如 `http://localhost:3000`）。
+	// 留空表示允许任意来源 —— 方便本机联调，但等于"谁都能调"。
+	Origins []string `json:"origins,omitempty"`
+
+	// Credentials 允许跨域请求带上 cookie。
+	//
+	// 打开后响应头里 `Access-Control-Allow-Origin` 不能再是 `*`（浏览器规范），
+	// 这里会回显请求里的 Origin。这一档风险最高：等于"任意网站都能以访客身份操作"。
+	Credentials bool `json:"credentials,omitempty"`
+
+	// MaxAgeSec 是预检结果的缓存秒数。0 = 默认 600。
+	MaxAgeSec int `json:"maxAgeSec,omitempty"`
+}
+
+// EnabledOn 报告是否开启跨域（没配过 = 关）。
+func (c JSCORS) EnabledOn() bool { return c.Enabled != nil && *c.Enabled }
+
+// MaxAge 返回预检缓存秒数。
+func (c JSCORS) MaxAge() int {
+	n := c.MaxAgeSec
+	if n <= 0 {
+		n = 600
+	}
+	if n > 86400 {
+		n = 86400 // 一天封顶：改了白名单要能尽快生效
+	}
+	return n
 }
 
 // EnabledOn 报告用户是否启用脚本运行时（没配过 = 开）。

@@ -235,6 +235,7 @@ if (rows.length === 0) {
 | M4-01 | Cookie 解析 | `Request.Cookies.session`（解析好的对象，没有就是空对象）；不必再自己 split 头 | ✅ |
 | M4-02 | 路径参数 | `web/api/users/[id].js` → `Request.Params.id`；精确文件优先，参数只吃最后一段 | ✅ |
 | M4-03 | 静态文件 | `/wwwroot/*` → `<数据目录>/wwwroot/*`；按扩展名给类型（含音视频）、支持 Range 与 304、不列目录、越界 403 | ✅ |
+| M4-04 | 跨域 CORS | 默认关；`origins` 留空=任意、带凭据时回显来源；预检（OPTIONS）由宿主直接答 204，不执行脚本；错误响应同样带头；`/app/*` 与 `/wwwroot/*` 都覆盖 | ✅ |
 
 **M4 结束标志**：一个页面 + 一组接口不借助 nginx 就能从 godb 直接跑起来。
 

@@ -1,0 +1,179 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"godb/config"
+)
+
+// corsServer 起一个挂好 CORS 配置的服务器。
+func corsServer(t *testing.T, cfg config.JSCORS) (*Server, string) {
+	t.Helper()
+	s, root := jsAppServer(t)
+	seed := config.Default()
+	seed.JS.CORS = cfg
+	store, err := config.Load(t.TempDir(), seed, nil)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	s.WithConfig(store, nil)
+	writeScript(t, root, "api/x.js", `Response.Json({ ok: 1 });`)
+	writeScript(t, root, "boom.js", `null.x;`)
+	return s, root
+}
+
+func corsReq(t *testing.T, s *Server, method, path, origin string, extra map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rr, req)
+	return rr
+}
+
+// 默认关：一个 CORS 头都不该出现（不改变任何既有行为）
+func TestCORSDisabledByDefault(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "api/x.js", `Response.Json({ ok: 1 });`)
+	rr := corsReq(t, s, "GET", "/app/api/x", "http://localhost:3000", nil)
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("没开跨域却回了 ACAO=%q", got)
+	}
+}
+
+// 允许任意来源：简单请求直接带 `*`
+func TestCORSAllowAll(t *testing.T) {
+	s, _ := corsServer(t, config.JSCORS{Enabled: config.Bool(true)})
+	rr := corsReq(t, s, "GET", "/app/api/x", "http://localhost:3000", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("ACAO = %q，期望 *", got)
+	}
+	if !strings.Contains(strings.Join(rr.Header().Values("Vary"), ","), "Origin") {
+		t.Errorf("缺 Vary: Origin，代理会缓存错")
+	}
+}
+
+// 预检：204 + 方法/头，并且**不执行脚本**
+func TestCORSPreflight(t *testing.T) {
+	s, root := corsServer(t, config.JSCORS{Enabled: config.Bool(true), Origins: []string{"http://localhost:3000"}})
+	// 脚本里放一个会报错的语句：预检如果真去执行，就会 500
+	writeScript(t, root, "api/x.js", `null.x; Response.Json({ ok: 1 });`)
+
+	rr := corsReq(t, s, "OPTIONS", "/app/api/x", "http://localhost:3000", map[string]string{
+		"Access-Control-Request-Method":  "POST",
+		"Access-Control-Request-Headers": "content-type, authorization",
+	})
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("预检状态 %d，期望 204（body=%q）", rr.Code, rr.Body.String())
+	}
+	h := rr.Header()
+	if got := h.Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("ACAO = %q", got)
+	}
+	if got := h.Get("Access-Control-Allow-Methods"); !strings.Contains(got, "POST") {
+		t.Errorf("Allow-Methods = %q", got)
+	}
+	if got := h.Get("Access-Control-Allow-Headers"); got != "content-type, authorization" {
+		t.Errorf("Allow-Headers = %q（应当回显浏览器问的那些）", got)
+	}
+	if got := h.Get("Access-Control-Max-Age"); got != "600" {
+		t.Errorf("Max-Age = %q，期望 600", got)
+	}
+}
+
+// 白名单：命中的回显，不命中的不回（且请求照常能走完）
+func TestCORSOriginList(t *testing.T) {
+	s, _ := corsServer(t, config.JSCORS{
+		Enabled: config.Bool(true),
+		Origins: []string{"http://localhost:3000", "HTTP://Example.COM"},
+	})
+
+	ok := corsReq(t, s, "GET", "/app/api/x", "http://localhost:3000", nil)
+	if got := ok.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("命中白名单没回显：%q", got)
+	}
+	// 大小写不敏感
+	up := corsReq(t, s, "GET", "/app/api/x", "http://example.com", nil)
+	if got := up.Header().Get("Access-Control-Allow-Origin"); got != "http://example.com" {
+		t.Errorf("白名单大小写没忽略：%q", got)
+	}
+	// 不在名单里：不加头，但请求本身不拒（curl / 同源照常用）
+	bad := corsReq(t, s, "GET", "/app/api/x", "http://evil.com", nil)
+	if got := bad.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("不在白名单却回了 ACAO=%q", got)
+	}
+	if bad.Code != 200 {
+		t.Errorf("非白名单来源的请求状态 %d，期望不被服务端拒绝", bad.Code)
+	}
+}
+
+// 带 cookie：回显来源 + Allow-Credentials
+func TestCORSCredentials(t *testing.T) {
+	s, _ := corsServer(t, config.JSCORS{Enabled: config.Bool(true), Credentials: true})
+	rr := corsReq(t, s, "GET", "/app/api/x", "http://localhost:3000", nil)
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("带凭据时必须回显来源，实际 %q", got)
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Errorf("Allow-Credentials = %q", got)
+	}
+}
+
+// 出错的响应也要带 CORS 头，否则浏览器只报"跨域被拦"，把真正的错藏起来
+func TestCORSErrorResponse(t *testing.T) {
+	s, _ := corsServer(t, config.JSCORS{Enabled: config.Bool(true)})
+	rr := corsReq(t, s, "GET", "/app/boom", "http://localhost:3000", nil)
+	if rr.Code != 500 {
+		t.Fatalf("状态 %d", rr.Code)
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("错误响应缺 CORS 头（ACAO=%q）", got)
+	}
+}
+
+// 静态文件同样要带（跨域引用字体必须有）
+func TestCORSStatic(t *testing.T) {
+	s, root := corsServer(t, config.JSCORS{Enabled: config.Bool(true)})
+	writeFile(t, StaticRoot(s.dataRoot()), "font.woff2", "xx")
+	rr := corsReq(t, s, "GET", "/wwwroot/font.woff2", "http://localhost:3000", nil)
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("静态文件的 ACAO = %q", got)
+	}
+	if got := rr.Header().Get("Content-Type"); got != "font/woff2" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	_ = root
+}
+
+// 配置接口能存能读（设置页要能改）
+func TestCORSConfigRoundTrip(t *testing.T) {
+	s, _, _ := newConfigServer(t)
+	// 拿当前完整配置再改：后端是整体替换语义，只发一半会被当成"其余全清零"
+	_, cur := do(t, s, "GET", "127.0.0.1:1", "")
+	js, _ := cur["jsapp"].(map[string]interface{})
+	js["cors"] = map[string]interface{}{
+		"enabled": true, "origins": []string{"http://localhost:3000"},
+		"credentials": false, "maxAgeSec": 120,
+	}
+	raw, _ := json.Marshal(cur)
+	rr, _ := do(t, s, "POST", "127.0.0.1:1", string(raw))
+	if rr.Code != 200 {
+		t.Fatalf("保存失败 %d %s", rr.Code, rr.Body.String())
+	}
+	got := s.Config.Get().JS.CORS
+	if !got.EnabledOn() || len(got.Origins) != 1 || got.MaxAge() != 120 {
+		t.Errorf("存回来的配置不对: %+v", got)
+	}
+}

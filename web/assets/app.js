@@ -7878,6 +7878,26 @@ function renderPerfPane(box, d, rt) {
     + ' 要连内网接口就把地址写进白名单：单个 IP、CIDR（192.168.1.0/24）或主机名都行。'
     + ' 出网失败（连不上、超时）不抛错，回应对象里的 error 由脚本自己判断。'));
 
+  /* 跨域：别的端口/域名上的页面要调这里，就需要这几个头。
+     默认关 —— 开了等于任何网站都能用访客浏览器打你的接口。 */
+  const co = js.cors || {};
+  box.appendChild(setRow('允许跨域 CORS', checkInput('setJSCors', !!co.enabled),
+    '给 /app/* 与 /wwwroot/* 加 CORS 头'));
+  const coTa = document.createElement('textarea');
+  coTa.id = 'setJSCorsOrigins';
+  coTa.className = 'set-textarea';
+  coTa.rows = 3;
+  coTa.placeholder = 'http://localhost:3000\nhttp://127.0.0.1:5173';
+  coTa.value = (co.origins || []).join('\n');
+  box.appendChild(setRow('允许的来源', coTa, '一行一个，留空=任意'));
+  box.appendChild(setRow('允许携带 cookie', checkInput('setJSCorsCreds', !!co.credentials),
+    '这一档风险最高'));
+  box.appendChild(setRow('预检缓存', numInput('setJSCorsMaxAge', co.maxAgeSec || 600, 0, 86400), '秒'));
+  box.appendChild(el('div', 'set-hint',
+    '预检（浏览器发的 OPTIONS）由服务端直接答，不执行脚本。来源要写全：'
+    + '协议 + 主机 + 端口（http://localhost:3000），末尾不要带斜杠。'
+    + ' 允许携带 cookie 之后，来源不能再是"任意"，实际上等于任何网站都能以访客身份操作这里。'));
+
 
 }
 
@@ -8137,6 +8157,13 @@ async function saveSettings() {
     jsapp: {
       enabled: document.getElementById('setJSEnabled').checked,
       timeoutSec: val('setJSTimeout'),
+      cors: {
+        enabled: document.getElementById('setJSCors').checked,
+        origins: document.getElementById('setJSCorsOrigins').value
+          .split('\n').map((s) => s.trim()).filter((s) => s !== ''),
+        credentials: document.getElementById('setJSCorsCreds').checked,
+        maxAgeSec: val('setJSCorsMaxAge'),
+      },
       fetch: {
         enabled: document.getElementById('setJSFetch').checked,
         // 一行一个；顺手去掉空行，免得"多敲了一个回车"变成一条解析失败的白名单

@@ -119,6 +119,10 @@ func (s *Server) dataRoot() string {
 // 路径安全沿用 ResolveScript 的三层思路（原始串检查 → 规范化后仍在根内 →
 // 符号链接解析后再查一次），只是这里不补 .js、也不执行任何东西。
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	// 静态文件也要：跨域引用字体（@font-face）必须有 CORS 头，否则浏览器直接拦掉
+	if s.applyCORS(w, r) {
+		return
+	}
 	root := ""
 	if dr := s.dataRoot(); dr != "" {
 		root = StaticRoot(dr)

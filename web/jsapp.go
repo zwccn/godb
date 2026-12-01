@@ -31,6 +31,11 @@ const maxScriptBytes = 1 << 20
 //
 // 注意 http.ServeMux 按最长前缀匹配，"/app/" 比 "/" 长，所以不会被静态资源吃掉。
 func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
+	// 跨域要在最前面处理：预检直接答完不执行脚本，正式请求先把头挂上
+	// （错误响应也要挂 —— 否则浏览器只会看到"跨域被拦"，看不到真正的报错）。
+	if s.applyCORS(w, r) {
+		return
+	}
 	if s.DB == nil {
 		http.Error(w, "500: 没有可用的库", http.StatusInternalServerError)
 		return

@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"net/url"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -133,5 +134,137 @@ func TestJSAppStatsByScript(t *testing.T) {
 	}
 	if len(d.ByScript) < 2 || d.ByScript[0].Path != "b.js" || d.ByScript[0].Errors != 1 {
 		t.Errorf("聚合排序不对: %+v", d.ByScript)
+	}
+}
+
+// ---- 单个脚本：内容 + 符号 + 依赖模块的导出名 ----
+
+func jsappFileReq(t *testing.T, s *Server, path string) (int, []byte) {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/jsapp/file?path="+url.QueryEscape(path), nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	rr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rr, req)
+	return rr.Code, rr.Body.Bytes()
+}
+
+func TestJSAppFileAPI(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "lib/format.js", `
+const money = (n) => Number(n).toFixed(2);
+const pct = (a, b) => b === 0 ? "0.0%" : "x";
+module.exports = { money, pct };
+`)
+	src := `const fmt = require("../lib/format");
+const rows = db.query("select 1");
+const total = rows.length;
+Response.Json({ money: fmt.money(1), total: total });
+`
+	writeScript(t, root, "api/report.js", src)
+
+	code, body := jsappFileReq(t, s, "api/report.js")
+	if code != 200 {
+		t.Fatalf("状态 %d，body=%q", code, body)
+	}
+	var v struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		ETag    string `json:"etag"`
+		Symbols *struct {
+			Decls []struct {
+				Name   string   `json:"name"`
+				Kind   string   `json:"kind"`
+				Params []string `json:"params"`
+			} `json:"decls"`
+			Exports []struct{ Name string } `json:"exports"`
+		} `json:"symbols"`
+		Modules []struct {
+			Spec    string `json:"spec"`
+			File    string `json:"file"`
+			Module  string `json:"module"`
+			Exports []struct {
+				Name   string   `json:"name"`
+				Params []string `json:"params"`
+			} `json:"exports"`
+		} `json:"modules"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatalf("响应不是 JSON: %q", body)
+	}
+	if v.Content != src {
+		t.Errorf("返回的内容与磁盘上的不一致")
+	}
+	if v.ETag == "" {
+		t.Error("缺 etag（保存时要用它做冲突检测）")
+	}
+	if v.Symbols == nil {
+		t.Fatal("没有符号")
+	}
+	// 本地名字：fmt / rows / total
+	names := map[string]bool{}
+	for _, d := range v.Symbols.Decls {
+		names[d.Name] = true
+	}
+	for _, want := range []string{"fmt", "rows", "total"} {
+		if !names[want] {
+			t.Errorf("本地符号里缺 %s（现有 %v）", want, names)
+		}
+	}
+	// 依赖的模块被解析到具体文件，并带出导出名
+	if len(v.Modules) != 1 {
+		t.Fatalf("模块 %d 个，期望 1", len(v.Modules))
+	}
+	m := v.Modules[0]
+	if m.File != "lib/format.js" || m.Module != "fmt" {
+		t.Errorf("模块 = %+v，期望 lib/format.js / fmt", m)
+	}
+	if len(m.Exports) != 2 || m.Exports[0].Name != "money" {
+		t.Errorf("导出 = %+v，期望 money/pct", m.Exports)
+	}
+	if strings.Join(m.Exports[0].Params, ",") != "n" {
+		t.Errorf("导出函数的形参 = %v，期望 [n]", m.Exports[0].Params)
+	}
+}
+
+// 语法错误的文件也要能看到源码（否则用户没法在页面里修它），只是没有符号
+func TestJSAppFileSyntaxError(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "bad.js", "const = 1;\nResponse.Text(\"x\");")
+
+	code, body := jsappFileReq(t, s, "bad.js")
+	if code != 200 {
+		t.Fatalf("状态 %d，期望 200（源码要能看见）", code)
+	}
+	var v struct {
+		Error *struct {
+			Line int `json:"line"`
+			Col  int `json:"col"`
+			Msg  string `json:"message"`
+		} `json:"error"`
+		Symbols interface{} `json:"symbols"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatalf("响应不是 JSON: %q", body)
+	}
+	if v.Error == nil || v.Error.Line != 1 {
+		t.Errorf("错误信息 = %+v，期望第 1 行", v.Error)
+	}
+	if v.Symbols != nil {
+		t.Error("语法错误时不该给符号")
+	}
+}
+
+// 路径越界要 403；不存在的要 404
+func TestJSAppFileRejectsEscape(t *testing.T) {
+	s, _ := jsAppServer(t)
+
+	if code, _ := jsappFileReq(t, s, "../config.json"); code != 403 {
+		t.Errorf("越界状态 %d，期望 403", code)
+	}
+	if code, _ := jsappFileReq(t, s, "nope.js"); code != 404 {
+		t.Errorf("不存在状态 %d，期望 404", code)
+	}
+	if code, _ := jsappFileReq(t, s, ""); code != 400 {
+		t.Errorf("缺参数状态 %d，期望 400", code)
 	}
 }

@@ -1041,6 +1041,25 @@ try {
   </div>
 </section>
 
+<section id="jsfilePanel" class="mon set-page hidden" aria-label="脚本">
+  <div class="mon-head">
+    <div class="mon-title">
+      脚本
+      <span class="mon-db" id="jsfilePath">—</span>
+      <span class="mon-updated" id="jsfileMeta"></span>
+    </div>
+    <div class="mon-head-actions">
+      <button id="btnJSFileClose" class="icon-btn" title="返回脚本列表（Esc）">×</button>
+    </div>
+  </div>
+  <div class="set-body">
+    <div class="set-inner">
+      <div id="jsfileNotice" class="set-warn hidden"></div>
+      <textarea id="jsfileEditor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    </div>
+  </div>
+</section>
+
 <section id="settingsPanel" class="mon set-page hidden" aria-label="设置">
   <div class="mon-head">
     <div class="mon-title">
@@ -1519,6 +1538,9 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 
 <script src="/vendor/codemirror/addon/display/placeholder.js"></script>
 <script src="/sql-hint.js"></script>
+<!-- gojs：语法高亮（自写模式）+ 补全。都只服务「JS 应用」页里的脚本查看 -->
+<script src="/gojs-mode.js"></script>
+<script src="/gojs-hint.js"></script>
 <script src="/sql-format.js"></script>
 <script src="/app.js"></script>
 </body>

@@ -1,0 +1,158 @@
+package web
+
+// 编辑器补全用的「内置名字表」。
+//
+// 为什么放在 Go 侧、随 /api/jsapp/file 一起下发，而不是写在前端 js 里：
+// 这张表必须和宿主真正注入的东西一致。放在前端就等于在 JS 里再抄一遍
+// gojs.d.ts，两边迟早会漂（改了 `Response.File` 却忘了改补全，补全里就
+// 多出一个不存在的名字 —— 比没有补全更坏）。放这里至少只有一处要改，
+// 而且有 hintdata_test.go 拿源码里的 obj.Set(...) 比对。
+//
+// 注意：这里**只列真的实现了的**，和 dts.go 的原则一致。
+
+// hintMember 是对象上的一个成员。
+type hintMember struct {
+	Name string `json:"name"`
+	// Sig 是简短签名，补全时显示在名字右边（没有就不显示）
+	Sig string `json:"sig,omitempty"`
+}
+
+// hintGlobal 是全局对象/函数。
+type hintGlobal struct {
+	Name    string       `json:"name"`
+	Kind    string       `json:"kind"` // "object" | "fn" | "value"
+	Sig     string       `json:"sig,omitempty"`
+	Members []hintMember `json:"members,omitempty"`
+}
+
+var jsHintGlobals = []hintGlobal{
+	{
+		Name: "db", Kind: "object",
+		Members: []hintMember{
+			{Name: "query", Sig: "(sql, ...params)"},
+			{Name: "one", Sig: "(sql, ...params)"},
+			{Name: "exec", Sig: "(sql, ...params)"},
+			{Name: "try", Sig: "(sql, ...params)"},
+			{Name: "insert", Sig: "(table, row)"},
+			{Name: "insertMany", Sig: "(table, rows)"},
+			{Name: "update", Sig: "(table, values, cond)"},
+			{Name: "delete", Sig: "(table, cond)"},
+			{Name: "begin", Sig: "()"},
+		},
+	},
+	{
+		// 事务句柄（db.begin() 的返回值）和 db 只差"在不在事务里"，
+		// 这里列出来是为了 tx. 之后也有补全 —— 变量名不可知，按"任何
+		// 名字后跟点"时都参与候选会太吵，所以只在前端按名字猜（tx/t）。
+		Name: "tx", Kind: "object",
+		Members: []hintMember{
+			{Name: "query", Sig: "(sql, ...params)"},
+			{Name: "one", Sig: "(sql, ...params)"},
+			{Name: "exec", Sig: "(sql, ...params)"},
+			{Name: "try", Sig: "(sql, ...params)"},
+			{Name: "insert", Sig: "(table, row)"},
+			{Name: "insertMany", Sig: "(table, rows)"},
+			{Name: "update", Sig: "(table, values, cond)"},
+			{Name: "delete", Sig: "(table, cond)"},
+			{Name: "commit", Sig: "()"},
+			{Name: "rollback", Sig: "()"},
+		},
+	},
+	{
+		Name: "Response", Kind: "object",
+		Members: []hintMember{
+			{Name: "Json", Sig: "(v)"},
+			{Name: "Text", Sig: "(s)"},
+			{Name: "Ok", Sig: "(v)"},
+			{Name: "Fail", Sig: "(code, msg)"},
+			{Name: "Status", Sig: "(code)"},
+			{Name: "Header", Sig: "(k, v)"},
+			{Name: "Write", Sig: "(s)"},
+			{Name: "File", Sig: "(path, opts)"},
+			{Name: "End", Sig: "()"},
+			{Name: "Cors", Sig: "(...origins)"},
+		},
+	},
+	{
+		Name: "Request", Kind: "object",
+		Members: []hintMember{
+			{Name: "Method"},
+			{Name: "Path"},
+			{Name: "Query"},
+			{Name: "Headers"},
+			{Name: "Cookies"},
+			{Name: "Params"},
+			{Name: "Body"},
+			{Name: "BodyJSON", Sig: "()"},
+			{Name: "Int", Sig: "(name, def)"},
+		},
+	},
+	{
+		Name: "console", Kind: "object",
+		Members: []hintMember{
+			{Name: "log", Sig: "(...args)"},
+			{Name: "warn", Sig: "(...args)"},
+			{Name: "error", Sig: "(...args)"},
+		},
+	},
+	{
+		Name: "Math", Kind: "object",
+		Members: []hintMember{
+			{Name: "round", Sig: "(x)"},
+			{Name: "floor", Sig: "(x)"},
+			{Name: "ceil", Sig: "(x)"},
+			{Name: "abs", Sig: "(x)"},
+			{Name: "max", Sig: "(...xs)"},
+			{Name: "min", Sig: "(...xs)"},
+			{Name: "random", Sig: "()"},
+		},
+	},
+	{
+		Name: "JSON", Kind: "object",
+		Members: []hintMember{
+			{Name: "stringify", Sig: "(v)"},
+			{Name: "parse", Sig: "(s)"},
+		},
+	},
+	{
+		Name: "Number", Kind: "fn", Sig: "(v)",
+		Members: []hintMember{
+			{Name: "isInteger", Sig: "(x)"},
+			{Name: "isNaN", Sig: "(x)"},
+		},
+	},
+	{
+		Name: "Array", Kind: "object",
+		Members: []hintMember{{Name: "isArray", Sig: "(v)"}},
+	},
+	{
+		Name: "Object", Kind: "object",
+		Members: []hintMember{
+			{Name: "keys", Sig: "(o)"},
+			{Name: "values", Sig: "(o)"},
+			{Name: "entries", Sig: "(o)"},
+			{Name: "assign", Sig: "(target, ...sources)"},
+		},
+	},
+	{Name: "String", Kind: "fn", Sig: "(v)"},
+	{Name: "fetch", Kind: "fn", Sig: "(url, opts)"},
+	{Name: "require", Kind: "fn", Sig: "(path)"},
+	{Name: "module", Kind: "object", Members: []hintMember{{Name: "exports"}}},
+	{Name: "exports", Kind: "object"},
+}
+
+// jsHintKeywords 是 gojs 的全部关键字（15 个，见 token.go 的 reserved）。
+//
+// 写死在这里而不是从 Go 那边导出：关键字表在 gojs 包里是未导出的 map，
+// 为它开个导出接口只为了让前端显示，代价大于收益。数量少、变动几乎为零，
+// 但 hintdata_test.go 会拿 token.go 的源码比对，改了忘了同步会报错。
+var jsHintKeywords = []string{
+	"let", "const", "if", "else", "for", "while", "return",
+	"break", "continue", "switch", "case", "default", "true", "false", "null",
+}
+
+// jsHintView 是下发前端的补全数据。
+type jsHintView struct {
+	Globals  []hintGlobal `json:"globals"`
+	Keywords []string     `json:"keywords"`
+}

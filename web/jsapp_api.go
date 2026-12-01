@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"os"
+	"strconv"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -162,4 +163,153 @@ func scriptURL(rel string) string {
 		}
 	}
 	return "/app/" + strings.Join(parts, "/")
+}
+
+// ---- 单个脚本：内容 + 符号 ----
+//
+// 编辑器要三样东西：源码、这份源码里的名字、它 require 进来的模块导出了什么。
+// 全在这一条响应里给出，前端不用为补全再发一轮请求。
+
+type jsappFileView struct {
+	Path    string            `json:"path"`
+	Content string            `json:"content"`
+	Size    int64             `json:"size"`
+	ETag    string            `json:"etag"`
+	MTime   string            `json:"mtime"`
+	Symbols *gojs.FileSymbols `json:"symbols,omitempty"`
+	Modules []jsappModule     `json:"modules"`
+	Error   *jsappSyntaxError `json:"error,omitempty"`
+	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
+	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
+	Hint *jsHintView `json:"hint,omitempty"`
+}
+
+// jsappModule 是一次 require 解析后的结果。
+type jsappModule struct {
+	Spec    string        `json:"spec"`
+	File    string        `json:"file"`             // 相对 web/；解析失败时为空
+	Module  string        `json:"module,omitempty"` // 整体接收时的变量名
+	Names   []string      `json:"names,omitempty"`  // 解构出来的本地名
+	Exports []gojs.Symbol `json:"exports"`
+	Error   string        `json:"error,omitempty"`
+}
+
+// jsappSyntaxError 与脚本运行期的报错同形状（行列 + 人话），
+// 编辑器在行号槽上标红时直接用。
+type jsappSyntaxError struct {
+	Line    int    `json:"line"`
+	Col     int    `json:"col"`
+	Message string `json:"message"`
+}
+
+// handleJSAppFile 提供 /api/jsapp/file?path=api/users.js。
+func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	dr := s.dataRoot()
+	if dr == "" {
+		writeJSON(w, http.StatusOK, map[string]string{"error": "这个实例没有数据目录"})
+		return
+	}
+	root := gojs.WebRoot(dr)
+	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rel == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 path 参数"})
+		return
+	}
+
+	full, err := gojs.ResolveFile(root, rel)
+	if err != nil {
+		code := http.StatusNotFound
+		if err == gojs.ErrForbidden {
+			code = http.StatusForbidden
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
+		return
+	}
+	st, err := os.Stat(full)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "文件读不到"})
+		return
+	}
+	if st.Size() > maxScriptBytes {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"error": "这个文件超过 " + strconv.FormatInt(maxScriptBytes, 10) + " 字节，不在页面里打开",
+		})
+		return
+	}
+	src, err := os.ReadFile(full)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取失败：" + err.Error()})
+		return
+	}
+
+	view := jsappFileView{
+		Path:    filepath.ToSlash(rel),
+		Content: string(src),
+		Size:    st.Size(),
+		ETag:    etagOf(st),
+		MTime:   st.ModTime().Format(time.RFC3339),
+		Modules: []jsappModule{},
+		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords},
+	}
+
+	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
+	if perr != nil {
+		// 语法错误时照样把源码给出去 —— 用户要能看见并改它，只是没有补全
+		if e, ok := perr.(*gojs.SyntaxError); ok {
+			view.Error = &jsappSyntaxError{Line: e.Pos.Line, Col: e.Pos.Col, Message: e.Msg}
+		} else {
+			view.Error = &jsappSyntaxError{Line: 1, Col: 1, Message: perr.Error()}
+		}
+	} else {
+		view.Symbols = syms
+		view.Modules = resolveRequires(root, view.Path, syms.Requires)
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// resolveRequires 把每个 require 落到具体文件，并带出它的导出名。
+//
+// 只解一层：a.js → b.js → c.js 这种链，补全 c 的名字对写 a 的人没意义
+// （a 里根本没引 c）。少一层递归，少一堆"循环依赖怎么办"的问题。
+func resolveRequires(root, fromRel string, reqs []gojs.RequireRef) []jsappModule {
+	out := make([]jsappModule, 0, len(reqs))
+	for _, rq := range reqs {
+		m := jsappModule{Spec: rq.Spec, Module: rq.Module, Names: rq.Names, Exports: []gojs.Symbol{}}
+		full, relName, err := gojs.ResolveModule(root, fromRel, rq.Spec)
+		if err != nil {
+			m.Error = err.Error()
+			out = append(out, m)
+			continue
+		}
+		m.File = relName
+		src, err := os.ReadFile(full)
+		if err != nil {
+			m.Error = "读不到模块文件"
+			out = append(out, m)
+			continue
+		}
+		syms, err := gojs.ExtractSymbols(relName, string(src))
+		if err != nil {
+			m.Error = "模块里有语法错误，暂时取不到导出名"
+			out = append(out, m)
+			continue
+		}
+		if syms.Exports != nil {
+			m.Exports = syms.Exports
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// etagOf 用「修改时间 + 大小」当版本号：保存时前端拿它做冲突检测。
+//
+// 不用哈希：这个值要能随文件内容变，而 mtime 已经把"别人改过"这件事表达了；
+// 大小兜住"同一秒内被改且长度不变"这种极小概率的情况。
+func etagOf(st os.FileInfo) string {
+	return strconv.FormatInt(st.ModTime().UnixNano(), 10) + "-" + strconv.FormatInt(st.Size(), 10)
 }

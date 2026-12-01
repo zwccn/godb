@@ -7312,3 +7312,30 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   color: var(--text-3);
   font-size: calc(12.5px * var(--fs));
 }
+
+/* ---- 脚本查看（JS 应用页的下一层）----
+   只读看代码，不是 IDE：不提供保存、不做语法检查，编辑在外部编辑器里做。 */
+.jsa-table tr.jsa-clickable { cursor: pointer; }
+.jsa-table tr.jsa-clickable:hover td { background: var(--hint-active-bg); }
+/* 第一列（访问路径）是可点的入口，用主题色提示 */
+.jsa-table tr.jsa-clickable td:first-child { color: var(--accent); }
+
+/* 代码页要比设置页宽：860px 读代码太窄，一行从中间折断 */
+#jsfilePanel .set-inner { max-width: none; padding: 0; }
+#jsfilePanel .set-body { display: flex; flex-direction: column; }
+#jsfilePanel #jsfileNotice {
+  margin: 8px 12px 0;
+  flex: 0 0 auto;
+}
+/* 高度算到可视区减去顶栏与提示条：CodeMirror 自己不会撑开，
+   不给高度就是 0 高（表现为"打开是空白"）。 */
+#jsfilePanel .CodeMirror {
+  flex: 1 1 auto;
+  height: calc(100vh - 116px);
+  font-size: calc(12.5px * var(--fs));
+}
+
+/* true / false / null 用数字色（和 JS 主题的习惯一致，也区别于关键字） */
+.cm-s-godb .cm-atom { color: var(--warn-text); }
+/* 单引号字符串在 gojs 里是语法错误（只认双引号），模式把它染成 cm-error，
+   样式沿用上面已有的 .cm-s-godb .cm-error，不在这里重复定义。 */

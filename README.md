@@ -2354,6 +2354,8 @@ Response.Json({ rows: rows });
   就有补全与类型检查；完整示例工程见 `docs/gojs 示例工程/`。
 - **看得见**：控制台「更多 → JS 应用」（或 `#jsapp`）列出所有脚本与最近 200 次请求 ——
   哪个接口在报错、哪个慢、刚才请求了什么。数据只存内存，重启清零。
+  **点脚本名可以看源码**（只读）：gojs 语法高亮 + `Ctrl+Space` 补全，
+  `db.` / `fmt.` 打在点后面自动弹成员（含 `require` 进来的模块导出）。
 - **发文件**：`Response.File("report.csv")` 发 `wwwroot/` 里的文件（支持 Range）；
   `{ download: "报表.csv" }` 变成附件下载。
 

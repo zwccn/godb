@@ -1,0 +1,170 @@
+// gojs 的补全。
+//
+// 数据来源分三块，全部由后端给（`GET /api/jsapp/file` 的 `hint` 与 `symbols`）：
+//
+//   1. 内置全局与它们的成员  → hint.globals（和后端源码一起测，防漂）
+//   2. 关键字                → hint.keywords
+//   3. 当前文件的名字        → symbols.decls（let/const 声明、解构出来的名字）
+//   4. require 到的模块导出  → modules[].exports（打在 `fmt.` 后面才有意义）
+//
+// 刻意不做的事：猜类型、跨三层模块解析、把 `.` 后面算成别的东西。
+// 补全给错名字比不给更糟 —— 用户照着写，运行时报"没有这个方法"。
+(function () {
+  'use strict';
+
+  const state = {
+    globals: [],        // [{name, kind, sig, members:[{name,sig}]}]
+    keywords: [],
+    byName: new Map(),  // name -> hintGlobal
+    decls: [],          // 当前文件顶层符号
+    modules: [],        // require 解析结果
+  };
+
+  const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
+
+  function configure(payload) {
+    if (!payload) return;
+    state.globals = payload.globals || [];
+    state.keywords = payload.keywords || [];
+    state.byName = new Map();
+    state.globals.forEach((g) => state.byName.set(g.name, g));
+  }
+
+  // setFile 换一份文件：清掉上一个文件的符号，避免补全给出"别的文件里的名字"
+  function setFile(view) {
+    state.decls = (view && view.symbols && view.symbols.decls) || [];
+    state.modules = (view && view.modules) || [];
+  }
+
+  function wordAt(cm, cur) {
+    const line = cm.getLine(cur.line) || '';
+    const before = line.slice(0, cur.ch);
+    const m = /[A-Za-z_$][\w$]*$/.exec(before);
+    return m ? m[0] : '';
+  }
+
+  // ownerOfDot 认出 `obj.` 或 `obj.pre` 里的 obj
+  function ownerOfDot(cm, cur) {
+    const line = cm.getLine(cur.line) || '';
+    const before = line.slice(0, cur.ch);
+    const m = /([A-Za-z_$][\w$]*)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    return m ? m[1] : '';
+  }
+
+  function noteOf(item) {
+    if (item.sig) return item.sig;
+    return item.note || '';
+  }
+
+  function makeItem(text, note, kind) {
+    return { text: text, displayText: text, note: note || '', kind: kind || 'value' };
+  }
+
+  // 成员的补全项：`db.` 之后只给成员名，插入时不会再带上 db.
+  function memberItems(owner) {
+    const g = state.byName.get(owner);
+    if (g && g.members) {
+      return g.members.map((m) => makeItem(m.name, m.sig || '', 'fn'));
+    }
+    // 模块变量：`const fmt = require("../lib/format")` → `fmt.` 给它的导出名
+    const mod = state.modules.find((m) => m.module === owner && m.exports && m.exports.length);
+    if (mod) {
+      return mod.exports.map((e) => {
+        const sig = e.params && e.params.length ? '(' + e.params.join(', ') + ')' : '';
+        return makeItem(e.name, sig, e.kind);
+      });
+    }
+    return null;
+  }
+
+  function scopeItems() {
+    const out = [];
+    state.globals.forEach((g) => {
+      out.push(makeItem(g.name, g.sig || KIND_NOTE[g.kind] || '', g.kind));
+    });
+    state.decls.forEach((d) => {
+      const sig = d.params && d.params.length ? '(' + d.params.join(', ') + ')' : '';
+      out.push(makeItem(d.name, sig || KIND_NOTE[d.kind] || '变量', d.kind));
+    });
+    state.keywords.forEach((k) => out.push(makeItem(k, '关键字', 'keyword')));
+    return out;
+  }
+
+  // filter 按前缀收窄：前缀命中的排前面，包含命中的排后面。
+  // 不排序的话，`re` 会先出 Math.round 再出 require，用起来很别扭。
+  function filter(items, word) {
+    const w = (word || '').toLowerCase();
+    if (!w) return items;
+    const starts = [];
+    const contains = [];
+    items.forEach((it) => {
+      const name = it.text.toLowerCase();
+      if (name.startsWith(w)) starts.push(it);
+      else if (name.indexOf(w) >= 0) contains.push(it);
+    });
+    return starts.concat(contains);
+  }
+
+  function build(items, word, from, cur) {
+    const list = filter(items, word);
+    if (!list.length) return null;
+    const render = makeRender(word);
+    list.forEach((it) => { it.render = render; });
+    return { list: list.slice(0, 80), from: from, to: cur };
+  }
+
+  // 渲染和 SQL 编辑器一致：左边候选名、右边签名/说明，命中片段高亮。
+  function makeRender(word) {
+    return function (el, _data, cur) {
+      el.textContent = '';
+      const left = document.createElement('span');
+      appendLabel(left, cur.displayText || cur.text, word);
+      el.appendChild(left);
+      const note = noteOf(cur);
+      if (note) {
+        const right = document.createElement('span');
+        right.className = 'cm-hint-note';
+        right.textContent = note;
+        el.appendChild(right);
+      }
+    };
+  }
+
+  function appendLabel(box, label, word) {
+    const w = (word || '').toLowerCase();
+    const at = w ? label.toLowerCase().indexOf(w) : -1;
+    if (at < 0) {
+      box.textContent = label;
+      return;
+    }
+    if (at > 0) box.appendChild(document.createTextNode(label.slice(0, at)));
+    const hit = document.createElement('span');
+    hit.className = 'cm-hint-hit';
+    hit.textContent = label.slice(at, at + w.length);
+    box.appendChild(hit);
+    box.appendChild(document.createTextNode(label.slice(at + w.length)));
+  }
+
+  function complete(cm) {
+    const cur = cm.getCursor();
+    const word = wordAt(cm, cur);
+    const from = { line: cur.line, ch: cur.ch - word.length };
+
+    // `xxx.` → 只给这个对象的成员
+    const owner = ownerOfDot(cm, cur);
+    if (owner) {
+      const members = memberItems(owner);
+      if (members) return build(members, word, from, cur);
+      // 不认识的 owner：不猜。给一串全局名字只会插错地方
+      return null;
+    }
+
+    return build(scopeItems(), word, from, cur);
+  }
+
+  window.GojsHint = {
+    configure: configure,
+    setFile: setFile,
+    complete: complete,
+  };
+})();

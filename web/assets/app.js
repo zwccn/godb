@@ -2603,22 +2603,26 @@ function syncTopNav() {
   const set = document.getElementById('btnSettings');
   const setOpen = !settingsPanel.classList.contains('hidden');
   const jsOpen = !jsappPanel.classList.contains('hidden');
+  // 看单个脚本时算在「JS 应用」这一支里：顶栏只该亮一个地方，
+  // 而它确实是 JS 应用页的下一层。
+  const jsFileOpen = !jsfilePanel.classList.contains('hidden');
   // 总览和工作台是「二选一」的两页：总览亮着的时候工作台不亮。
   // 监控 / 模型图 / 设置是覆盖层，开着时这两页都不亮（它们盖在上面）。
-  if (ov) ov.classList.toggle('on', homeOpen && !monOpen && !setOpen && !erOpen && !jsOpen);
-  if (home) home.classList.toggle('on', !homeOpen && !monOpen && !setOpen && !erOpen && !jsOpen);
+  if (ov) ov.classList.toggle('on', homeOpen && !monOpen && !setOpen && !erOpen && !jsOpen && !jsFileOpen);
+  if (home) home.classList.toggle('on', !homeOpen && !monOpen && !setOpen && !erOpen && !jsOpen && !jsFileOpen);
   if (mon) mon.classList.toggle('on', monOpen);
   if (er) er.classList.toggle('on', erOpen);
   if (set) set.classList.toggle('on', setOpen);
   // 设置 / 模型图收在「更多」里之后，光让菜单项亮是不够的 —— 菜单关着的时候
   // 顶栏三个主项全灭，人不知道自己在哪一页。所以「更多」跟着一起亮。
   const more = document.getElementById('btnMore');
-  if (more) more.classList.toggle('on', erOpen || setOpen || jsOpen);
+  if (more) more.classList.toggle('on', erOpen || setOpen || jsOpen || jsFileOpen);
 
   // 顶栏左上角那两件（☰ 侧栏开关、库 ▾ 管理）只属于工作台 —— 只有那一页
   // 有侧栏，也只有那一页「当前库」是个真上下文。其它页左上角只留品牌。
   // 状态挂在 <html> 上，CSS 一条规则收放，不用逐个元素去 hide。
-  const view = monOpen ? 'monitor' : setOpen ? 'settings' : erOpen ? 'model' : jsOpen ? 'jsapp'
+  const view = monOpen ? 'monitor' : setOpen ? 'settings' : erOpen ? 'model'
+    : (jsOpen || jsFileOpen) ? 'jsapp'
     : (homeOpen ? 'overview' : 'work');
   const root = document.documentElement;
   if (root.dataset.view !== view) root.dataset.view = view;
@@ -7519,6 +7523,10 @@ const settingsPanel = document.getElementById('settingsPanel');
 // 避免"函数在声明前被调用"时踩 TDZ。
 const jsappPanel = document.getElementById('jsappPanel');
 const jsappBody = document.getElementById('jsappBody');
+// 单个脚本的查看面板（只读）。同样提前声明：syncTopNav 会读它的显隐。
+const jsfilePanel = document.getElementById('jsfilePanel');
+const jsfileNotice = document.getElementById('jsfileNotice');
+const jsfileEditorEl = document.getElementById('jsfileEditor');
 const settingsBody = document.getElementById('settingsBody');
 const settingsHint = document.getElementById('settingsHint');
 let settingsData = null;
@@ -8259,6 +8267,127 @@ function closeJSApp() {
   syncTopNav();
 }
 
+/* ---- 查看单个脚本 ----
+   复用同一个 CodeMirror 实例：换文件只是 setValue，不重建 DOM
+   （重建会让滚动位置、撤销历史、光标全部丢掉）。
+
+   高亮用自写的 `gojs` 模式，不用 CM 自带的 javascript 模式 ——
+   gojs 没有 var/function/class，用 JS 模式会把 var 染成关键字，
+   等于告诉用户"这么写是对的"。 */
+
+let jsfileCM = null;
+
+function jsHintOptions() {
+  return {
+    hint: (cm) => (window.GojsHint ? window.GojsHint.complete(cm) : null),
+    completeSingle: false,       // 只有一个候选时不要替人决定
+    completeOnSingleClick: true, // 点一下就该补上（默认要双击，太反直觉）
+  };
+}
+
+function ensureJSFileEditor() {
+  if (jsfileCM) return jsfileCM;
+  jsfileCM = CodeMirror.fromTextArea(jsfileEditorEl, {
+    mode: 'gojs',
+    theme: 'godb',
+    lineNumbers: true,
+    lineWrapping: false,
+    indentUnit: 2,
+    tabSize: 2,
+    readOnly: true,
+    placeholder: '（空文件）',
+    hintOptions: jsHintOptions(),
+    extraKeys: { 'Ctrl-Space': 'autocomplete' },
+  });
+  // 打一个点就弹成员：`db.` / `Response.` / `fmt.`，这是补全最常用的入口
+  jsfileCM.on('inputRead', (cm, ch) => {
+    const t = ch.text && ch.text[0];
+    if (t === '.') cm.showHint(jsHintOptions());
+  });
+  return jsfileCM;
+}
+
+// 上一次的报错行标记：换文件时要清掉，否则红行会跟着跑到别的文件里
+let jsfileMarks = [];
+
+function clearJSFileMarks() {
+  if (!jsfileCM) return;
+  jsfileMarks.forEach((m) => jsfileCM.removeLineClass(m, 'background', 'cm-errline'));
+  jsfileMarks = [];
+}
+
+function markJSFileError(lineNo) {
+  if (!jsfileCM || !lineNo) return;
+  const idx = Math.max(0, lineNo - 1);
+  jsfileCM.addLineClass(idx, 'background', 'cm-errline');
+  jsfileMarks.push(idx);
+}
+
+async function openScriptFile(path) {
+  toggleMonitor(false);
+  if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
+  jsfilePanel.classList.remove('hidden');
+  syncTopNav();
+
+  document.getElementById('jsfilePath').textContent = path;
+  document.getElementById('jsfileMeta').textContent = '加载中…';
+  jsfileNotice.classList.add('hidden');
+
+  let d;
+  try {
+    d = await api('/api/jsapp/file?path=' + encodeURIComponent(path));
+  } catch (e) {
+    showJSFileNotice('读取失败：' + e.message);
+    document.getElementById('jsfileMeta').textContent = '';
+    return;
+  }
+  if (d && d.error && d.content === undefined) {
+    showJSFileNotice(d.error);
+    document.getElementById('jsfileMeta').textContent = '';
+    return;
+  }
+
+  // 补全数据随文件一起到：内置名字表 + 这份文件的符号 + require 到的模块
+  if (window.GojsHint) {
+    window.GojsHint.configure(d.hint);
+    window.GojsHint.setFile(d);
+  }
+
+  const cm = ensureJSFileEditor();
+  clearJSFileMarks();
+  cm.setValue(d.content || '');
+  cm.clearHistory();
+  cm.setCursor({ line: 0, ch: 0 });
+  cm.refresh();   // 面板从 hidden 变可见后必须 refresh，否则宽度算错
+
+  const kb = (d.size / 1024).toFixed(d.size < 1024 ? 2 : 1);
+  document.getElementById('jsfileMeta').textContent =
+    kb + ' KB · ' + (d.mtime || '').slice(5, 19).replace('T', ' ') + ' · 只读';
+
+  if (d.error) {
+    markJSFileError(d.error.line);
+    showJSFileNotice('第 ' + d.error.line + ' 行第 ' + d.error.col + ' 列：' + d.error.message);
+    return;
+  }
+  const broken = (d.modules || []).filter((m) => m.error);
+  if (broken.length) {
+    showJSFileNotice(broken.map((m) => 'require("' + m.spec + '")：' + m.error).join('；'));
+    return;
+  }
+  // 光标放到第一行，方便立刻 Ctrl+Space 试补全
+  cm.focus();
+}
+
+function showJSFileNotice(msg) {
+  jsfileNotice.textContent = msg;
+  jsfileNotice.classList.remove('hidden');
+}
+
+function closeScriptFile() {
+  jsfilePanel.classList.add('hidden');
+  syncTopNav();
+}
+
 // 数字卡片：一行五格
 function jsaStat(label, value) {
   const box = el('div', 'jsa-card');
@@ -8274,7 +8403,9 @@ function jsaCell(text, cls) {
   return td;
 }
 
-function jsaTable(headers, rows, emptyText) {
+// onRow 可选：点某一行时回调（脚本清单用它打开源码）。
+// 有回调时行加 hover 指针 —— 不然没人知道能点。
+function jsaTable(headers, rows, emptyText, onRow) {
   if (!rows.length) return el('div', 'jsa-empty', emptyText);
   const wrap = el('div', 'jsa-tablewrap');
   const table = document.createElement('table');
@@ -8290,9 +8421,14 @@ function jsaTable(headers, rows, emptyText) {
   thead.appendChild(htr);
   table.appendChild(thead);
   const tbody = document.createElement('tbody');
-  rows.forEach((tr) => {
+  rows.forEach((tr, i) => {
     const r = document.createElement('tr');
     tr.forEach(([text, cls]) => r.appendChild(jsaCell(text, cls)));
+    if (onRow) {
+      r.className = 'jsa-clickable';
+      r.title = '点击查看源码';
+      r.addEventListener('click', () => onRow(i));
+    }
     tbody.appendChild(r);
   });
   table.appendChild(tbody);
@@ -8345,7 +8481,8 @@ function renderJSApp(d) {
     ['访问路径', '文件', '大小', '修改时间', '调用', '错误', '最慢'],
     rows,
     d.canOpen ? 'web/ 里还没有脚本 —— 放一个 .js 进去它就是一个接口。'
-              : '这个实例没有数据目录，取不到脚本清单。'
+              : '这个实例没有数据目录，取不到脚本清单。',
+    (i) => openScriptFile(d.scripts[i].path)
   ));
 
   // 最近请求
@@ -8372,6 +8509,7 @@ function renderJSApp(d) {
 document.getElementById('btnSettings').addEventListener('click', openSettings);
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
+document.getElementById('btnJSFileClose').addEventListener('click', closeScriptFile);
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
   await api('/api/jsapp', { action: 'reset' });
@@ -8393,6 +8531,10 @@ document.addEventListener('keydown', e => {
   const cfOpen = !document.getElementById('confirmModal').classList.contains('hidden');
   if (e.key === 'Escape' && !cfOpen && !settingsPanel.classList.contains('hidden')) closeSettings();
   if (e.key === 'Escape' && !cfOpen && !jsappPanel.classList.contains('hidden')) closeJSApp();
+  // 焦点在代码编辑器里时，Esc 归 CodeMirror（关补全弹窗），不关面板 ——
+  // 否则"按 Esc 取消补全"会顺手把整个面板关掉。
+  if (e.key === 'Escape' && !cfOpen && !jsfilePanel.classList.contains('hidden')
+      && !document.activeElement.closest('.CodeMirror')) closeScriptFile();
   // Esc 先收浮层，再关面板（一层一层退，别一下全关掉）
   if (e.key === 'Escape' && monSettingsOpen()) { setMonSettings(false); return; }
   // 空间地图里 Esc 先退一级（表视图 → 库视图），再按一次才关整个面板 ——

@@ -247,21 +247,46 @@ declare function String(v: any): string;
 // 因此不是所有 lib.dom / es2020 的类型都适用：以本文件为准。
 `
 
-// WriteDTS 把声明文件写进 web/。
+// FullDTS 拼出完整的声明文件：宿主 API（静态）+ 表结构（按库生成）。
+//
+// 没有表结构时返回的就是 DTS 本身 —— 这样"离线看文档"和"测试里的期望值"
+// 都只有一处来源。
+func FullDTS(tables []TableDecl) string {
+	if len(tables) == 0 {
+		return DTS
+	}
+	return DTS + "\n" + SchemaSection(tables)
+}
+
+// WriteDTS 把声明文件写进 web/（不含表结构）。
 //
 // 规则：不存在就写；存在且第一行是我们的标记就刷新（让它跟着版本走）；
 // 用户自己写过东西（没有标记）就一个字节都不动。
 func WriteDTS(webRoot string) error {
+	_, err := WriteDTSWithSchema(webRoot, nil)
+	return err
+}
+
+// WriteDTSWithSchema 写带表结构的声明文件，返回内容是否真的变了。
+//
+// 返回值给调用方做日志用：表结构没变就不该反复刷文件（外部编辑器会以为文件被改，
+// 白白触发一次重新索引）。
+func WriteDTSWithSchema(webRoot string, tables []TableDecl) (bool, error) {
 	path := filepath.Join(webRoot, dtsName)
+	want := FullDTS(tables)
+
 	b, err := os.ReadFile(path)
 	if err == nil && !strings.HasPrefix(string(b), dtsMarker) {
-		return nil // 用户的文件，不覆盖
+		return false, nil // 用户的文件，不覆盖
 	}
-	if err == nil && string(b) == DTS {
-		return nil // 内容没变，不制造无谓的写
+	if err == nil && string(b) == want {
+		return false, nil // 内容没变，不制造无谓的写
 	}
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return false, err
 	}
-	return os.WriteFile(path, []byte(DTS), 0o644)
+	if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
+		return false, err
+	}
+	return true, nil
 }

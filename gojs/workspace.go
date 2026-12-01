@@ -40,6 +40,46 @@ const sampleScript = `// gojs 示例脚本：访问 http://127.0.0.1:8080/app/in
 Response.Text("hello from gojs");
 `
 
+// jsconfigMarker 是 jsconfig.json 的标记行，规则与 d.ts 一致：带标记才覆盖。
+const jsconfigMarker = "// jsconfig.json —— 由 godb 自动生成，请勿手工修改（改了会在下次启动时被覆盖）"
+
+// jsconfig 让编辑器把 web/ 当一个 JS 工程来看。
+//
+// 没有它，VS Code 打开单个 .js 文件时不会主动读同目录的 gojs.d.ts，
+// 补全和类型检查都用不上 —— 生成了声明文件却不给编辑器指路，等于白生成。
+const jsconfig = jsconfigMarker + `
+{
+  // 脚本是 .js，类型来自同目录的 gojs.d.ts。
+  // checkJs 打开后，拼错的列名、用错的参数会在编辑器里直接标红。
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "none",
+    "checkJs": true,
+    "allowJs": true,
+    "noEmit": true,
+    "strict": false
+  },
+  "include": ["**/*.js", "gojs.d.ts"]
+}
+`
+
+// WriteJSConfig 写 jsconfig.json（规则与 WriteDTS 相同：用户的文件一个字节都不碰）。
+func WriteJSConfig(webRoot string) error {
+	path := filepath.Join(webRoot, "jsconfig.json")
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if !strings.HasPrefix(string(b), jsconfigMarker) {
+			return nil // 用户自己的配置
+		}
+		if string(b) == jsconfig {
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(path, []byte(jsconfig), 0o644)
+}
+
 // EnsureWorkspace 建好 web/ 目录，并在里面没有脚本时放一个示例。
 //
 // 只在目录为空（或 index.js 不存在）时写示例，绝不覆盖用户已有的文件。
@@ -51,6 +91,9 @@ func EnsureWorkspace(dataDir string) error {
 	}
 	// 声明文件先写：即使 web/ 里已经有用户脚本，也要保证编辑器能补全
 	if err := WriteDTS(root); err != nil {
+		return err
+	}
+	if err := WriteJSConfig(root); err != nil {
 		return err
 	}
 	index := filepath.Join(root, "index.js")

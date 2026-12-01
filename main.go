@@ -230,6 +230,9 @@ func main() {
 	gate.SetPhase("启动服务", "绑定 PG 协议")
 	srv := web.New(d)
 	srv.DBs = dbs
+	// 类型声明按当前库的表结构生成：用户在自己编辑器里就能补全列名。
+	// 失败只警告 —— 声明文件是辅助，不该挡住启动。
+	srv.RefreshDTS()
 	mgr.SetDBs(dbs)
 	srv.WithConfig(cfg, mgr)
 	// 换上真正的控制台路由：同一个端口，启动页原地切换到正式界面。

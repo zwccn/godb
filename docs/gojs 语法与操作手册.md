@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.7，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.8，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
@@ -13,6 +13,7 @@
 > v1.5 §4.11 新增 `// @cors` 声明式写法：脚本里零代码、宿主负责预检。
 > v1.6 §4.11 增加 `web/cors.json` 路由级配置（脚本零改动），并给出四种方式的优先级与选择。
 > v1.7 新增 `Response.End()`（引擎级终止）与 `Response.Cors(...)`（预检自动收场，不用 if/return）。
+> v1.8 §4.9 重写：`gojs.d.ts` 现在按库生成表结构（`GojsSchema`），并自动生成 `jsconfig.json`；补了「库类型 → 声明类型」对照表。
 
 ## 一、gojs 是什么
 
@@ -659,18 +660,42 @@ tx.commit();                    // 提交，写入才真的生效
 
 ### 4.9 编辑器补全（`gojs.d.ts`）
 
-godb 启动时会在 `<数据目录>/web/` 下生成一份 `gojs.d.ts`，里面是 `Request` /
-`Response` / `db` / `fetch` / `console` / `Math` / `JSON` 的类型声明。
-有了它，VS Code（或 WebStorm）打开 `web/` 目录就有补全、参数提示和拼写检查。
+godb 会在 `<数据目录>/web/` 下生成两份文件：
 
-配一个 `web/jsconfig.json` 即可：
+| 文件 | 内容 |
+|---|---|
+| `gojs.d.ts` | `Request` / `Response` / `db` / `fetch` / `console` / `Math` / `JSON` 的声明，**加上当前库里每张表的列与类型** |
+| `jsconfig.json` | 让编辑器把 `web/` 当 JS 工程看（`checkJs: true`）。没有它，编辑器不会主动去找上面那份声明 |
 
-```json
-{
-  "compilerOptions": { "target": "es2020", "checkJs": true, "allowJs": true, "noEmit": true },
-  "include": ["**/*.js", "gojs.d.ts"]
-}
+两个文件都带"自动生成"标记，跟着 godb 版本和表结构走；用户改过（删掉标记）就不再覆盖。
+
+### 表结构也在里面，列名可以补全
+
+生成的声明里有一个 `GojsSchema`，它的键是表名、值是这张表的行形状。给查询结果
+标上类型，列名就有补全和拼写检查：
+
+```js
+/** @type {GojsSchema["employees"][]} */
+const rows = db.query("select * from employees");
+
+Response.Json(rows[0].salary);   // 写错列名，编辑器当场标红
 ```
+
+| 库里 | 声明里 | 为什么 |
+|---|---|---|
+| `integer` / `bigint` / `real` / `double` | `number` | 宿主给的就是 JS 数字 |
+| **`numeric(10,2)`** | **`string`** | 精确十进制，JS 的 number 装不住；脚本拿到的是 `"1.50"` |
+| **`timestamp` / `date`** | **`string`** | 没有 Date 对象，给的是 `"2026-12-01 12:19:47.05932"` |
+| `boolean` | `boolean` | — |
+| `text` / `varchar` / `uuid` | `string` | — |
+| `vector(n)` / `jsonb` | `any` | 形状不固定，不猜 |
+| 可空的列 | 末尾加 null 联合 | `NOT NULL` 的不加 |
+
+> 前两行是**实测结果**，不是"看起来应该是什么"。所以金额别直接和数字相加：
+> `row.salary + 1` 在脚本里是 `"1.50" + 1 = "1.501"`。要算就先 `Number(row.salary)`。
+
+表变了怎么办：启动时刷新；控制台每次读表结构（打开页面、25 秒一次的心跳）也会
+校验一遍，所以**建完表回编辑器就能看到新列**，不用重启。
 
 完整示例工程（列表 / 详情 / 新增三个接口 + 拆模块 + 事务）在
 [`docs/gojs 示例工程/`](./gojs%20示例工程/)，把里面的内容复制到 `web/` 就能跑。

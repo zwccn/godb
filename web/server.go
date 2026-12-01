@@ -407,6 +407,9 @@ func (s *Server) handleLocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
+	// 顺带刷一次类型声明：刚建完表就切去编辑器是最常见的路径，
+	// 不该要求用户重启才看到新表（内容没变时只读一次文件，不写）。
+	s.RefreshDTS()
 	d := s.currentDB(r)
 	sess := s.sessionOf(w, r, d)
 	writeJSON(w, http.StatusOK, schemaResp{Tables: d.Tables(), Tx: d.TxState(sess), ClockGranNs: d.ClockGranNs})

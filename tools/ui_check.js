@@ -3397,9 +3397,9 @@ class CDP {
       btns: [...document.querySelectorAll('.top-actions .btn')].map(b => b.id),
       more: [...document.querySelectorAll('#moreMenu .more-item')].map(b => b.id),
     }))()`);
-    check('顶栏只剩「总览 / 工作台 / 监控」+「更多」；设置与模型图收在更多里',
+    check('顶栏只剩「总览 / 工作台 / 监控」+「更多」；设置、模型图与 JS 应用收在更多里',
       navOrder.btns.join(',') === 'btnOverview,btnHome,btnMonitor,btnMore'
-        && navOrder.more.join(',') === 'btnEr,btnSettings',
+        && navOrder.more.join(',') === 'btnEr,btnJSApp,btnSettings',
       `顶栏 ${navOrder.btns.join('/')} · 更多 ${navOrder.more.join('/')}`);
 
     /* 「更多」的行为：点开两项、aria-expanded 同步、点菜单项后自动收起，
@@ -3416,9 +3416,9 @@ class CDP {
         items: [...m.querySelectorAll('.more-item')].map(x => x.textContent.trim()),
       };
     })()`);
-    check('「更多」点开是「模型图 / 设置」两项，aria-expanded 同步',
+    check('「更多」点开是「模型图 / JS 应用 / 设置」三项，aria-expanded 同步',
       moreOpen.open && moreOpen.expanded === 'true'
-        && moreOpen.items.join('/') === '模型图/设置', JSON.stringify(moreOpen));
+        && moreOpen.items.join('/') === '模型图/JS 应用/设置', JSON.stringify(moreOpen));
 
     await cdp.eval(`document.querySelector('#moreMenu #btnSettings').click()`);
     await sleep(500);

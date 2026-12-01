@@ -1,6 +1,7 @@
 package gojs
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -110,3 +111,17 @@ func (e *TimeoutError) Error() string {
 func throwAt(p Pos, format string, args ...interface{}) *RuntimeError {
 	return &RuntimeError{Pos: p, Msg: fmt.Sprintf(format, args...)}
 }
+
+// ErrTerminate 是"脚本主动结束"的信号。
+//
+// 宿主函数（`Response.End()`、自动答完预检的 `Response.Cors()`）返回它，
+// 解释器一路往上抛，直到 Run 把它当成正常结束 —— 于是**中间任何一层都不用
+// 判断"要不要继续"**：循环会退、函数会退、回调也会退。
+//
+// 为什么要这个机制：浏览器发预检时，脚本必须"答完就停"。没有它，写法就只能是
+// `if (cors.support(...)) return;`，并且这个 return 只能放在脚本顶层 ——
+// 一旦写在函数里或者循环里就不管用了。有了终止信号，"停下"由引擎负责，
+// 和写在哪儿无关。
+//
+// 它不是错误：不打印、不算失败、不影响状态码。
+var ErrTerminate = errors.New("gojs: 脚本已结束")

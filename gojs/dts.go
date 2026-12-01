@@ -69,6 +69,29 @@ interface GojsResponse {
     Header(k: string, v: string): void;
     /** 追加原始内容 */
     Write(s: string): void;
+    /**
+     * 结束脚本：调用之后一行都不会执行，已经写好的内容就是响应。
+     *
+     * 和 return 的差别：return 只退出当前函数，深在循环/回调里时还得一层层往外传；
+     * End() 是引擎级终止，任何位置调用都立刻收场。
+     */
+    End(): void;
+    /**
+     * 设跨域响应头。浏览器发的预检（OPTIONS）会由它答完并结束脚本，
+     * 所以不需要 if (...) return; 普通请求只挂头，业务照常往下跑。
+     *
+     *     Response.Cors("https://partner.example.com");
+     *     Response.Cors("https://a.example.com", "https://b.example.com", { credentials: true });
+     *     Response.Cors(row.allowed_origin);   来源可以是运行时算出来的
+     */
+    Cors(...origins: (string | GojsCorsOptions)[]): void;
+}
+
+interface GojsCorsOptions {
+    /** 允许跨域带 cookie（这时不再回 *，而是回显来源） */
+    credentials?: boolean;
+    /** 预检缓存秒数，默认 600 */
+    maxAge?: number;
 }
 
 /** db.try 拿到的错误对象。 */

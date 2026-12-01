@@ -179,7 +179,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 
 	resp := newJSResponse()
 	in.Globals().Set("Request", buildRequest(r, body, params))
-	in.Globals().Set("Response", buildResponse(resp))
+	in.Globals().Set("Response", buildResponse(resp, r))
 	dbObj, finishTx := s.buildDBObject(d, sess)
 	in.Globals().Set("db", dbObj)
 	in.SetFetch(s.fetchPolicy())

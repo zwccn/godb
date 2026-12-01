@@ -194,13 +194,17 @@ func (s *Server) sessionOf(w http.ResponseWriter, r *http.Request, d *db.DB) *tx
 	}
 	if id == "" {
 		id = newID()
-		http.SetCookie(w, &http.Cookie{
-			Name:     "godb_sid",
-			Value:    id,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-		})
+		// 预检（OPTIONS）不下发会话 cookie：那一次请求只是浏览器探路，
+		// 给它塞 cookie 既没用，又会让"跨域预检为什么会种 cookie"变成一个问题。
+		if r.Method != http.MethodOptions {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "godb_sid",
+				Value:    id,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
 	}
 	return d.Session(id)
 }

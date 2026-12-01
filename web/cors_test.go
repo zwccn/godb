@@ -405,3 +405,103 @@ func TestCORSRouteFileBroken(t *testing.T) {
 		t.Errorf("坏配置影响到了业务：%d %q", rr.Code, rr.Body.String())
 	}
 }
+
+// ---- Response.End / Response.Cors：脚本里不用写 if ... return ----
+
+func TestResponseEnd(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "end.js", `
+Response.Write("A");
+const f = () => {
+    Response.Write("B");
+    Response.End();          // 从函数里调用也能停住整个脚本
+    Response.Write("C");
+};
+f();
+Response.Write("D");          // 这一行不会执行
+`)
+	rr := runApp(t, s, "GET", "/app/end", "", nil)
+	if got := rr.Body.String(); got != "AB" {
+		t.Errorf("正文 %q，期望 AB（End 之后的一律不执行）", got)
+	}
+	if rr.Code != 200 {
+		t.Errorf("状态 %d，End 不该算失败", rr.Code)
+	}
+}
+
+// End 在循环里也立刻收场，不需要 break 一层层往外传
+func TestResponseEndInLoop(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "loop.js", `
+for (let i = 0; i < 10; i++) {
+    Response.Write(String(i));
+    if (i === 2) {
+        Response.End();
+    }
+}
+Response.Write("X");
+`)
+	if got := runApp(t, s, "GET", "/app/loop", "", nil).Body.String(); got != "012" {
+		t.Errorf("正文 %q，期望 012", got)
+	}
+}
+
+// Response.Cors：预检自动收场（脚本不往下跑），普通请求只挂头
+func TestResponseCors(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "c.js", `
+Response.Cors("https://partner.example.com");
+Response.Write("business");     // 普通请求会跑到这里；预检不会
+`)
+
+	pre := corsReq(t, s, "OPTIONS", "/app/c", "https://partner.example.com", map[string]string{
+		"Access-Control-Request-Method": "POST",
+	})
+	if pre.Code != http.StatusNoContent {
+		t.Fatalf("预检 %d，期望 204（body=%q）", pre.Code, pre.Body.String())
+	}
+	if pre.Body.Len() != 0 {
+		t.Errorf("预检不该有正文，实际 %q", pre.Body.String())
+	}
+	if ck := pre.Header().Values("Set-Cookie"); len(ck) != 0 {
+		t.Errorf("预检不该种 cookie，实际 %v", ck)
+	}
+	if got := pre.Header().Get("Access-Control-Allow-Origin"); got != "https://partner.example.com" {
+		t.Errorf("ACAO = %q", got)
+	}
+	if got := pre.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "POST") {
+		t.Errorf("Allow-Methods = %q", got)
+	}
+
+	// 普通请求：头挂上，业务照跑
+	ok := corsReq(t, s, "GET", "/app/c", "https://partner.example.com", nil)
+	if ok.Body.String() != "business" {
+		t.Errorf("正文 %q，期望 business", ok.Body.String())
+	}
+	if got := ok.Header().Get("Access-Control-Allow-Origin"); got != "https://partner.example.com" {
+		t.Errorf("普通请求 ACAO = %q", got)
+	}
+
+	// 别的来源：不加头，业务照跑
+	bad := corsReq(t, s, "GET", "/app/c", "https://evil.com", nil)
+	if bad.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("非名单来源拿到了 ACAO")
+	}
+	if bad.Body.String() != "business" {
+		t.Errorf("非名单来源的正文 %q", bad.Body.String())
+	}
+}
+
+// 来源可以是运行时算出来的（这是它比 cors.json 强的地方）
+func TestResponseCorsDynamicOrigin(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "dyn.js", `
+const allowed = db.one("select 'https://tenant.example.com' as origin").origin;
+Response.Cors(allowed);
+Response.Text("ok");
+`)
+	rr := corsReq(t, s, "GET", "/app/dyn", "https://tenant.example.com", nil)
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "https://tenant.example.com" {
+		t.Errorf("ACAO = %q（运行时来源没生效）", got)
+	}
+}

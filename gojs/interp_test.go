@@ -1161,3 +1161,47 @@ console.log(["a", "b"].includes("b", 2), a.includes(3, -1));
 `, "true false true -1", "false true")
 	wantLogs(t, `console.log([1, 2].toString());`, "1,2")
 }
+
+// 终止信号要能穿透函数、循环与回调 —— 否则 Response.End 只对顶层有效
+func TestTerminateSignal(t *testing.T) {
+	in := NewInterp()
+	in.Globals().Set("stop", NewNative("stop", func([]Value) (Value, error) {
+		return Null, ErrTerminate
+	}))
+
+	// 在回调里调用：map 只处理到第一个元素，整个脚本正常结束
+	v, err := in.RunSource("t.js", `
+const seen = [];
+[1, 2, 3].forEach((x) => {
+    seen.push(x);
+    if (x === 2) { stop(); }
+});
+seen.length;
+`)
+	if err != nil {
+		t.Fatalf("终止信号被当成错误了: %v", err)
+	}
+	if v != Null {
+		t.Errorf("脚本应停在 stop() 处（后面的表达式不执行），实际得到 %v", v)
+	}
+
+	// 在深层函数里调用：不报错、把已有的响应交出去
+	if _, err := in.RunSource("t2.js", `
+const deep = (n) => {
+    if (n === 0) { stop(); }
+    return deep(n - 1);
+};
+deep(5);
+`); err != nil {
+		t.Errorf("深递归里终止出错: %v", err)
+	}
+
+	// 终止之后 finally 之类不存在（没有 try/catch），但循环要彻底退出
+	if _, err := in.RunSource("t3.js", `
+for (let i = 0; i < 100000; i++) {
+    if (i === 3) { stop(); }
+}
+`); err != nil {
+		t.Errorf("循环里终止出错: %v", err)
+	}
+}

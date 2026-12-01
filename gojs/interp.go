@@ -1,6 +1,7 @@
 package gojs
 
 import (
+	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -114,6 +115,11 @@ func (in *Interp) Run(prog *Program) (Value, error) {
 	for _, s := range prog.Body {
 		c, err := in.execStmt(s, sc)
 		if err != nil {
+			// 脚本自己结束了（Response.End / 预检已答）：把手上的响应交出去，
+			// 不算失败。
+			if errors.Is(err, ErrTerminate) {
+				return last, nil
+			}
 			return Null, err
 		}
 		switch c.kind {
@@ -1040,6 +1046,11 @@ func (in *Interp) decorate(err error, f Frame) error {
 // 已经是 gojs 的三种错误就原样返回：语法错误不该被塞位置（它有自己的），
 // 超时也不是"哪一行"的问题。
 func hostErr(err error, pos Pos) error {
+	// 终止信号要原样往上抛：它不是"哪一行出错了"，转成 RuntimeError 就会
+	// 变成一次失败（客户端看到 500），而且再也不会被当成正常结束。
+	if errors.Is(err, ErrTerminate) {
+		return err
+	}
 	switch err.(type) {
 	case *RuntimeError, *SyntaxError, *TimeoutError:
 		return err

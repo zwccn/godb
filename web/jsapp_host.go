@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"godb/gojs"
+	"fmt"
+	"strconv"
 )
 
 // maxBodyBytes 是脚本能看到的请求体上限。
@@ -170,10 +172,31 @@ func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.
 }
 
 // buildResponse 把收集器包成脚本能用的 Response 对象。
-func buildResponse(resp *jsResponse) *gojs.Object {
+func buildResponse(resp *jsResponse, r *http.Request) *gojs.Object {
 	obj := gojs.NewObject()
 
 	// Status(code)：只改状态码，内容还要自己写
+	// End()：脚本到此为止。
+	//
+	// 写法和 `return` 的差别：`return` 只退出当前函数，深在循环/回调里时还得
+	// 一层层往外传；End() 是引擎级的终止，任何位置调用都立刻收场，
+	// 后面一行都不会执行。响应就是已经写好的那些内容。
+	obj.Set("End", gojs.NewNative("End", func(args []gojs.Value) (gojs.Value, error) {
+		return gojs.Null, gojs.ErrTerminate
+	}))
+
+	// Cors(...)：跨域 + 自动结束预检。
+	//
+	//	Response.Cors("https://partner.example.com")
+	//	Response.Cors("https://a.example.com", "https://b.example.com")
+	//	Response.Cors(row.allowed_origin, { credentials: true })
+	//
+	// 遇到浏览器预检（OPTIONS）时：把 204 和三层头写好，然后**终止脚本**，
+	// 所以不需要 `if (...) return;`。普通请求只挂头，业务照常往下跑。
+	obj.Set("Cors", gojs.NewNative("Cors", func(args []gojs.Value) (gojs.Value, error) {
+		return responseCors(resp, r, args)
+	}))
+
 	obj.Set("Status", gojs.NewNative("Status", func(args []gojs.Value) (gojs.Value, error) {
 		resp.setStatus(int(toInt(args, 0, 200)))
 		return obj, nil // 返回自己，可以链式
@@ -265,4 +288,89 @@ func readBody(r *http.Request) ([]byte, error) {
 		return nil, nil
 	}
 	return io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+}
+
+// responseCors 实现 Response.Cors(...)：设跨域头；遇到预检就答完并终止脚本。
+//
+// 参数：字符串都是允许的来源，最后一个对象是选项（credentials / methods / maxAge）。
+// 来源可以是运行时算出来的（比如租户表里存着），这也是它比 web/cors.json 灵活的地方。
+func responseCors(resp *jsResponse, r *http.Request, args []gojs.Value) (gojs.Value, error) {
+	origins := make([]string, 0, len(args))
+	var opts *gojs.Object
+	for _, a := range args {
+		if o, ok := a.(*gojs.Object); ok {
+			opts = o
+			continue
+		}
+		if a.Kind() == gojs.KindString {
+			origins = append(origins, string(a.(gojs.String)))
+		}
+	}
+	if len(origins) == 0 {
+		return gojs.Null, fmt.Errorf("Response.Cors 需要至少一个来源，例如 Response.Cors(\"https://a.example.com\")")
+	}
+
+	credentials := false
+	maxAge := 600
+	if opts != nil {
+		if v := opts.Get("credentials"); v.Kind() == gojs.KindBool {
+			credentials = bool(v.(gojs.Bool))
+		}
+		if v := opts.Get("maxAge"); v.Kind() == gojs.KindNumber {
+			maxAge = int(float64(v.(gojs.Number)))
+		}
+	}
+
+	allowAll := false
+	want := map[string]bool{}
+	for _, o := range origins {
+		if o == "*" {
+			allowAll = true
+			continue
+		}
+		want[strings.ToLower(strings.TrimSpace(o))] = true
+	}
+
+	origin := r.Header.Get("Origin")
+	preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+	if origin == "" {
+		// 同源 / curl：不需要任何 CORS 头。预检仍然要收场，否则会跑一遍业务。
+		if preflight {
+			resp.setStatus(http.StatusNoContent)
+			return gojs.Null, gojs.ErrTerminate
+		}
+		return gojs.Null, nil
+	}
+
+	hit := ""
+	switch {
+	case allowAll && credentials:
+		hit = origin // 带凭据时规范禁止回 `*`，只能回显
+	case allowAll:
+		hit = "*"
+	case want[strings.ToLower(origin)]:
+		hit = origin
+	}
+	if hit != "" {
+		resp.setHeader("Access-Control-Allow-Origin", hit)
+		resp.setHeader("Vary", "Origin")
+		if credentials {
+			resp.setHeader("Access-Control-Allow-Credentials", "true")
+		}
+	}
+
+	if !preflight {
+		return gojs.Null, nil // 普通请求：头挂好了，业务继续
+	}
+
+	// 预检：不管来源是否命中都要收场（命中才带 Allow-Origin，浏览器据此放行）
+	resp.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	ask := r.Header.Get("Access-Control-Request-Headers")
+	if ask == "" {
+		ask = "Content-Type, Authorization"
+	}
+	resp.setHeader("Access-Control-Allow-Headers", ask)
+	resp.setHeader("Access-Control-Max-Age", strconv.Itoa(maxAge))
+	resp.setStatus(http.StatusNoContent)
+	return gojs.Null, gojs.ErrTerminate
 }

@@ -7,7 +7,6 @@
 jsconfig.json          编辑器配置（找 gojs.d.ts，开 checkJs）
 cors.json              路由级跨域规则（脚本零改动，见下）
 lib/reply.js           统一响应：ok / fail / fromDBError
-lib/cors.js            单个接口自己管跨域：cors.support("a", "b")
 api/topics.js          列表 + 分页 + 搜索   GET  /app/api/topics
 api/topic.js           详情                 GET  /app/api/topic?id=3
 api/topic-create.js    新增（含事务）       POST /app/api/topic-create
@@ -94,7 +93,7 @@ web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === 
 | `tx.rollback()` | topic-create.js | 事务里出错必须显式回滚，否则错误会串成两条 |
 | `module.exports` | lib/reply.js | 状态码和形状只写一遍 |
 | `// @cors https://a.com` | 任意脚本顶部 | 只给这一个接口开跨域：一行注释，脚本里零代码 |
-| `cors.support("a", "b")` | lib/cors.js | 名单要运行时才算得出来时才用它（固定名单用上面那行） |
+| `Response.Cors(...)` | 任意脚本 | 名单要运行时才算得出来时用它；预检自动收场，不用 if/return |
 
 ## 别踩的坑
 

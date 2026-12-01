@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -419,6 +420,12 @@ func runScript(path string) error {
 	})
 	v, err := in.RunSource(filepath.Base(path), string(src))
 	if err != nil {
+		// 运行时错误带上调用栈 —— 排查脚本问题时，"哪一层调的"比"哪一行炸的"
+		// 更关键。语法错误没有栈，直接输出。
+		var re *gojs.RuntimeError
+		if errors.As(err, &re) {
+			return fmt.Errorf("%s", re.Trace())
+		}
 		return err
 	}
 	// 顶层最后一个表达式的值：方便 `godb -run x.js` 直接当计算器用

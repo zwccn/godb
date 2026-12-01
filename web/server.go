@@ -26,6 +26,9 @@ type Server struct {
 	DB  *db.DB
 	DBs *db.Manager
 
+	// routeCORS 缓存 <data>/web/cors.json 的解析结果（路由级跨域）。
+	routeCORS *routeCORSCache
+
 	// Config 与 Net 只在「带配置文件启动」时非 nil；
 	// 单元测试里直接 New(d) 即可，设置页会返回 501。
 	Config *config.Store
@@ -39,7 +42,7 @@ type Server struct {
 }
 
 // New 创建服务器。
-func New(d *db.DB) *Server { return &Server{DB: d} }
+func New(d *db.DB) *Server { return &Server{DB: d, routeCORS: &routeCORSCache{}} }
 
 // WithConfig 挂上配置存储与监听管理器，启用设置页。
 func (s *Server) WithConfig(cfg *config.Store, net *netsrv.Manager) *Server {

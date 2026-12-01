@@ -5,6 +5,7 @@
 
 ```
 jsconfig.json          编辑器配置（找 gojs.d.ts，开 checkJs）
+cors.json              路由级跨域规则（脚本零改动，见下）
 lib/reply.js           统一响应：ok / fail / fromDBError
 lib/cors.js            单个接口自己管跨域：cors.support("a", "b")
 api/topics.js          列表 + 分页 + 搜索   GET  /app/api/topics
@@ -46,6 +47,27 @@ api/topic-create.js    新增（含事务）       POST /app/api/topic-create
    curl -X POST http://127.0.0.1:8080/app/api/topic-create -d '{"title":"第一篇","body":"..."}'
    curl http://127.0.0.1:8080/app/api/topic?id=1
    ```
+
+## 跨域：写在 cors.json，不碰脚本
+
+只给某些接口开跨域，最省事的做法是 `cors.json`（示例里的那份）：
+
+```json
+{
+  "rules": [
+    { "path": "api/partner", "origins": ["https://partner.example.com"] },
+    { "path": "api/*", "origins": ["*"] }
+  ]
+}
+```
+
+- `path` 是 URL 里 `/app` 之后的部分，**不带 `.js`**
+- 结尾 `*` = 前缀匹配（任意深度），否则精确匹配
+- 多条命中时**最具体的那条赢**：可以用 `api/*: ["*"]` 放开整目录，再用
+  `api/admin: ["https://a.com"]` 把其中一个收紧
+- 改完保存即生效；写坏了只影响这段配置，业务照跑
+
+脚本文件里**一个字都不用写**，预检由宿主在跑脚本之前答完。
 
 ## 另一种写法：路径参数
 

@@ -3,6 +3,8 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -313,5 +315,93 @@ Response.Text("ok");
 	rr := corsReq(t, s, "GET", "/app/empty", "https://partner.example.com", nil)
 	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "@cors") {
 		t.Errorf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+}
+
+// ---- 路由级跨域：web/cors.json（脚本文件一个字都不用改）----
+
+func writeCORSJSON(t *testing.T, root, body string) {
+	t.Helper()
+	path := filepath.Join(root, "cors.json")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCORSRouteFile(t *testing.T) {
+	s, root := jsAppServer(t) // 全局配置没开
+	writeScript(t, root, "api/partner.js", `null.x;`) // 执行就会 500，用来证明预检没跑脚本
+	writeScript(t, root, "api/orders/list.js", `Response.Text("list");`)
+	writeScript(t, root, "api/open.js", `Response.Text("open");`)
+	writeCORSJSON(t, root, `{
+  "rules": [
+    { "path": "api/partner", "origins": ["https://partner.example.com"] },
+    { "path": "api/*", "origins": ["*"] }
+  ]
+}`)
+
+	// 精确规则命中 + 预检不执行脚本
+	pre := corsReq(t, s, "OPTIONS", "/app/api/partner", "https://partner.example.com", map[string]string{
+		"Access-Control-Request-Method": "POST",
+	})
+	if pre.Code != http.StatusNoContent {
+		t.Fatalf("预检 %d，期望 204", pre.Code)
+	}
+	if got := pre.Header().Get("Access-Control-Allow-Origin"); got != "https://partner.example.com" {
+		t.Errorf("ACAO = %q", got)
+	}
+
+	// 精确规则不命中（别的来源）→ 退到前缀规则 `api/*`
+	any := corsReq(t, s, "GET", "/app/api/open", "https://any.example.com", nil)
+	if got := any.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("前缀规则没生效，ACAO = %q", got)
+	}
+
+	// 深层路径也吃 `api/*`
+	deep := corsReq(t, s, "GET", "/app/api/orders/list", "https://any.example.com", nil)
+	if got := deep.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("深层路径 ACAO = %q", got)
+	}
+
+	// 精确规则优先于前缀规则：partner 的来源在该规则里，前缀规则不该盖掉它
+	// （这里用不在精确名单里的来源验证"精确规则优先但不放行别人"）
+	stolen := corsReq(t, s, "GET", "/app/api/partner", "https://any.example.com", nil)
+	if got := stolen.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("精确规则被前缀规则覆盖了，ACAO = %q", got)
+	}
+}
+
+// 没有规则命中 / 文件不存在 → 回到全局配置（这里是关，所以没有任何头）
+func TestCORSRouteFileFallback(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "plain.js", `Response.Text("ok");`)
+
+	// 文件不存在
+	if rr := corsReq(t, s, "GET", "/app/plain", "https://x.example.com", nil); rr.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("没有 cors.json 却加上了 CORS 头")
+	}
+
+	// 规则不匹配
+	writeCORSJSON(t, root, `{"rules":[{"path":"api/partner","origins":["*"]}]}`)
+	if rr := corsReq(t, s, "GET", "/app/plain", "https://x.example.com", nil); rr.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("规则没命中却加上了 CORS 头")
+	}
+
+	// 改文件立刻生效（mtime 变了就要重读）
+	writeCORSJSON(t, root, `{"rules":[{"path":"plain","origins":["https://x.example.com"]}]}`)
+	rr := corsReq(t, s, "GET", "/app/plain", "https://x.example.com", nil)
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "https://x.example.com" {
+		t.Errorf("改完 cors.json 没立刻生效，ACAO = %q", got)
+	}
+}
+
+// 写坏的 JSON 只是不生效，不能让所有接口 500
+func TestCORSRouteFileBroken(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "plain.js", `Response.Text("ok");`)
+	writeCORSJSON(t, root, `{ not json`)
+	rr := corsReq(t, s, "GET", "/app/plain", "https://x.example.com", nil)
+	if rr.Code != 200 || rr.Body.String() != "ok" {
+		t.Errorf("坏配置影响到了业务：%d %q", rr.Code, rr.Body.String())
 	}
 }

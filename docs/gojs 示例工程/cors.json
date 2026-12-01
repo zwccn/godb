@@ -1,0 +1,6 @@
+{
+  "rules": [
+    { "path": "api/partner", "origins": ["https://partner.example.com", "https://ops.example.com"] },
+    { "path": "api/users/*", "origins": ["*"] }
+  ]
+}

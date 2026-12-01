@@ -77,7 +77,22 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.runScript(w, r, webRoot, script, params)
+	rel, relErr := filepath.Rel(webRoot, script)
+	if relErr != nil {
+		rel = script
+	}
+	rel = filepath.ToSlash(rel)
+
+	// 路由级跨域（web/cors.json）：只给某些接口开跨域时用，脚本文件不用改。
+	// 和全局配置一样，预检在这里直接答完，不执行脚本。
+	if pol := s.corsForRoute(webRoot, rel); pol != nil {
+		if s.applyCORSWith(pol, w, r) {
+			log.Printf("[app] %s %s 204 预检（cors.json）", r.Method, rel)
+			return
+		}
+	}
+
+	s.runScript(w, r, webRoot, script, params, rel)
 }
 
 // runScript 执行一次脚本，把 Response 写下的内容发给客户端。
@@ -85,7 +100,7 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 // 一请求一运行时（每次 NewInterp）：脚本之间不共享任何变量，所以不用担心
 // 上一个请求的全局变量污染下一个请求。代价是每次都要重新解析 —— 脚本几 KB，
 // 解析是微秒级，换来的是"绝对不会有状态串台"。
-func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string, params map[string]string) {
+func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string, params map[string]string, rel string) {
 	src, st, err := readScript(script)
 	if err != nil {
 		log.Printf("[app] %s %s 500 读取脚本失败: %v", r.Method, r.URL.Path, err)
@@ -102,12 +117,6 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 		http.Error(w, "413 请求体太大", http.StatusRequestEntityTooLarge)
 		return
 	}
-
-	rel, relErr := filepath.Rel(webRoot, script)
-	if relErr != nil {
-		rel = script
-	}
-	rel = filepath.ToSlash(rel)
 
 	// 脚本顶部的 `// @cors ...` 声明：由宿主在**执行之前**处理完。
 	// 预检直接答 204 返回，正式请求则先把响应头挂上再跑脚本 ——

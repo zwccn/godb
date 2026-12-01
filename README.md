@@ -2352,6 +2352,10 @@ Response.Json({ rows: rows });
   语法错误不缓存（改好立刻能跑）。`db.insertMany` 每 200 行发一条 insert。
 - **编辑器补全**：启动时在 `<data>/web/` 生成 `gojs.d.ts`，配一个 `jsconfig.json`
   就有补全与类型检查；完整示例工程见 `docs/gojs 示例工程/`。
+- **看得见**：控制台「更多 → JS 应用」（或 `#jsapp`）列出所有脚本与最近 200 次请求 ——
+  哪个接口在报错、哪个慢、刚才请求了什么。数据只存内存，重启清零。
+- **发文件**：`Response.File("report.csv")` 发 `wwwroot/` 里的文件（支持 Range）；
+  `{ download: "报表.csv" }` 变成附件下载。
 
 完整语法与示例见 [docs/gojs 语法与操作手册.md](docs/gojs%20语法与操作手册.md)，
 实现进度见 [docs/gojs 实施任务清单.md](docs/gojs%20实施任务清单.md)。

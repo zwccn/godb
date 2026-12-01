@@ -8,6 +8,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"fmt"
+	"net/url"
 )
 
 // errBadPath 表示静态路径里有 ".." / 反斜杠 / NUL 这类越界迹象。
@@ -265,4 +267,69 @@ func contentTypeOf(name string) string {
 		return t
 	}
 	return "application/octet-stream"
+}
+
+// serveFile 把 wwwroot 里的一个文件挂到本次响应上（`Response.File` 用）。
+//
+// 路径判据和静态服务完全一致：越界 403（这里表现为报错）、找不到就报"找不到"，
+// 不给"读到了别处"的机会。文件本身不读进内存 —— 只记路径，发的时候交给
+// ServeContent。
+func (s *Server) serveFile(resp *jsResponse, name, download string) error {
+	root := ""
+	if dr := s.dataRoot(); dr != "" {
+		root = StaticRoot(dr)
+	}
+	if root == "" {
+		return fmt.Errorf("Response.File 不可用：这个实例没有数据目录")
+	}
+	if err := checkStaticPath(name); err != nil {
+		return fmt.Errorf("Response.File 的路径越界：%s", name)
+	}
+
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	clean := path.Clean("/" + name)
+	clean = strings.TrimPrefix(clean, "/")
+	full := filepath.Join(absRoot, filepath.FromSlash(clean))
+	if !within(absRoot, full) {
+		return fmt.Errorf("Response.File 的路径越界：%s", name)
+	}
+
+	st, err := os.Stat(full)
+	if err != nil || st.IsDir() {
+		return fmt.Errorf("Response.File 找不到文件：%s（只找 wwwroot 之内）", name)
+	}
+	realRoot, errRoot := filepath.EvalSymlinks(absRoot)
+	realFull, errFull := filepath.EvalSymlinks(full)
+	if errRoot == nil && errFull == nil && !within(realRoot, realFull) {
+		return fmt.Errorf("Response.File 的路径越界：%s", name)
+	}
+
+	resp.file = full
+	if download != "" {
+		resp.setHeader("Content-Disposition", contentDisposition(download))
+	}
+	return nil
+}
+
+// contentDisposition 生成附件下载头。
+//
+// 中文文件名必须走 RFC 5987 的 filename* —— 只写 filename="报表.csv" 的话，
+// 浏览器要么乱码要么直接忽略这个名字。
+func contentDisposition(name string) string {
+	ascii := true
+	for _, r := range name {
+		if r > 127 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		name = strings.ReplaceAll(name, `"`, "")
+		return `attachment; filename="` + name + `"`
+	}
+	// ASCII 兜底名 + 真正的中文名（现代浏览器都认 filename*）
+	return `attachment; filename="download"; filename*=UTF-8''` + url.PathEscape(name)
 }

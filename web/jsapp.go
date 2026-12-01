@@ -101,8 +101,28 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 // 上一个请求的全局变量污染下一个请求。代价是每次都要重新解析 —— 脚本几 KB，
 // 解析是微秒级，换来的是"绝对不会有状态串台"。
 func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string, params map[string]string, rel string) {
+	start := hrtime.Now()
+	// 统计在**所有出口**都要记一笔（包括 4xx/5xx 和预检），
+	// 所以用 defer + 两个局部变量，而不是在每个 return 前面重复一遍。
+	var (
+		finalStatus int
+		finalErr    string
+	)
+	defer func() {
+		jsStat.record(jsRecord{
+			At:     time.Now(),
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Script: rel,
+			Status: finalStatus,
+			Ms:     hrtime.Since(start) / 1e6,
+			Err:    finalErr,
+		})
+	}()
+
 	src, st, err := readScript(script)
 	if err != nil {
+		finalStatus, finalErr = 500, "读取脚本失败: "+err.Error()
 		log.Printf("[app] %s %s 500 读取脚本失败: %v", r.Method, r.URL.Path, err)
 		http.Error(w, "500 internal error: 读取脚本失败", http.StatusInternalServerError)
 		return
@@ -110,10 +130,12 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 
 	body, err := readBody(r)
 	if err != nil {
+		finalStatus, finalErr = 400, "读取请求体失败"
 		http.Error(w, "400 读取请求体失败", http.StatusBadRequest)
 		return
 	}
 	if len(body) > maxBodyBytes {
+		finalStatus, finalErr = 413, "请求体太大"
 		http.Error(w, "413 请求体太大", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -128,6 +150,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 			return
 		}
 		if s.applyCORSWith(d.policy(), w, r) {
+			finalStatus = 204
 			log.Printf("[app] %s %s 204 预检（脚本声明）", r.Method, rel)
 			return
 		}
@@ -179,7 +202,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 
 	resp := newJSResponse()
 	in.Globals().Set("Request", buildRequest(r, body, params))
-	in.Globals().Set("Response", buildResponse(resp, r))
+	in.Globals().Set("Response", buildResponse(resp, r, s))
 	dbObj, finishTx := s.buildDBObject(d, sess)
 	in.Globals().Set("db", dbObj)
 	in.SetFetch(s.fetchPolicy())
@@ -199,12 +222,12 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	prog, parseErr := scriptAST.get(script, st, src, rel)
 	if parseErr != nil {
 		code, payload := scriptError(rel, parseErr)
+		finalStatus, finalErr = code, parseErr.Error()
 		writeJSON(w, code, payload)
 		log.Printf("[app:%s] %s %s %d 语法错误 %v", reqID, r.Method, rel, code, parseErr)
 		return
 	}
 
-	start := hrtime.Now()
 	_, runErr := in.RunProgram(rel, prog)
 	// 事务收尾要在写响应之前：脚本忘了 commit 的话，得让调用方知道"写没生效"，
 	// 而不是回一个 200 让人以为存进去了。
@@ -220,20 +243,23 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	if runErr != nil {
 		// 客户端已经走了：写什么都没人收，省掉这次序列化
 		if r.Context().Err() != nil {
+			finalStatus = 499
 			log.Printf("[app:%s] %s %s 499 已取消 %s", reqID, r.Method, rel, rel)
 			return
 		}
 		code, payload := scriptError(rel, runErr)
+		finalStatus, finalErr = code, runErr.Error()
 		writeJSON(w, code, payload)
 		log.Printf("[app:%s] %s %s %d %dms %v", reqID, r.Method, rel, code, tookMs, runErr)
 		return
 	}
 
-	resp.flush(w)
+	resp.flush(w, r)
 	status := resp.status
 	if status == 0 {
 		status = http.StatusOK
 	}
+	finalStatus = status
 	log.Printf("[app:%s] %s %s %d %dms", reqID, r.Method, rel, status, tookMs)
 }
 

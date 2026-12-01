@@ -415,6 +415,7 @@ if (body === null) {
 | `Status(code)` | 只设状态码 |
 | `Header(k, v)` | 设响应头 |
 | `Write(s)` | 追加原始内容 |
+| `File(path, opts)` | 发送 `wwwroot/` 里的文件（支持 Range）；`{ download: "名字" }` 变成附件下载 |
 | `End()` | 结束脚本：之后一行都不执行（已写的内容就是响应） |
 | `Cors(...来源)` | 设跨域头；遇到预检自动答完并结束脚本（见 §4.11） |
 
@@ -422,6 +423,22 @@ if (body === null) {
 Response.Ok({ rows: rows });           // 200 + JSON
 Response.Fail(404, "not found");       // 404 + {"error":"not found"}
 Response.Status(201);                  // 只改状态码，内容还要自己写
+```
+
+**发文件**用 `Response.File`：路径相对 `wwwroot/`（只认那个目录，`../` 会被拒），
+类型按扩展名给，支持 Range（音视频能拖进度条）：
+
+```js
+Response.File("report.csv");                       // 直接显示/下载
+Response.File("report.csv", { download: "报表.csv" });   // 浏览器另存为这个名字
+```
+
+生成的内容想当附件下载，不用 `File` —— 设个头就够了：
+
+```js
+Response.Header("Content-Type", "text/csv; charset=utf-8");
+Response.Header("Content-Disposition", 'attachment; filename="export.csv"');
+Response.Write("id,name\n1,张三\n");
 ```
 
 ### 4.3 `db`

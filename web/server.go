@@ -126,6 +126,8 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("/api/monitor/timeouts", s.handleMonitorTimeouts)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/dbs", s.handleDBs)
+	// JS 应用页：脚本清单 + 运行统计（只读，POST 只用来清空统计）
+	mux.HandleFunc("/api/jsapp", s.handleJSAppStats)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
 

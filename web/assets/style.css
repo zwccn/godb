@@ -7248,3 +7248,67 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   .er-head { padding: 8px 10px; gap: 8px; }
   .er-stats { display: none; }
 }
+
+/* ---- JS 应用页（/api/jsapp）----
+   只读页：脚本清单 + 运行统计。风格跟设置页同一套（.set-inner 限宽居中）。 */
+.jsa-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 4px 0 16px;
+}
+.jsa-card {
+  padding: 10px 12px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.jsa-num {
+  font-family: var(--mono);
+  font-size: calc(18px * var(--fs));
+  color: var(--text);
+  line-height: 1.25;
+}
+.jsa-cap {
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: calc(11.5px * var(--fs));
+}
+
+.jsa-tablewrap { overflow-x: auto; margin-bottom: 8px; }
+.jsa-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(12.5px * var(--fs));
+}
+.jsa-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-3);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.jsa-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  vertical-align: top;
+}
+.jsa-table tr:hover td { background: var(--hint-active-bg); }
+.jsa-table th.num, .jsa-table td.num { text-align: right; font-family: var(--mono); }
+.jsa-table td.jsa-mono { font-family: var(--mono); color: var(--text-3); }
+.jsa-table td.jsa-dim { color: var(--text-3); }
+.jsa-table td.jsa-err { color: var(--danger); max-width: 320px; }
+.jsa-table td.jsa-s5 { color: var(--danger); }
+.jsa-table td.jsa-s4 { color: var(--warn); }
+.jsa-table td.jsa-s0 { color: var(--text-3); }
+.jsa-empty {
+  padding: 18px 14px;
+  margin-bottom: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: calc(12.5px * var(--fs));
+}

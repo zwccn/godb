@@ -9,6 +9,8 @@ import (
 	"godb/gojs"
 	"fmt"
 	"strconv"
+	"os"
+	"path/filepath"
 )
 
 // maxBodyBytes 是脚本能看到的请求体上限。
@@ -28,6 +30,10 @@ type jsResponse struct {
 	body    bytes.Buffer
 	ctype   string
 	written bool
+
+	// file 非空表示"这次要发一个文件"（Response.File）。
+	// 存绝对路径而不是内容：大文件不读进内存，交给 http.ServeContent 流式发。
+	file string
 }
 
 func newJSResponse() *jsResponse {
@@ -53,7 +59,7 @@ func (r *jsResponse) writeAppend(s, ctype string) {
 }
 
 // flush 真正写回客户端。
-func (r *jsResponse) flush(w http.ResponseWriter) {
+func (r *jsResponse) flush(w http.ResponseWriter, req *http.Request) {
 	status := r.status
 	if status == 0 {
 		status = http.StatusOK
@@ -70,6 +76,32 @@ func (r *jsResponse) flush(w http.ResponseWriter) {
 			w.Header().Set(k, v)
 		}
 	}
+	// Response.File：走 ServeContent —— Range（音视频拖进度条）、HEAD、
+	// If-Modified-Since 全都现成，而且不会把整个文件读进内存。
+	if r.file != "" && (status == http.StatusOK || status == 0) {
+		f, err := os.Open(r.file)
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("404 文件读不到"))
+			return
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || st.IsDir() {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("404 文件读不到"))
+			return
+		}
+		// 只有脚本没自己设过类型时才按扩展名给（r.header 是脚本设的那份，
+		// w.Header 这时候已经带着下面那段默认值了，不能拿它判断）
+		if r.header.Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", contentTypeOf(r.file))
+		}
+		http.ServeContent(w, req, filepath.Base(r.file), st.ModTime(), f)
+		return
+	}
+
+	w.WriteHeader(status)
 	// 脚本没指定 Content-Type 时给默认值。
 	// 默认 text/html 而不是 application/json：这更像一个网页应用（手册 §4.2）。
 	if r.header.Get("Content-Type") == "" {
@@ -83,7 +115,6 @@ func (r *jsResponse) flush(w http.ResponseWriter) {
 	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	w.WriteHeader(status)
 	if r.body.Len() > 0 {
 		_, _ = w.Write(r.body.Bytes())
 	}
@@ -172,7 +203,7 @@ func buildRequest(r *http.Request, body []byte, params map[string]string) *gojs.
 }
 
 // buildResponse 把收集器包成脚本能用的 Response 对象。
-func buildResponse(resp *jsResponse, r *http.Request) *gojs.Object {
+func buildResponse(resp *jsResponse, r *http.Request, s *Server) *gojs.Object {
 	obj := gojs.NewObject()
 
 	// Status(code)：只改状态码，内容还要自己写
@@ -195,6 +226,28 @@ func buildResponse(resp *jsResponse, r *http.Request) *gojs.Object {
 	// 所以不需要 `if (...) return;`。普通请求只挂头，业务照常往下跑。
 	obj.Set("Cors", gojs.NewNative("Cors", func(args []gojs.Value) (gojs.Value, error) {
 		return responseCors(resp, r, args)
+	}))
+
+	// File(path)：把这个文件发出去（只认 wwwroot 之内）。
+	//
+	//	Response.File("logo.png")
+	//	Response.File("report.csv", { download: "报表.csv" })
+	//
+	// 为什么只认 wwwroot：那是给"对外可读的文件"准备的地方，web/ 是代码。
+	// 让脚本能读代码目录，等于给了它一条读自己源码的路（配合别的漏洞更危险）。
+	obj.Set("File", gojs.NewNative("File", func(args []gojs.Value) (gojs.Value, error) {
+		name := argText(args, 0)
+		if name == "" {
+			return gojs.Null, fmt.Errorf("Response.File 需要文件路径，比如 Response.File(\"logo.png\")")
+		}
+		// 第二参数可以是 { download: "文件另存为名" }
+		download := ""
+		if o, ok := argValueAt(args, 1).(*gojs.Object); ok {
+			if v := o.Get("download"); v != nil && v.Kind() == gojs.KindString {
+				download = v.String()
+			}
+		}
+		return gojs.Null, s.serveFile(resp, name, download)
 	}))
 
 	obj.Set("Status", gojs.NewNative("Status", func(args []gojs.Value) (gojs.Value, error) {

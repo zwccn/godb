@@ -70,6 +70,14 @@ interface GojsResponse {
     /** 追加原始内容 */
     Write(s: string): void;
     /**
+     * 发送 wwwroot/ 里的文件（支持 Range，音视频能拖进度条）。
+     * 路径只相对 wwwroot，../ 会被拒。
+     *
+     *     Response.File("report.csv");
+     *     Response.File("report.csv", { download: "报表.csv" });
+     */
+    File(path: string, opts?: GojsFileOptions): void;
+    /**
      * 结束脚本：调用之后一行都不会执行，已经写好的内容就是响应。
      *
      * 和 return 的差别：return 只退出当前函数，深在循环/回调里时还得一层层往外传；
@@ -85,6 +93,11 @@ interface GojsResponse {
      *     Response.Cors(row.allowed_origin);   来源可以是运行时算出来的
      */
     Cors(...origins: (string | GojsCorsOptions)[]): void;
+}
+
+interface GojsFileOptions {
+    /** 另存为的文件名（会设 Content-Disposition: attachment） */
+    download?: string;
 }
 
 interface GojsCorsOptions {

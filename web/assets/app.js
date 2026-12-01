@@ -2519,6 +2519,17 @@ const monEls = {
 };
 
 let monOpen = false;
+
+/* 基准页的状态提前声明：toggleMonitor(false) 会调 stopBenchPoll()，而它读这几个量。
+   它们原来放在基准页那一段（文件靠后），页面加载时 openSettings()/openJSApp()
+   会先调 toggleMonitor —— 那时这几个 let 还在 TDZ 里，一碰就抛
+   ReferenceError，表现为"#settings / #jsapp 直达打不开面板"。
+   现在提到这里，与 monOpen 同区。 */
+let benchTimer = 0;      // 停在基准页时：1 秒一次，进度走得细
+let benchBadgeTimer = 0; // 不在基准页时：3 秒一次，只为顶栏那个百分比
+let benchRunning = false;
+let benchHistory = null; // 上一次完整跑完的结果
+let benchStatus = null;  // 最近一次 /api/bench/status 的顶层响应
 let monData = null;
 let monExpanded = {}; // key = 表名|会话 → 展开详情
 let monTimeoutBuilt = false;
@@ -2591,22 +2602,23 @@ function syncTopNav() {
   const er = document.getElementById('btnEr');
   const set = document.getElementById('btnSettings');
   const setOpen = !settingsPanel.classList.contains('hidden');
+  const jsOpen = !jsappPanel.classList.contains('hidden');
   // 总览和工作台是「二选一」的两页：总览亮着的时候工作台不亮。
   // 监控 / 模型图 / 设置是覆盖层，开着时这两页都不亮（它们盖在上面）。
-  if (ov) ov.classList.toggle('on', homeOpen && !monOpen && !setOpen && !erOpen);
-  if (home) home.classList.toggle('on', !homeOpen && !monOpen && !setOpen && !erOpen);
+  if (ov) ov.classList.toggle('on', homeOpen && !monOpen && !setOpen && !erOpen && !jsOpen);
+  if (home) home.classList.toggle('on', !homeOpen && !monOpen && !setOpen && !erOpen && !jsOpen);
   if (mon) mon.classList.toggle('on', monOpen);
   if (er) er.classList.toggle('on', erOpen);
   if (set) set.classList.toggle('on', setOpen);
   // 设置 / 模型图收在「更多」里之后，光让菜单项亮是不够的 —— 菜单关着的时候
   // 顶栏三个主项全灭，人不知道自己在哪一页。所以「更多」跟着一起亮。
   const more = document.getElementById('btnMore');
-  if (more) more.classList.toggle('on', erOpen || setOpen);
+  if (more) more.classList.toggle('on', erOpen || setOpen || jsOpen);
 
   // 顶栏左上角那两件（☰ 侧栏开关、库 ▾ 管理）只属于工作台 —— 只有那一页
   // 有侧栏，也只有那一页「当前库」是个真上下文。其它页左上角只留品牌。
   // 状态挂在 <html> 上，CSS 一条规则收放，不用逐个元素去 hide。
-  const view = monOpen ? 'monitor' : setOpen ? 'settings' : erOpen ? 'model'
+  const view = monOpen ? 'monitor' : setOpen ? 'settings' : erOpen ? 'model' : jsOpen ? 'jsapp'
     : (homeOpen ? 'overview' : 'work');
   const root = document.documentElement;
   if (root.dataset.view !== view) root.dataset.view = view;
@@ -7503,6 +7515,10 @@ editorEl.addEventListener('input', onEditorChange);
 /* ---------------- 设置（落盘节奏 / 端口 / 密码） ---------------- */
 
 const settingsPanel = document.getElementById('settingsPanel');
+// JS 应用页的面板：syncTopNav 等函数会用到，声明放在和其它面板一起的位置，
+// 避免"函数在声明前被调用"时踩 TDZ。
+const jsappPanel = document.getElementById('jsappPanel');
+const jsappBody = document.getElementById('jsappBody');
 const settingsBody = document.getElementById('settingsBody');
 const settingsHint = document.getElementById('settingsHint');
 let settingsData = null;
@@ -8211,7 +8227,156 @@ async function saveSettings() {
   }
 }
 
+/* ---- JS 应用页 ----
+   脚本是"放个文件就生效"，所以没人清楚一共有多少接口、哪个在报错。
+   这一页只做两件事：列出 web/ 下有什么、以及刚才发生了什么。
+   只读 —— 编辑在外部编辑器里做（改完保存，下次请求即生效）。 */
+async function openJSApp() {
+  toggleMonitor(false);
+  if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
+  jsappPanel.classList.remove('hidden');
+  syncTopNav();
+  document.getElementById('jsappDB').textContent =
+    (document.getElementById('dbSelect') || {}).value || 'godb';
+  jsappBody.innerHTML = '';
+  jsappBody.appendChild(el('div', 'set-hint', '加载中…'));
+  try {
+    const d = await api('/api/jsapp');
+    jsappBody.innerHTML = '';
+    if (d.error) {
+      jsappBody.appendChild(el('div', 'set-warn', d.error));
+      return;
+    }
+    renderJSApp(d);
+  } catch (e) {
+    jsappBody.innerHTML = '';
+    jsappBody.appendChild(el('div', 'set-warn', '读取失败：' + e.message));
+  }
+}
+
+function closeJSApp() {
+  jsappPanel.classList.add('hidden');
+  syncTopNav();
+}
+
+// 数字卡片：一行五格
+function jsaStat(label, value) {
+  const box = el('div', 'jsa-card');
+  box.appendChild(el('div', 'jsa-num', String(value)));
+  box.appendChild(el('div', 'jsa-cap', label));
+  return box;
+}
+
+function jsaCell(text, cls) {
+  const td = document.createElement('td');
+  if (cls) td.className = cls;
+  td.textContent = text;
+  return td;
+}
+
+function jsaTable(headers, rows, emptyText) {
+  if (!rows.length) return el('div', 'jsa-empty', emptyText);
+  const wrap = el('div', 'jsa-tablewrap');
+  const table = document.createElement('table');
+  table.className = 'jsa-table';
+  const thead = document.createElement('thead');
+  const htr = document.createElement('tr');
+  headers.forEach((h) => {
+    const th = document.createElement('th');
+    th.textContent = h;
+    if (h === '调用' || h === '错误' || h === '最慢' || h === '状态' || h === '耗时') th.className = 'num';
+    htr.appendChild(th);
+  });
+  thead.appendChild(htr);
+  table.appendChild(thead);
+  const tbody = document.createElement('tbody');
+  rows.forEach((tr) => {
+    const r = document.createElement('tr');
+    tr.forEach(([text, cls]) => r.appendChild(jsaCell(text, cls)));
+    tbody.appendChild(r);
+  });
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+  return wrap;
+}
+
+function jsaStatusClass(code) {
+  if (code >= 500) return 'num jsa-s5';
+  if (code >= 400) return 'num jsa-s4';
+  if (code === 204) return 'num jsa-s0';
+  return 'num';
+}
+
+function renderJSApp(d) {
+  document.getElementById('jsappRoot').textContent = '脚本目录：' + (d.webRoot || '未知');
+
+  const o = d.overview || {};
+  const stats = el('div', 'jsa-stats');
+  stats.appendChild(jsaStat('累计调用', o.calls || 0));
+  stats.appendChild(jsaStat('错误', o.errors || 0));
+  stats.appendChild(jsaStat('超时', o.timeouts || 0));
+  stats.appendChild(jsaStat('平均耗时', (o.avgMs || 0) + ' ms'));
+  stats.appendChild(jsaStat('最慢一次', (o.maxMs || 0) + ' ms'));
+  jsappBody.appendChild(stats);
+
+  if (d.overview && d.overview.timeoutSec) {
+    jsappBody.appendChild(el('div', 'set-hint',
+      '脚本超时 ' + d.overview.timeoutSec + ' 秒；超过就中断并返回 504。'
+      + ' 当前 ' + (o.scripts || 0) + ' 个脚本。'));
+  }
+
+  // 脚本清单：把统计并进去，一眼看出"哪个接口有问题"
+  const byPath = {};
+  (d.byScript || []).forEach((x) => { byPath[x.path] = x; });
+  jsappBody.appendChild(el('div', 'set-sec', '脚本（web/ 下共 ' + (d.scripts || []).length + ' 个）'));
+  const rows = (d.scripts || []).map((sc) => {
+    const st = byPath[sc.path] || {};
+    return [
+      [sc.url],
+      [sc.path, 'jsa-mono'],
+      [fmtBytes(sc.size), 'num'],
+      [sc.mtime ? sc.mtime.slice(5, 19).replace('T', ' ') : '', 'jsa-dim'],
+      [String(st.calls || 0), 'num'],
+      [String(st.errors || 0), (st.errors ? 'num jsa-s5' : 'num')],
+      [st.maxMs ? st.maxMs + ' ms' : '—', 'num'],
+    ];
+  });
+  jsappBody.appendChild(jsaTable(
+    ['访问路径', '文件', '大小', '修改时间', '调用', '错误', '最慢'],
+    rows,
+    d.canOpen ? 'web/ 里还没有脚本 —— 放一个 .js 进去它就是一个接口。'
+              : '这个实例没有数据目录，取不到脚本清单。'
+  ));
+
+  // 最近请求
+  jsappBody.appendChild(el('div', 'set-sec', '最近请求'));
+  const recent = (d.recent || []).map((r) => {
+    let t = '';
+    try { t = new Date(r.at).toLocaleTimeString(); } catch (e) { t = ''; }
+    return [
+      [t, 'jsa-dim'],
+      [r.method],
+      [r.path],
+      [String(r.status), jsaStatusClass(r.status)],
+      [r.ms + ' ms', 'num'],
+      [r.err ? r.err.slice(0, 80) : '', r.err ? 'jsa-err' : 'jsa-dim'],
+    ];
+  });
+  jsappBody.appendChild(jsaTable(
+    ['时间', '方法', '路径', '状态', '耗时', '错误'],
+    recent,
+    '还没有请求。访问任意 /app/xxx 之后这里就会出现记录（只保留最近 200 条）。'
+  ));
+}
+
 document.getElementById('btnSettings').addEventListener('click', openSettings);
+document.getElementById('btnJSApp').addEventListener('click', openJSApp);
+document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
+document.getElementById('btnJSAppClear').addEventListener('click', async () => {
+  if (!confirm('清空运行统计？脚本本身不受影响。')) return;
+  await api('/api/jsapp', { action: 'reset' });
+  openJSApp();
+});
 document.getElementById('btnSettingsClose').addEventListener('click', closeSettings);
 document.getElementById('btnSettingsCancel').addEventListener('click', () => closeSettings());
 document.getElementById('btnSettingsSave').addEventListener('click', () => {
@@ -8227,6 +8392,7 @@ document.addEventListener('keydown', e => {
   // （设置页里的两个按钮都会弹这个确认框，叠在一起）。
   const cfOpen = !document.getElementById('confirmModal').classList.contains('hidden');
   if (e.key === 'Escape' && !cfOpen && !settingsPanel.classList.contains('hidden')) closeSettings();
+  if (e.key === 'Escape' && !cfOpen && !jsappPanel.classList.contains('hidden')) closeJSApp();
   // Esc 先收浮层，再关面板（一层一层退，别一下全关掉）
   if (e.key === 'Escape' && monSettingsOpen()) { setMonSettings(false); return; }
   // 空间地图里 Esc 先退一级（表视图 → 库视图），再按一次才关整个面板 ——
@@ -8769,6 +8935,7 @@ document.addEventListener('keydown', e => {
   // 支持 #locks / #settings / #help 直接打开对应面板
   if (location.hash === '#monitor' || location.hash === '#locks') toggleMonitor(true);
   if (location.hash === '#settings') openSettings();
+  if (location.hash === '#jsapp') openJSApp();
   if (location.hash === '#help') openHelp();
 })();
 
@@ -10144,11 +10311,6 @@ const benchEls = {
   eta: document.getElementById('benchEta'),
 };
 
-let benchTimer = 0;      // 停在基准页时：1 秒一次，进度走得细
-let benchBadgeTimer = 0; // 不在基准页时：3 秒一次，只为顶栏那个百分比
-let benchRunning = false;
-let benchHistory = null; // 上一次完整跑完的结果
-let benchStatus = null;  // 最近一次 /api/bench/status 的顶层响应
 
 // 进入基准页：对齐库名、补历史、起快速轮询。
 function openBenchPage() {

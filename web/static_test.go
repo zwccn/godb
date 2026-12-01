@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"godb/gojs"
 )
 
 // staticServer 准备一个带 wwwroot 的服务器，返回服务器和静态根目录。
@@ -207,5 +209,58 @@ func TestStaticSeek(t *testing.T) {
 	start := time.Now()
 	if time.Since(start) > time.Second {
 		t.Error("取尾部耗时异常")
+	}
+}
+
+// Response.File：把 wwwroot 里的文件发出去（带类型、支持 Range、能另存为）
+func TestResponseFile(t *testing.T) {
+	s, root := staticServer(t)
+	webRoot := gojs.WebRoot(s.dataRoot())
+	writeFile(t, root, "data/report.csv", "a,b\n1,2\n")
+
+	writeScript(t, webRoot, "dl.js", `
+Response.File("data/report.csv", { download: "报表.csv" });
+Response.Write("后面写的应该被忽略");   // 文件响应优先
+`)
+	rr := runApp(t, s, "GET", "/app/dl", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "text/csv; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if cd := rr.Header().Get("Content-Disposition"); !strings.Contains(cd, "filename*=UTF-8''") {
+		t.Errorf("中文文件名的 Content-Disposition = %q", cd)
+	}
+	if rr.Body.String() != "a,b\n1,2\n" {
+		t.Errorf("正文 = %q", rr.Body.String())
+	}
+
+	// Range 走 ServeContent
+	req := httptest.NewRequest("GET", "/app/dl", nil)
+	req.Header.Set("Range", "bytes=0-2")
+	rec := httptest.NewRecorder()
+	s.runScript(rec, req, webRoot, filepath.Join(webRoot, "dl.js"), nil, "dl.js")
+	if rec.Code != http.StatusPartialContent {
+		t.Errorf("Range 状态 %d，期望 206", rec.Code)
+	}
+}
+
+// 越界与不存在都要说清楚
+func TestResponseFileErrors(t *testing.T) {
+	s, root := staticServer(t)
+	webRoot := gojs.WebRoot(s.dataRoot())
+	writeFile(t, root, "ok.txt", "x")
+
+	writeScript(t, webRoot, "esc.js", `Response.File("../config.json");`)
+	rr := runApp(t, s, "GET", "/app/esc", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "越界") {
+		t.Errorf("越界响应 %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, webRoot, "gone.js", `Response.File("nope.txt");`)
+	rr = runApp(t, s, "GET", "/app/gone", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "找不到") {
+		t.Errorf("不存在响应 %d %q", rr.Code, rr.Body.String())
 	}
 }

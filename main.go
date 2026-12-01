@@ -42,10 +42,19 @@ func main() {
 	slow := flag.Duration("slow", 0, "把耗时超过该值的语句记进日志（如 200ms；0 表示不记录）")
 	restoreTrash := flag.String("restore-trash", "", "从回收站恢复一次备份后退出：给备份目录名，或 latest 表示最新一份")
 	showVersion := flag.Bool("version", false, "打印版本信息后退出")
+	lexFile := flag.String("lex", "", "把该 .js 文件切成 token 打印后退出（调试 gojs 词法分析）")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println(versionInfo())
+		return
+	}
+
+	if *lexFile != "" {
+		if err := runLexDump(*lexFile); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -336,6 +345,24 @@ func versionInfo() string {
 func hasCatalog(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "catalog.json"))
 	return err == nil
+}
+
+// runLexDump 把一个 .js 文件切成 token 打印出来。
+//
+// 这是 gojs 的「半成品也能验」入口：语言还没跑通时，用它可以确认词法层对一段
+// 真实脚本的理解是否正确 —— 报错的行列号、运算符的最长匹配、关键字分类，都能
+// 一眼看出，不用等整个解释器就位。
+func runLexDump(path string) error {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读脚本失败: %w", err)
+	}
+	out, err := gojs.DumpTokens(filepath.Base(path), string(src))
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	return nil
 }
 
 // runRestoreTrash 从回收站恢复一次备份并打印结果。恢复后需要重启服务才能看到表。

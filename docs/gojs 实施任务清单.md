@@ -30,7 +30,7 @@
 | 4 | `this` + 方法简写 `{ f() {} }` | ~250 行 | 函数接受对象作参数 | C 没有 this，struct 只放数据 |
 | 5 | `function` 关键字 | ~120 行 | 箭头函数 `(a) => ...` | 一种函数写法 |
 | 6 | 自动分号（ASI） | ~100 行 | **强制分号** | C 本来就要分号，顺带消掉 `return\n` 的坑 |
-| 7 | `undefined` | ~80 行 | 统一用 `null` | C 只有 `NULL` |
+| 7 | `undefined` | ~80 行 | 统一用 `null`（`undefined` 识别成禁用关键字，报「空值统一用 null」） | C 只有 `NULL` |
 | 8 | `try` / `catch` / `finally` / `throw` | ~120 行 | `db.try()` 返回 `[结果, 错误]`；读用 `query`、写用 `try` | C 靠返回值判断错误 |
 | 9 | `typeof` / `instanceof` / `in` | ~90 行 | `Array.isArray()` 等 | C 有 sizeof 但没有运行时类型检查 |
 | 10 | `for...in` | ~100 行 | `Object.keys()` | 顺序规则复杂，还会遍历原型 |
@@ -103,8 +103,8 @@ let const if else for while return break continue switch case default true false
 
 | 编号 | 任务 | 验收标准 |
 |---|---|---|
-| M1-01 | Token 定义：**15 个保留字**（见 §0.5），外加 **15 个禁用关键字**（`var` `function` `new` `this` `try` `catch` `finally` `throw` `typeof` `instanceof` `in` `do` `class` `async` `await`） | 保留字不能当标识符；`var a = 1` 报 `gojs 不支持 var，请用 let/const`；`function f(){}` 报 `请写成 const f = () => {}`，都不是 `unexpected token` |
-| M1-02 | 标识符、数字（整数/小数/指数/十六进制）、字符串（单双引号 + 转义 `\n \t \\ \uXXXX`） | 单测：`'a\'b'`、`"\u4e2d"`、`0x1f`、`1e-3` |
+| M1-01 | Token 定义：**15 个保留字**（见 §0.5），外加 **16 个禁用关键字**（`var` `function` `new` `this` `try` `catch` `finally` `throw` `typeof` `instanceof` `in` `do` `class` `async` `await` `yield`，再加 `undefined` —— 它在 JS 里不是关键字，但 `x === undefined` 太常见，值得单独拦一次） | 保留字不能当标识符；`var a = 1` 报 `gojs 不支持 var，请用 let/const`；`function f(){}` 报 `请写成 const f = () => {}`，都不是 `unexpected token` |
+| M1-02 | 标识符、数字（整数/小数/指数/十六进制）、字符串（**只认双引号** + 转义 `\n \t \\ \r \b \f \v \0 \uXXXX \xXX`）、模板字符串（整段收入一个 token，`${}` 的展开留到 M2-06） | 单测：`"\u4e2d"`→`中`、`0x1f`→31、`1e-3`、`"a\qb"`→`aqb`（和 JS 一致）、`'abc'` 报「只支持双引号」、未闭合与换行各自有专门报错 |
 | M1-03 | 运算符表（含 `===` `!==` `**` `&&` `||` `?` `:` `.` `[]` `()` `,` `++` `--` `+=` 等复合赋值）；`==` `!=` 照常切词，但只用于给出友好报错 | 最长匹配正确：`>=` 不被切成 `>` `=`；`a == b` 报 `gojs 不支持 ==，请用 ===` |
 | M1-04 | 注释（`//` 与 `/* */`）、空白与换行（换行只用于错误定位，不做自动补分号） | 单测：行号列号准确 |
 | M1-05 | 词法错误定位 | `let 1x = 2` → `line 1, col 5: unexpected number` |

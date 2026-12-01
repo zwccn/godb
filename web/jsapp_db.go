@@ -1,0 +1,545 @@
+package web
+
+import (
+	"fmt"
+	"strings"
+
+	"godb/db"
+	"godb/exec"
+	"godb/gojs"
+	"godb/txn"
+)
+
+// buildDBObject 造脚本能用的 db 对象。
+//
+// 五个方法分两拨（手册 §4.3 / §4.4）：
+//   - SQL 版：query / one / exec / try —— 写 SQL，参数走 `?` 绑定
+//   - 对象版：insert / update / delete —— 列名由对象的键决定，不用拼 SQL
+//
+// 对象版存在的理由很实在：字段一多，手写 `insert into t (a,b,c) values (?,?,?)`
+// 很容易把列名和值的顺序写错，而数据库**不会报错**，只会把值写进错的列。
+func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) *gojs.Object {
+	obj := gojs.NewObject()
+
+	// run 执行一条 SQL，返回最后一个结果集（没有结果集时返回 nil）。
+	run := func(sqlText string) (*exec.Result, error) {
+		out, err := d.Exec(sess, sqlText)
+		if err != nil {
+			return nil, err
+		}
+		// 多条语句时取最后一个**带列**的结果；全是写操作就取最后一个
+		var last *exec.Result
+		for i := len(out) - 1; i >= 0; i-- {
+			if len(out[i].Columns) > 0 {
+				return out[i], nil
+			}
+			if last == nil {
+				last = out[i]
+			}
+		}
+		return last, nil
+	}
+
+	// query 把参数拼进 SQL 再执行 —— 绑定是"转义成字面量"，不是字符串拼接，
+	// 因为引擎没有参数协议（见 bindSQL 的说明）。
+	query := func(sqlText string, args []gojs.Value) (*exec.Result, error) {
+		bound, err := bindSQL(sqlText, args)
+		if err != nil {
+			return nil, err
+		}
+		return run(bound)
+	}
+
+	obj.Set("query", gojs.NewNative("query", func(args []gojs.Value) (gojs.Value, error) {
+		res, err := query(argText(args, 0), args[1:])
+		if err != nil {
+			return gojs.Null, err
+		}
+		return resultRows(res), nil
+	}))
+
+	obj.Set("one", gojs.NewNative("one", func(args []gojs.Value) (gojs.Value, error) {
+		res, err := query(argText(args, 0), args[1:])
+		if err != nil {
+			return gojs.Null, err
+		}
+		rows := resultRows(res)
+		if rows.Len() == 0 {
+			return gojs.Null, nil // 查不到就是 null，不报错
+		}
+		return rows.Items[0], nil
+	}))
+
+	obj.Set("exec", gojs.NewNative("exec", func(args []gojs.Value) (gojs.Value, error) {
+		res, err := query(argText(args, 0), args[1:])
+		if err != nil {
+			return gojs.Null, err
+		}
+		if res == nil {
+			return gojs.Number(0), nil
+		}
+		return gojs.Number(res.Affected), nil
+	}))
+
+	// try 返回 [结果, 错误]，**不抛异常**。
+	//
+	// 这是 gojs 没有 try/catch 之后唯一的错误处理形态：写操作失败是业务事件
+	// （唯一约束、外键不存在），不是 bug，所以要让脚本自己决定回什么状态码。
+	obj.Set("try", gojs.NewNative("try", func(args []gojs.Value) (gojs.Value, error) {
+		res, err := query(argText(args, 0), args[1:])
+		if err != nil {
+			code, msg := db.SQLState(err)
+			e := gojs.NewObject()
+			e.Set("code", gojs.String(code))
+			e.Set("text", gojs.String(msg))
+			return gojs.NewArray(gojs.Null, e), nil
+		}
+		if res != nil && len(res.Columns) > 0 {
+			return gojs.NewArray(resultRows(res), gojs.Null), nil
+		}
+		affected := 0
+		if res != nil {
+			affected = res.Affected
+		}
+		return gojs.NewArray(gojs.Number(affected), gojs.Null), nil
+	}))
+
+	obj.Set("insert", gojs.NewNative("insert", func(args []gojs.Value) (gojs.Value, error) {
+		return dbInsert(run, argText(args, 0), argValueAt(args, 1))
+	}))
+	obj.Set("update", gojs.NewNative("update", func(args []gojs.Value) (gojs.Value, error) {
+		return dbUpdate(run, argText(args, 0), argValueAt(args, 1), argValueAt(args, 2))
+	}))
+	obj.Set("delete", gojs.NewNative("delete", func(args []gojs.Value) (gojs.Value, error) {
+		return dbDelete(run, argText(args, 0), argValueAt(args, 1))
+	}))
+
+	return obj
+}
+
+func argValueAt(args []gojs.Value, i int) gojs.Value {
+	if i >= len(args) {
+		return gojs.Null
+	}
+	return args[i]
+}
+
+// resultRows 把结果集转成对象数组。
+func resultRows(res *exec.Result) *gojs.Array {
+	if res == nil || len(res.Rows) == 0 {
+		return gojs.NewArray()
+	}
+	items := make([]gojs.Value, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		o := gojs.NewObject()
+		for i, cell := range row {
+			name := fmt.Sprintf("col%d", i)
+			if i < len(res.Columns) {
+				name = res.Columns[i].Name
+			}
+			o.Set(name, gojs.FromGo(cell))
+		}
+		items = append(items, o)
+	}
+	return &gojs.Array{Items: items}
+}
+
+// ---- 参数绑定 ----
+
+// bindSQL 把 `?` 占位符换成安全的字面量。
+//
+// **这不是字符串拼接**：值不是直接插进 SQL 文本，而是先按类型转成规范的
+// 字面量（字符串单引号 + 内部单引号加倍），并且只替换**字符串/标识符之外**的
+// `?`。所以 `db.query("... where name = ?", "'; drop table t; --")` 里那串东西
+// 只会变成一个普通字符串值。
+//
+// 为什么不走引擎的参数协议：godb 的执行层（db.Exec）只接受 SQL 文本，PG 协议
+// 那边也是在 pgwire 里做同样的替换（见 pgwire/params.go）。要做真绑定得改
+// 执行器，那是另一件事。
+func bindSQL(query string, args []gojs.Value) (string, error) {
+	if !strings.ContainsRune(query, '?') {
+		if len(args) > 0 {
+			return "", fmt.Errorf("SQL 里没有 ? 占位符，但传了 %d 个参数", len(args))
+		}
+		return query, nil
+	}
+
+	var b strings.Builder
+	b.Grow(len(query) + 16*len(args))
+	argi := 0
+	runes := []rune(query)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		// 单引号字符串：原样复制（'' 是转义的单引号）
+		if r == '\'' {
+			b.WriteRune(r)
+			for i++; i < len(runes); i++ {
+				b.WriteRune(runes[i])
+				if runes[i] == '\'' {
+					if i+1 < len(runes) && runes[i+1] == '\'' {
+						i++
+						b.WriteRune(runes[i])
+						continue
+					}
+					break
+				}
+			}
+			continue
+		}
+		// 双引号标识符：同理
+		if r == '"' {
+			b.WriteRune(r)
+			for i++; i < len(runes); i++ {
+				b.WriteRune(runes[i])
+				if runes[i] == '"' {
+					break
+				}
+			}
+			continue
+		}
+		// 注释：`--` 到行尾、`/* */` 到闭合。不跳过的话，注释里的 ? 会被当成占位符，
+		// 参数就会错位（症状是"值绑到了别的字段"，很难看出来）。
+		if r == '-' && i+1 < len(runes) && runes[i+1] == '-' {
+			for ; i < len(runes) && runes[i] != '\n'; i++ {
+				b.WriteRune(runes[i])
+			}
+			if i < len(runes) {
+				b.WriteRune(runes[i])
+			}
+			continue
+		}
+		if r == '/' && i+1 < len(runes) && runes[i+1] == '*' {
+			b.WriteString("/*")
+			i += 2
+			for ; i < len(runes); i++ {
+				if runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '/' {
+					b.WriteString("*/")
+					i++
+					break
+				}
+				b.WriteRune(runes[i])
+			}
+			continue
+		}
+		if r == '?' {
+			if argi >= len(args) {
+				return "", fmt.Errorf("SQL 里有 %d 个 ? 占位符，但只传了 %d 个参数", countPlaceholders(query), len(args))
+			}
+			lit, err := sqlLiteral(args[argi])
+			if err != nil {
+				return "", fmt.Errorf("第 %d 个参数: %w", argi+1, err)
+			}
+			b.WriteString(lit)
+			argi++
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if argi < len(args) {
+		return "", fmt.Errorf("SQL 里只有 %d 个 ? 占位符，但传了 %d 个参数", argi, len(args))
+	}
+	return b.String(), nil
+}
+
+func countPlaceholders(q string) int {
+	n := 0
+	inStr := false
+	for _, r := range q {
+		switch {
+		case r == '\'':
+			inStr = !inStr
+		case r == '?' && !inStr:
+			n++
+		}
+	}
+	return n
+}
+
+// sqlLiteral 把一个 gojs 值转成 SQL 字面量。
+func sqlLiteral(v gojs.Value) (string, error) {
+	switch x := v.(type) {
+	case gojs.NullT:
+		return "NULL", nil
+	case gojs.Bool:
+		if bool(x) {
+			return "TRUE", nil
+		}
+		return "FALSE", nil
+	case gojs.Number:
+		f := float64(x)
+		if f != f {
+			return "", fmt.Errorf("不能把 NaN 当 SQL 参数")
+		}
+		if f > 1.7976931348623157e308 || f < -1.7976931348623157e308 {
+			return "", fmt.Errorf("不能把无穷大当 SQL 参数")
+		}
+		return gojs.FormatNumber(f), nil
+	case gojs.String:
+		// 单引号加倍是 PG 的转义规则；这样字符串永远是"一个值"，不会变成 SQL
+		return "'" + strings.ReplaceAll(string(x), "'", "''") + "'", nil
+	}
+	// 数组/对象/函数当参数：拒绝，而不是 stringify。
+	// 让人以为"传了个对象进去"比直接报错更危险 —— 会静默写进 "[object Object]"。
+	return "", fmt.Errorf("SQL 参数只能是 null / 数字 / 布尔 / 字符串，不能是 %s", v.Kind())
+}
+
+// ---- 对象式增删改 ----
+
+// tableColumns 取表的列名。用 `select * ... limit 0` 而不是查系统表：
+// 少一条依赖，而且拿到的是**这个库、这个会话**看到的真实列。
+func tableColumns(run func(string) (*exec.Result, error), table string) ([]string, error) {
+	if err := checkIdent(table); err != nil {
+		return nil, err
+	}
+	res, err := run("select * from " + table + " limit 0")
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || len(res.Columns) == 0 {
+		return nil, fmt.Errorf("表 %s 没有列（或不存在）", table)
+	}
+	names := make([]string, len(res.Columns))
+	for i, c := range res.Columns {
+		names[i] = c.Name
+	}
+	return names, nil
+}
+
+// checkIdent 校验表名/列名。
+//
+// 表名会被拼进 SQL（不能当参数绑），所以必须自己挡：只允许字母开头的
+// 标识符。不挡的话 `db.delete("t; drop table x", ...)` 就能删库。
+func checkIdent(name string) error {
+	if name == "" {
+		return fmt.Errorf("表名不能为空")
+	}
+	for i, r := range name {
+		ok := r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(i > 0 && r >= '0' && r <= '9')
+		if !ok {
+			return fmt.Errorf("表名 %q 里有非法字符 %q（只能是字母、数字、下划线，且不能以数字开头）", name, string(r))
+		}
+	}
+	if len(name) > 63 {
+		return fmt.Errorf("表名太长")
+	}
+	return nil
+}
+
+// normalizeCol 把两侧的列名归一化后比较：忽略大小写和下划线。
+//
+// 这样 JS 侧写 `categoryId`、库里叫 `category_id` 也能对上 —— 省掉"记住每个
+// 列的下划线在哪"的负担，而这是对象式增删改最容易被抱怨的地方。
+func normalizeCol(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '_' {
+			continue
+		}
+		if r >= 'A' && r <= 'Z' {
+			r = r - 'A' + 'a'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// mapKeys 把 JS 对象的键映射成真实列名，返回列名与对应的值。
+func mapKeys(table string, obj *gojs.Object, cols []string) ([]string, []gojs.Value, error) {
+	keys := obj.Keys()
+	names := make([]string, 0, len(keys))
+	vals := make([]gojs.Value, 0, len(keys))
+	for _, k := range keys {
+		real := ""
+		for _, c := range cols {
+			if normalizeCol(c) == normalizeCol(k) {
+				real = c
+				break
+			}
+		}
+		if real == "" {
+			// 不静默忽略：拼错字段名是最常见的错，忽略等于"改了没生效"，
+			// 而脚本还会以为自己写成功了。
+			return nil, nil, fmt.Errorf("表 %s 没有列 %q（可用的列：%s）", table, k, strings.Join(cols, ", "))
+		}
+		names = append(names, real)
+		vals = append(vals, obj.Get(k))
+	}
+	return names, vals, nil
+}
+
+func dbInsert(run func(string) (*exec.Result, error), table string, val gojs.Value) (gojs.Value, error) {
+	if err := checkIdent(table); err != nil {
+		return gojs.Null, err
+	}
+	cols, err := tableColumns(run, table)
+	if err != nil {
+		return gojs.Null, err
+	}
+
+	// 批量：数组里每个元素是一行
+	if arr, ok := val.(*gojs.Array); ok {
+		if arr.Len() == 0 {
+			return gojs.Number(0), nil
+		}
+		var head []string
+		var tuples []string
+		for i, item := range arr.Items {
+			obj, ok := item.(*gojs.Object)
+			if !ok {
+				return gojs.Null, fmt.Errorf("批量插入的第 %d 行不是对象", i+1)
+			}
+			names, vals, err := mapKeys(table, obj, cols)
+			if err != nil {
+				return gojs.Null, err
+			}
+			if i == 0 {
+				head = names
+			}
+			lits := make([]string, len(vals))
+			for j, v := range vals {
+				s, err := sqlLiteral(v)
+				if err != nil {
+					return gojs.Null, fmt.Errorf("第 %d 行的 %s: %w", i+1, names[j], err)
+				}
+				lits[j] = s
+			}
+			tuples = append(tuples, "("+strings.Join(lits, ", ")+")")
+		}
+		sqlText := "insert into " + table + " (" + strings.Join(head, ", ") + ") values " +
+			strings.Join(tuples, ", ")
+		res, err := run(sqlText)
+		if err != nil {
+			return gojs.Null, err
+		}
+		n := 0
+		if res != nil {
+			n = res.Affected
+			if n == 0 {
+				n = res.RowCount
+			}
+		}
+		return gojs.Number(n), nil
+	}
+
+	obj, ok := val.(*gojs.Object)
+	if !ok {
+		return gojs.Null, fmt.Errorf("db.insert 的第二个参数必须是对象（或对象数组）")
+	}
+	names, vals, err := mapKeys(table, obj, cols)
+	if err != nil {
+		return gojs.Null, err
+	}
+	if len(names) == 0 {
+		return gojs.Null, fmt.Errorf("db.insert 的对象里没有任何字段")
+	}
+	lits := make([]string, len(vals))
+	for i, v := range vals {
+		s, err := sqlLiteral(v)
+		if err != nil {
+			return gojs.Null, fmt.Errorf("%s: %w", names[i], err)
+		}
+		lits[i] = s
+	}
+	// returning * 拿回整行：主键叫什么名字由表决定，不能用 `returning id` 硬编码
+	sqlText := "insert into " + table + " (" + strings.Join(names, ", ") + ") values (" +
+		strings.Join(lits, ", ") + ") returning *"
+	res, err := run(sqlText)
+	if err != nil {
+		return gojs.Null, err
+	}
+	if res == nil || len(res.Rows) == 0 {
+		return gojs.Null, nil
+	}
+	// 找名为 id 的列（忽略大小写）；找不到就给 null —— 表没有自增主键
+	for i, c := range res.Columns {
+		if strings.EqualFold(c.Name, "id") {
+			return gojs.FromGo(res.Rows[0][i]), nil
+		}
+	}
+	return gojs.Null, nil
+}
+
+func dbUpdate(run func(string) (*exec.Result, error), table string, val, cond gojs.Value) (gojs.Value, error) {
+	if err := checkIdent(table); err != nil {
+		return gojs.Null, err
+	}
+	cols, err := tableColumns(run, table)
+	if err != nil {
+		return gojs.Null, err
+	}
+	obj, ok := val.(*gojs.Object)
+	if !ok || len(obj.Keys()) == 0 {
+		return gojs.Null, fmt.Errorf("db.update 的第二个参数必须是带字段的对象")
+	}
+	names, vals, err := mapKeys(table, obj, cols)
+	if err != nil {
+		return gojs.Null, err
+	}
+	sets := make([]string, len(names))
+	for i := range names {
+		lit, err := sqlLiteral(vals[i])
+		if err != nil {
+			return gojs.Null, fmt.Errorf("%s: %w", names[i], err)
+		}
+		sets[i] = names[i] + " = " + lit
+	}
+	where, err := whereClause(table, cond, cols)
+	if err != nil {
+		return gojs.Null, err
+	}
+	res, err := run("update " + table + " set " + strings.Join(sets, ", ") + where)
+	if err != nil {
+		return gojs.Null, err
+	}
+	if res == nil {
+		return gojs.Number(0), nil
+	}
+	return gojs.Number(res.Affected), nil
+}
+
+func dbDelete(run func(string) (*exec.Result, error), table string, cond gojs.Value) (gojs.Value, error) {
+	if err := checkIdent(table); err != nil {
+		return gojs.Null, err
+	}
+	cols, err := tableColumns(run, table)
+	if err != nil {
+		return gojs.Null, err
+	}
+	where, err := whereClause(table, cond, cols)
+	if err != nil {
+		return gojs.Null, err
+	}
+	res, err := run("delete from " + table + where)
+	if err != nil {
+		return gojs.Null, err
+	}
+	if res == nil {
+		return gojs.Number(0), nil
+	}
+	return gojs.Number(res.Affected), nil
+}
+
+// whereClause 用等值条件拼出 where；**空条件一律拒绝**。
+//
+// `db.delete("t", {})` 的语义是"删整张表"，而它看起来像是"条件没写全"。
+// 这种操作必须显式写成 SQL，不能靠一个空对象就完成。
+func whereClause(table string, cond gojs.Value, cols []string) (string, error) {
+	obj, ok := cond.(*gojs.Object)
+	if !ok || len(obj.Keys()) == 0 {
+		return "", fmt.Errorf("条件不能为空：整表更新/删除请写明确的 SQL（db.exec）")
+	}
+	names, vals, err := mapKeys(table, obj, cols)
+	if err != nil {
+		return "", err
+	}
+	parts := make([]string, len(names))
+	for i := range names {
+		lit, err := sqlLiteral(vals[i])
+		if err != nil {
+			return "", fmt.Errorf("条件 %s: %w", names[i], err)
+		}
+		parts[i] = names[i] + " = " + lit
+	}
+	return " where " + strings.Join(parts, " and "), nil
+}

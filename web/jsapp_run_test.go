@@ -1,0 +1,481 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"godb/config"
+	"godb/gojs"
+)
+
+// runApp 发一个 /app/* 请求并返回响应。
+//
+// 直接走 Routes()，不直连 handler：路由本身（前缀匹配、静态资源不抢）也要一起验证。
+func runApp(t *testing.T, s *Server, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:5000"
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rr, req)
+	return rr
+}
+
+// ---- Request ----
+
+func TestJSAppRequestObject(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "req.js", `
+Response.Json({
+    method: Request.Method,
+    path: Request.Path,
+    page: Request.Query.page,
+    pageInt: Request.Int("page", 1),
+    missingInt: Request.Int("nope", 7),
+    badInt: Request.Int("bad", 9),
+    ctype: Request.Headers["content-type"],
+    body: Request.Body,
+    parsed: Request.BodyJSON().name,
+    badJSON: Request.BodyJSON() === null ? "null" : "obj"
+});
+`)
+
+	rr := runApp(t, s, "POST", "/app/req?page=3&bad=abc",
+		`{"name":"张伟"}`,
+		map[string]string{"Content-Type": "application/json"})
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("响应不是 JSON: %q", rr.Body.String())
+	}
+	want := map[string]interface{}{
+		"method":     "POST",
+		"path":       "/app/req",
+		"page":       "3",   // Query 的值是字符串
+		"pageInt":    3.0,   // Int 转成了数字
+		"missingInt": 7.0,   // 缺失用默认值
+		"badInt":     9.0,   // 非法也用默认值
+		"ctype":      "application/json",
+		"body":       `{"name":"张伟"}`,
+		"parsed":     "张伟",
+		"badJSON":    "obj",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v，期望 %v", k, got[k], v)
+		}
+	}
+
+	// 请求体不是 JSON 时 BodyJSON 返回 null（不抛错）
+	writeScript(t, root, "badjson.js", `Response.Text(String(Request.BodyJSON()));`)
+	rr = runApp(t, s, "POST", "/app/badjson", `not json`, nil)
+	if strings.TrimSpace(rr.Body.String()) != "null" {
+		t.Errorf("坏 JSON 的 BodyJSON() = %q，期望 null", rr.Body.String())
+	}
+}
+
+// ---- Response ----
+
+func TestJSAppResponseObject(t *testing.T) {
+	s, root := jsAppServer(t)
+
+	cases := []struct {
+		name     string
+		script   string
+		wantCode int
+		wantType string
+		wantBody string
+	}{
+		{"Text", `Response.Text("hi");`, 200, "text/plain; charset=utf-8", "hi"},
+		{"Json", `Response.Json({a: 1});`, 200, "application/json; charset=utf-8", `{"a":1}`},
+		{"Ok", `Response.Ok({ok: true});`, 200, "application/json; charset=utf-8", `{"ok":true}`},
+		{"Fail", `Response.Fail(404, "没找到");`, 404, "application/json; charset=utf-8", `{"error":"没找到"}`},
+		{"StatusWrite", `Response.Status(201); Response.Write("made");`, 201, "text/html; charset=utf-8", "made"},
+		{"WriteAppend", `Response.Write("a"); Response.Write("b");`, 200, "text/html; charset=utf-8", "ab"},
+		{"StatusOnly", `Response.Status(204);`, 204, "text/html; charset=utf-8", ""},
+	}
+	for _, c := range cases {
+		writeScript(t, root, c.name+".js", c.script)
+		rr := runApp(t, s, "GET", "/app/"+c.name, "", nil)
+		if rr.Code != c.wantCode {
+			t.Errorf("%s 状态 %d，期望 %d（body=%q）", c.name, rr.Code, c.wantCode, rr.Body.String())
+		}
+		if got := rr.Header().Get("Content-Type"); got != c.wantType {
+			t.Errorf("%s Content-Type = %q，期望 %q", c.name, got, c.wantType)
+		}
+		if got := rr.Body.String(); got != c.wantBody {
+			t.Errorf("%s body = %q，期望 %q", c.name, got, c.wantBody)
+		}
+		// 脚本的响应不该被缓存
+		if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s Cache-Control = %q", c.name, got)
+		}
+	}
+
+	// 自定义头
+	writeScript(t, root, "hdr.js", `Response.Header("X-Test", "1"); Response.Text("x");`)
+	rr := runApp(t, s, "GET", "/app/hdr", "", nil)
+	if got := rr.Header().Get("X-Test"); got != "1" {
+		t.Errorf("自定义头 = %q", got)
+	}
+
+	// Fail 的状态码越界要兜到 500，不能把非法状态码发给客户端
+	writeScript(t, root, "badfail.js", `Response.Fail(999, "x");`)
+	if rr := runApp(t, s, "GET", "/app/badfail", "", nil); rr.Code != 500 {
+		t.Errorf("Fail(999) 的状态码 = %d，期望兜到 500", rr.Code)
+	}
+}
+
+// ---- db ----
+
+func TestJSAppDBQuery(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "init.js", `
+const [r1, e1] = db.try("drop table if exists gojs_t");
+const [r2, e2] = db.try("create table gojs_t (id int4 primary key, name text, dept_id int4)");
+if (e1 !== null || e2 !== null) { Response.Fail(500, "建表失败"); return; }
+db.exec("insert into gojs_t (id, name, dept_id) values (?, ?, ?)", 1, "张伟", 10);
+db.exec("insert into gojs_t (id, name, dept_id) values (?, ?, ?)", 2, "李娜", 10);
+Response.Text("ok");
+`)
+	if rr := runApp(t, s, "GET", "/app/init", "", nil); rr.Code != 200 {
+		t.Fatalf("建表失败: %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, root, "q.js", `
+const all = db.query("select id, name from gojs_t order by id");
+const one = db.one("select name from gojs_t where id = ?", 2);
+const none = db.one("select * from gojs_t where id = ?", 99);
+const filtered = db.query("select name from gojs_t where dept_id = ? order by id", 10);
+Response.Json({
+    count: all.length,
+    first: all[0].name,
+    secondId: all[1].id,
+    one: one.name,
+    none: none,
+    filtered: filtered.length
+});
+`)
+	rr := runApp(t, s, "GET", "/app/q", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("查询失败: %d %q", rr.Code, rr.Body.String())
+	}
+	want := `{"count":2,"first":"张伟","secondId":2,"one":"李娜","none":null,"filtered":2}`
+	if rr.Body.String() != want {
+		t.Errorf("响应 = %s\n期望 %s", rr.Body.String(), want)
+	}
+
+	// db.exec 返回影响行数
+	writeScript(t, root, "exec.js", `
+const n = db.exec("update gojs_t set name = ? where dept_id = ?", "改名", 10);
+Response.Text(String(n));
+`)
+	if rr := runApp(t, s, "GET", "/app/exec", "", nil);
+		strings.TrimSpace(rr.Body.String()) != "2" {
+		t.Errorf("db.exec 返回 %q，期望 2", rr.Body.String())
+	}
+}
+
+// db.try：唯一约束冲突要能拿到 SQLSTATE，而不是 500。
+func TestJSAppDBTry(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "setup.js", `
+db.try("drop table if exists gojs_u");
+db.try("create table gojs_u (id int4 primary key, name text)");
+Response.Text("ok");
+`)
+	runApp(t, s, "GET", "/app/setup", "", nil)
+
+	writeScript(t, root, "dup.js", `
+const [ok1, err1] = db.try("insert into gojs_u (id, name) values (?, ?)", 1, "a");
+const [ok2, err2] = db.try("insert into gojs_u (id, name) values (?, ?)", 1, "b");
+Response.Json({
+    first: err1 === null ? "ok" : "err",
+    second: err2 === null ? "ok" : "err",
+    code: err2 === null ? null : err2.code,
+    hasText: err2 !== null && err2.text.length > 0
+});
+`)
+	rr := runApp(t, s, "GET", "/app/dup", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("db.try 不该让请求失败: %d %q", rr.Code, rr.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("响应不是 JSON: %q", rr.Body.String())
+	}
+	if got["first"] != "ok" || got["second"] != "err" {
+		t.Errorf("两次插入的结果 = %v / %v", got["first"], got["second"])
+	}
+	if got["code"] != "23505" {
+		t.Errorf("唯一冲突的 SQLSTATE = %v，期望 23505", got["code"])
+	}
+	if got["hasText"] != true {
+		t.Error("错误对象应当带 text")
+	}
+}
+
+// db.query 出错时是**真错误**（500），这点和 db.try 不同：
+// 查询写错是 bug，应该暴露出来。
+func TestJSAppDBQueryErrorIsFatal(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "bad.js", `db.query("select * from no_such_table");`)
+	rr := runApp(t, s, "GET", "/app/bad", "", nil)
+	if rr.Code != 500 {
+		t.Fatalf("状态 %d，期望 500（body=%q）", rr.Code, rr.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("错误响应不是 JSON: %q", rr.Body.String())
+	}
+	if got["error"] != "runtime_error" {
+		t.Errorf("error 字段 = %v", got["error"])
+	}
+	if got["line"] != 1.0 {
+		t.Errorf("line = %v，期望 1", got["line"])
+	}
+}
+
+// 参数绑定：值不会被当成 SQL。
+func TestJSAppParamInjection(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "setup.js", `
+db.try("drop table if exists gojs_i");
+db.try("create table gojs_i (name text)");
+Response.Text("ok");
+`)
+	runApp(t, s, "GET", "/app/setup", "", nil)
+
+	// 恶意参数：如果拼字符串就会 drop 掉表
+	writeScript(t, root, "inj.js", `
+const evil = "'); drop table gojs_i; --";
+db.exec("insert into gojs_i (name) values (?)", evil);
+const rows = db.query("select name from gojs_i");
+Response.Json({ n: rows.length, name: rows[0].name, same: rows[0].name === evil });
+`)
+	rr := runApp(t, s, "GET", "/app/inj", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("状态 %d，body=%q", rr.Code, rr.Body.String())
+	}
+	var got struct {
+		N    int    `json:"n"`
+		Name string `json:"name"`
+		Same bool   `json:"same"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("响应不是 JSON: %q", rr.Body.String())
+	}
+	if got.N != 1 || !got.Same {
+		t.Errorf("参数被当成 SQL 了：n=%d same=%v name=%q", got.N, got.Same, got.Name)
+	}
+
+	// 表还在（没被 drop）
+	writeScript(t, root, "check.js", `Response.Text(String(db.query("select * from gojs_i").length));`)
+	if rr := runApp(t, s, "GET", "/app/check", "", nil); strings.TrimSpace(rr.Body.String()) != "1" {
+		t.Errorf("表被删掉了或者行数不对: %q", rr.Body.String())
+	}
+}
+
+// 参数个数对不上要报错，不能默默少绑一个。
+func TestJSAppParamCountMismatch(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "m1.js", `db.query("select ? as a, ? as b", 1);`)
+	rr := runApp(t, s, "GET", "/app/m1", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "占位符") {
+		t.Errorf("少传参数 → %d %q", rr.Code, rr.Body.String())
+	}
+
+	writeScript(t, root, "m2.js", `db.query("select 1");`)
+	rr = runApp(t, s, "GET", "/app/m2", "", nil)
+	if rr.Code != 200 {
+		t.Errorf("没有参数的查询不该报错: %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// ---- 对象式增删改 ----
+
+func TestJSAppObjectCRUD(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "setup.js", `
+db.try("drop table if exists gojs_c");
+db.try("create table gojs_c (id int4 primary key, user_name text, dept_id int4)");
+Response.Text("ok");
+`)
+	runApp(t, s, "GET", "/app/setup", "", nil)
+
+	// 键名 camelCase → 列名 snake_case；insert 返回自增/主键值
+	writeScript(t, root, "ins.js", `
+const id = db.insert("gojs_c", { id: 7, userName: "张伟", deptId: 3 });
+const n = db.insert("gojs_c", [
+    { id: 8, userName: "李娜", deptId: 3 },
+    { id: 9, userName: "王强", deptId: 4 }
+]);
+Response.Json({ id: id, batch: n });
+`)
+	rr := runApp(t, s, "GET", "/app/ins", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("插入失败: %d %q", rr.Code, rr.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("响应不是 JSON: %q", rr.Body.String())
+	}
+	if got["id"] != 7.0 {
+		t.Errorf("insert 返回 id = %v，期望 7", got["id"])
+	}
+	if got["batch"] != 2.0 {
+		t.Errorf("批量插入返回 %v，期望 2", got["batch"])
+	}
+
+	// update / delete：条件也是对象，键名同样归一化
+	writeScript(t, root, "upd.js", `
+const u = db.update("gojs_c", { userName: "改名" }, { deptId: 3 });
+const d = db.delete("gojs_c", { id: 9 });
+const left = db.query("select id, user_name from gojs_c order by id");
+Response.Json({ updated: u, deleted: d, left: left });
+`)
+	rr = runApp(t, s, "GET", "/app/upd", "", nil)
+	if rr.Code != 200 {
+		t.Fatalf("更新失败: %d %q", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), `"updated":2`) ||
+		!strings.Contains(rr.Body.String(), `"deleted":1`) {
+		t.Errorf("响应 = %s", rr.Body.String())
+	}
+
+	// 拼错列名要报错，不能静默忽略
+	writeScript(t, root, "badcol.js", `db.insert("gojs_c", { noSuchColumn: 1 });`)
+	rr = runApp(t, s, "GET", "/app/badcol", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "没有列") {
+		t.Errorf("拼错列名 → %d %q", rr.Code, rr.Body.String())
+	}
+
+	// 空条件拒绝执行（否则就是整表删）
+	writeScript(t, root, "nodel.js", `db.delete("gojs_c", {});`)
+	rr = runApp(t, s, "GET", "/app/nodel", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "条件不能为空") {
+		t.Errorf("空条件 → %d %q", rr.Code, rr.Body.String())
+	}
+
+	// 表名里塞 SQL 要挡住
+	writeScript(t, root, "badtable.js", `db.delete("gojs_c; drop table gojs_c", { id: 1 });`)
+	rr = runApp(t, s, "GET", "/app/badtable", "", nil)
+	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "非法字符") {
+		t.Errorf("坏表名 → %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// ---- 错误响应 ----
+
+func TestJSAppErrorResponses(t *testing.T) {
+	s, root := jsAppServer(t)
+
+	// 语法错误：带行列，指到出事的那一行
+	writeScript(t, root, "syn.js", "let a = 1;\nlet b = ;\n")
+	rr := runApp(t, s, "GET", "/app/syn", "", nil)
+	if rr.Code != 500 {
+		t.Fatalf("语法错误状态 %d", rr.Code)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("不是 JSON: %q", rr.Body.String())
+	}
+	if got["error"] != "syntax_error" {
+		t.Errorf("error = %v", got["error"])
+	}
+	if got["line"] != 2.0 {
+		t.Errorf("line = %v，期望 2", got["line"])
+	}
+	if got["file"] != "syn.js" {
+		t.Errorf("file = %v，期望 syn.js", got["file"])
+	}
+
+	// 运行时错误：带调用栈
+	writeScript(t, root, "run.js", `
+const inner = () => null.x;
+const outer = () => inner();
+outer();
+`)
+	rr = runApp(t, s, "GET", "/app/run", "", nil)
+	if rr.Code != 500 {
+		t.Fatalf("运行时错误状态 %d", rr.Code)
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("不是 JSON: %q", rr.Body.String())
+	}
+	if got["error"] != "runtime_error" {
+		t.Errorf("error = %v", got["error"])
+	}
+	stack, _ := got["stack"].([]interface{})
+	if len(stack) < 2 {
+		t.Fatalf("stack 太短: %v", got["stack"])
+	}
+	joined := ""
+	for _, f := range stack {
+		joined += f.(string) + "\n"
+	}
+	if !strings.Contains(joined, "inner") || !strings.Contains(joined, "outer") {
+		t.Errorf("调用栈不完整:\n%s", joined)
+	}
+
+	// 超时：504，且 error 是 timeout（和脚本 bug 区分开）
+	writeScript(t, root, "loop.js", `while (true) { }`)
+	seed := config.Default()
+	seed.JS.TimeoutSec = 1 // 别让测试等 5 秒
+	store, err := config.Load(t.TempDir(), seed, nil)
+	if err != nil {
+		t.Fatalf("加载配置: %v", err)
+	}
+	s.Config = store
+	rr = runApp(t, s, "GET", "/app/loop", "", nil)
+	if rr.Code != 504 {
+		t.Errorf("超时状态 %d，期望 504（body=%q）", rr.Code, rr.Body.String())
+	}
+}
+
+// ?db= 选库：脚本要能打到指定的库上（手册 §4.5）。
+func TestJSAppSelectDBByQuery(t *testing.T) {
+	s, mgr, dir := newDBServer(t)
+	if err := gojs.EnsureWorkspace(dir); err != nil {
+		t.Fatalf("准备脚本目录: %v", err)
+	}
+	root := gojs.WebRoot(dir)
+
+	if _, err := mgr.Create("shop"); err != nil {
+		t.Fatalf("建库: %v", err)
+	}
+
+	writeScript(t, root, "which.js", `
+db.try("drop table if exists mark_t");
+db.try("create table mark_t (v text)");
+db.exec("insert into mark_t (v) values (?)", "hit");
+Response.Text(String(db.query("select v from mark_t").length));
+`)
+
+	// 默认库写一行
+	if rr := runApp(t, s, "GET", "/app/which", "", nil); strings.TrimSpace(rr.Body.String()) != "1" {
+		t.Fatalf("默认库: %q", rr.Body.String())
+	}
+
+	// shop 库是空的：同样的脚本会在那边**自己建表**，说明确实换了库
+	writeScript(t, root, "count.js", `Response.Text(String(db.query("select * from mark_t").length));`)
+	if rr := runApp(t, s, "GET", "/app/count", "", nil); strings.TrimSpace(rr.Body.String()) != "1" {
+		t.Fatalf("默认库的行数: %q", rr.Body.String())
+	}
+	// shop 里还没有 mark_t，查询会报错（500）—— 证明确实没打在默认库上
+	rr := runApp(t, s, "GET", "/app/count?db=shop", "", nil)
+	if rr.Code != 500 {
+		t.Errorf("?db=shop 时应当查不到默认库的表，实际 %d %q", rr.Code, rr.Body.String())
+	}
+
+	// 不存在的库：回落默认库（不报错），和 cookie 规则一致
+	if rr := runApp(t, s, "GET", "/app/count?db=no_such_db", "", nil); rr.Code != 200 {
+		t.Errorf("不存在的库应当回落默认库，实际 %d %q", rr.Code, rr.Body.String())
+	}
+}

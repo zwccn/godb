@@ -11,6 +11,14 @@ import (
 	"unicode/utf8"
 )
 
+// NewNative 把 Go 函数包装成 gojs 的函数值（宿主注入 db.query 之类要用）。
+func NewNative(name string, fn func(args []Value) (Value, error)) *Function {
+	return &Function{Name: name, Native: fn}
+}
+
+// ParseJSON 解析 JSON，保持键的顺序。宿主用它实现 Request.BodyJSON()。
+func ParseJSON(s string) (Value, error) { return decodeJSON(s) }
+
 // nativeMethod 把一个 Go 函数包装成 gojs 的函数值。
 //
 // 内置方法都走这里：它们拿不到位置信息，出错时由调用点（解释器）补位置。

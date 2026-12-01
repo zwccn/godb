@@ -1029,53 +1029,8 @@ func textValue(v interface{}) []byte {
 
 // ---------- 错误码映射 ----------
 
-func mapError(err error) (string, string) {
-	msg := err.Error()
-	// 语句超时 / 被 Kill：PG 用 57014（query_canceled）。
-	// 客户端认这个码 —— psql 显示成「canceling statement due to statement timeout」，
-	// JDBC 抛 SQLTimeoutException；落到 42000 的话只能当普通语法错处理。
-	var ste *txn.StatementTimeoutError
-	if errors.As(err, &ste) {
-		return "57014", msg
-	}
-	if errors.Is(err, txn.ErrCanceled) || errors.Is(err, db.ErrCanceled) {
-		return "57014", msg
-	}
-	// 背压错误：用标准 SQLSTATE，客户端能识别为「暂时不可用」并重试
-	var tq *db.TooManyQueuedError
-	var qt *db.QueueTimeoutError
-	if errors.As(err, &tq) {
-		return "53300", msg // too_many_connections
-	}
-	if errors.As(err, &qt) {
-		return "55P03", msg // lock_not_available
-	}
-	switch {
-	case strings.Contains(msg, "syntax error") || strings.Contains(msg, "unexpected"):
-		return "42601", msg
-	case strings.Contains(msg, "relation") && strings.Contains(msg, "does not exist"):
-		return "42P01", msg
-	case strings.Contains(msg, "column") && strings.Contains(msg, "does not exist"):
-		return "42703", msg
-	case strings.Contains(msg, "duplicate key value"):
-		return "23505", msg
-	case strings.Contains(msg, "not-null constraint"):
-		return "23502", msg
-	case strings.Contains(msg, "死锁") || strings.Contains(msg, "后进让先进"):
-		return "40P01", msg // 事务冲突回滚
-	case strings.Contains(msg, "等待锁超时"):
-		return "55P03", msg // 锁等待超时
-	case strings.Contains(msg, "等待锁冲突"):
-		return "40P01", msg // 互等让位（DeadlockError）
-	case strings.Contains(msg, "out of range"):
-		return "22003", msg // numeric_value_out_of_range
-	case strings.Contains(msg, "aborted"):
-		return "25P02", msg
-	case strings.Contains(msg, "cannot run DDL inside"):
-		return "25001", msg
-	}
-	return "42000", msg
-}
+// mapError 保留成薄封装：pgwire 里十几个调用点不用动，逻辑只在 db 里有一份。
+func mapError(err error) (string, string) { return db.SQLState(err) }
 
 // parseCopyStatement 判断这条语句是不是单独的 COPY。不是就返回 nil（走普通路径）。
 func parseCopyStatement(text string) *sql.Copy {

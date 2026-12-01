@@ -32,7 +32,7 @@ func writeScript(t *testing.T, root, rel, content string) {
 	}
 }
 
-// /app/* 的门面：路由找对文件、状态码对、响应体里能看出是哪个脚本。
+// /app/* 的门面：路由找对文件、脚本真的被执行、状态码对。
 func TestJSAppRoutesToScript(t *testing.T) {
 	s, root := jsAppServer(t)
 	writeScript(t, root, "index.js", `Response.Text("hello");`)
@@ -40,14 +40,15 @@ func TestJSAppRoutesToScript(t *testing.T) {
 
 	h := s.Routes()
 
+	// 响应体就是脚本写下的内容 —— 不再是 M0 阶段的占位文本
 	cases := []struct {
 		path     string
 		wantCode int
 		wantBody string
 	}{
-		{"/app/index", 200, "web/index.js"},
-		{"/app/index.js", 200, "web/index.js"},
-		{"/app/api/users", 200, "web/api/users.js"},
+		{"/app/index", 200, "hello"},
+		{"/app/index.js", 200, "hello"},
+		{"/app/api/users", 200, "users"},
 		{"/app/nothing", 404, "404"},
 		{"/app/api", 404, "404"}, // 目录不是脚本
 	}

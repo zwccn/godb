@@ -70,7 +70,7 @@ let const if else for while return break continue switch case default true false
 | 阶段 | 目标 | 交付物 | 规模 | 进度 |
 |---|---|---|---|---|
 | **M0** | 骨架与契约 | 包结构、Value 模型、错误类型、路由接入（脚本先返回固定文本） | ~300 行 | ✅ 8/8 |
-| **M1** | 语言核心 + 宿主闭环 | 能写「查表 → 过滤 → 返回 JSON」的真实接口 | ~1600 行 | 语言层 ✅（101 条测试、覆盖 87%）/ 宿主桥接（Request/Response/db）未开始 |
+| **M1** | 语言核心 + 宿主闭环 | 能写「查表 → 过滤 → 返回 JSON」的真实接口 | ~1600 行 | ✅ 全部完成（语言层 + Request/Response/db + 错误响应 + 请求日志） |
 | **M2** | 语法糖 + 模块化 | 能写正常业务脚本（模板字符串、解构、`require`） | ~1500 行 | 未开始 |
 | **M3** | 网络与进阶 | 出网、事务、性能优化、编辑器提示 | ~800 行 | 未开始 |
 
@@ -142,29 +142,29 @@ let const if else for while return break continue switch case default true false
 | M1-19 | `String` 基础（`length` `charAt` `indexOf` `substring` `toUpperCase` `toLowerCase` `trim`） | 单测，含中文（按 UTF-16 或 rune？→ **定 rune**，见风险 R2） | ✅ |
 | M1-20 | `Math`（`round` `floor` `ceil` `abs` `max` `min` `random`） | `Math.random()` 落在 `[0,1)` | ✅ |
 | M1-21 | `JSON.parse` / `JSON.stringify`（含 `undefined` 与循环引用的处理） | 循环引用抛 `TypeError: Converting circular structure to JSON` | ✅ |
-| M1-22 | `console.log/error/warn`，输出到服务端日志并带请求 id + 文件:行 | 日志里能定位到脚本行 | ◐ 脚本侧好了，请求 id 待 M1-d |
+| M1-22 | `console.log/error/warn`，输出到服务端日志并带请求 id + 文件:行 | 日志里能定位到脚本行 | ✅ |
 | M1-23 | 全局函数：`Number()` / `String()` / `Array.isArray()` / `Object.keys()` | 单测：`Number("12")` → 12、`Number("x")` → NaN、`Array.isArray([])` → true | ✅ |
 
 ### 3.5 宿主桥接
 
 | 编号 | 任务 | 验收标准 | 状态 |
 |---|---|---|---|
-| M1-24 | `Request`：`Method` `Path` `Query`（对象）`Headers` `Body`（字符串）`BodyJSON()` `Int(name, def)` | 端到端：POST JSON 能取到；`Request.Int("page", 1)` 参数缺失时返回 1 | ⬜ |
-| M1-25 | `Response`：`Json(v)` `Text(s)` `Ok(v)` `Fail(code, msg)` `Status(code)` `Header(k,v)` `Write(s)` | 端到端：`Fail(404, "x")` 返回 404 + `{"error":"x"}`；`Json` 自动设 `Content-Type` | ⬜ |
-| M1-26 | `Response` 默认值：`200`、`text/html; charset=utf-8` | 不调 `Status`/`Header` 也能正常返回 | ⬜ |
-| M1-27 | `db.query` / `db.one` / `db.exec`：参数绑定走 `?`；`db.one` 无结果返回 `null` | 端到端：`db.query("select * from t where id = ?", 1)`；`db.one` 查不到返回 `null` 而不是报错 | ⬜ |
-| M1-28 | `db.try(sql, ...params)`：返回 `[结果, 错误]`，错误对象带 `text` 与 `code`（SQLSTATE），**不抛异常** | 端到端：唯一约束冲突时 `err.code === "23505"`，脚本继续往下走并返回 409 | ⬜ |
-| M1-29 | 多库选择：`?db=` 或 cookie `godb_db`，默认 `godb` | 端到端：切库后 `db.query` 打到另一个库 | ⬜ |
-| M1-30 | 执行超时检查点（循环回边 + 函数调用），超时抛 `TimeoutError` | 端到端：`while(true){}` 5 秒后返回 500，进程不卡死 | ⬜ |
-| M1-34 | 对象式增删改：`db.insert(表, 对象或数组)` / `db.update(表, 新值, 条件)` / `db.delete(表, 条件)`；键名按「去下划线 + 忽略大小写」匹配列；条件只支持等值 | 端到端：`db.insert("departments", { name: "测试部" })` 返回新 id；键名对不上任何列时报错；`db.delete("departments", {})` 拒绝执行 | ⬜ |
+| M1-24 | `Request`：`Method` `Path` `Query`（对象）`Headers` `Body`（字符串）`BodyJSON()` `Int(name, def)` | 端到端：POST JSON 能取到；`Request.Int("page", 1)` 参数缺失时返回 1 | ✅ |
+| M1-25 | `Response`：`Json(v)` `Text(s)` `Ok(v)` `Fail(code, msg)` `Status(code)` `Header(k,v)` `Write(s)` | 端到端：`Fail(404, "x")` 返回 404 + `{"error":"x"}`；`Json` 自动设 `Content-Type` | ✅ |
+| M1-26 | `Response` 默认值：`200`、`text/html; charset=utf-8` | 不调 `Status`/`Header` 也能正常返回 | ✅ |
+| M1-27 | `db.query` / `db.one` / `db.exec`：参数绑定走 `?`；`db.one` 无结果返回 `null` | 端到端：`db.query("select * from t where id = ?", 1)`；`db.one` 查不到返回 `null` 而不是报错 | ✅ |
+| M1-28 | `db.try(sql, ...params)`：返回 `[结果, 错误]`，错误对象带 `text` 与 `code`（SQLSTATE），**不抛异常** | 端到端：唯一约束冲突时 `err.code === "23505"`，脚本继续往下走并返回 409 | ✅ |
+| M1-29 | 多库选择：`?db=` 或 cookie `godb_db`，默认 `godb` | 端到端：切库后 `db.query` 打到另一个库 | ✅ |
+| M1-30 | 执行超时检查点（循环回边 + 函数调用），超时抛 `TimeoutError` | 端到端：`while(true){}` 5 秒后返回 500，进程不卡死 | ✅ |
+| M1-34 | 对象式增删改：`db.insert(表, 对象或数组)` / `db.update(表, 新值, 条件)` / `db.delete(表, 条件)`；键名按「去下划线 + 忽略大小写」匹配列；条件只支持等值 | 端到端：`db.insert("departments", { name: "测试部" })` 返回新 id；键名对不上任何列时报错；`db.delete("departments", {})` 拒绝执行 | ✅ |
 
 ### 3.6 错误与可观测
 
 | 编号 | 任务 | 验收标准 | 状态 |
 |---|---|---|---|
-| M1-31 | HTTP 500 响应体（JSON：`{error, message, file, line, col}`） | 端到端断言字段齐全 | ⬜ |
-| M1-32 | 控制台堆栈（模拟 V8 格式：`at func (file:line:col)`） | 嵌套调用时能看到完整调用链 | ⬜ |
-| M1-33 | 请求级日志：方法、路径、耗时、状态码、脚本文件 | 每条 `/app/*` 请求一行 | ⬜ |
+| M1-31 | HTTP 500 响应体（JSON：`{error, message, file, line, col}`） | 端到端断言字段齐全 | ✅ |
+| M1-32 | 控制台堆栈（模拟 V8 格式：`at func (file:line:col)`） | 嵌套调用时能看到完整调用链 | ✅ |
+| M1-33 | 请求级日志：方法、路径、耗时、状态码、脚本文件 | 每条 `/app/*` 请求一行 | ✅ |
 
 **M1 结束标志**：能写出并跑通下面这段真实脚本，且错误能定位到行号。
 

@@ -2295,6 +2295,46 @@ gid），所以索引完全不用重建 —— 换完文件照样能走索引点
 
 会话用 cookie `godb_sid` 区分。事务打开期间前端每 25s 发心跳；标签关掉后服务端 3 分钟回收并强制回滚、释放锁。
 
+## JS 应用（`/app/*`）
+
+把 `.js` 放进 `<数据目录>/web/`，它就变成一个接口 —— 不用编译、不用重启、不用注册：
+
+```
+<data>/web/index.js          →  GET /app
+<data>/web/api/employees.js  →  GET/POST /app/api/employees
+```
+
+```js
+// web/api/employees.js
+const rows = db.query("select id, name from employees where dept_id = ?", 1);
+const [id, err] = db.try("insert into log (msg) values (?)", "list");
+
+if (err !== null) {
+    Response.Fail(500, err.text);   // err.code 是 SQLSTATE
+    return;
+}
+Response.Json({ rows: rows });
+```
+
+- **语言**：gojs，15 个关键字（`let const if else for while return break continue switch case default true false null`），
+  完整 ES5.1 控制流 + 箭头函数 + 模板字符串 + 解构。一切同步，没有 Promise / async。
+- **宿主 API**：`Request`（Method / Path / Query / Headers / Body / BodyJSON / Int）、
+  `Response`（Json / Text / Ok / Fail / Status / Header / Write）、
+  `db`（query / one / exec / try / insert / update / delete）、`console`。
+- **参数绑定**：SQL 里用 `?`，值按类型转成字面量（字符串单引号加倍），不拼字符串。
+- **错误**：脚本报错返回 500 + `{error, message, file, line, col, stack}`；
+  超时返回 504；`db.try` 不抛错，把 SQLSTATE 交给脚本自己决定回什么状态码。
+- **限制**：单次执行超时默认 5 秒（设置页可调）；递归 200 层；
+  `/app/*` **不做登录校验**（远程开放时由脚本自己判断）；
+  表级 2PL 意味着慢脚本会占着表锁。
+
+完整语法与示例见 [docs/gojs 语法与操作手册.md](docs/gojs%20语法与操作手册.md)，
+实现进度见 [docs/gojs 实施任务清单.md](docs/gojs%20实施任务清单.md)。
+
+关掉这个功能：设置页「性能 → 脚本」取消勾选（`/app/*` 整体 404），或配置文件
+`"jsapp": {"enabled": false}`。
+
+
 ## 测试
 
 ```bash

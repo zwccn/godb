@@ -1,0 +1,241 @@
+package web
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"strings"
+
+	"godb/gojs"
+)
+
+// maxBodyBytes 是脚本能看到的请求体上限。
+//
+// 脚本里 `Request.Body` 是一整个字符串，10MB 的 body 会原样进内存再进 JS 字符串。
+// 上限和 /api/query 的处理方式一致：超过就报 413，而不是让它撑爆内存。
+const maxBodyBytes = 4 << 20
+
+// jsResponse 收集脚本写下的响应，脚本跑完再一次性发出去。
+//
+// 为什么先攒着：脚本可能在最后一步才 Response.Fail(...)，而前面的
+// Response.Write 已经写了内容。直接往 ResponseWriter 上写就没法改状态码了 ——
+// 攒着才能做到"最后写的那个说了算"。
+type jsResponse struct {
+	status  int
+	header  http.Header
+	body    bytes.Buffer
+	ctype   string
+	written bool
+}
+
+func newJSResponse() *jsResponse {
+	return &jsResponse{header: http.Header{}}
+}
+
+func (r *jsResponse) setStatus(code int) {
+	r.status = code
+}
+
+func (r *jsResponse) setHeader(k, v string) {
+	r.header.Set(k, v)
+}
+
+// writeAppend 追加内容。ctype 只在还没设过时生效（先设的说了算，
+// 和 HTTP 头一样：重复设置只会覆盖同名的那个）。
+func (r *jsResponse) writeAppend(s, ctype string) {
+	if r.ctype == "" && ctype != "" {
+		r.ctype = ctype
+	}
+	r.body.WriteString(s)
+	r.written = true
+}
+
+// flush 真正写回客户端。
+func (r *jsResponse) flush(w http.ResponseWriter) {
+	status := r.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	for k, vs := range r.header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	// 脚本没指定 Content-Type 时给默认值。
+	// 默认 text/html 而不是 application/json：这更像一个网页应用（手册 §4.2）。
+	if r.header.Get("Content-Type") == "" {
+		if r.ctype != "" {
+			w.Header().Set("Content-Type", r.ctype)
+		} else {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		}
+	}
+	// 脚本的响应按"每次都可能是新的"处理：接口返回旧数据比返回慢更糟
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	w.WriteHeader(status)
+	if r.body.Len() > 0 {
+		_, _ = w.Write(r.body.Bytes())
+	}
+}
+
+// buildRequest 把 HTTP 请求包成脚本能用的 Request 对象。
+func buildRequest(r *http.Request, body []byte) *gojs.Object {
+	obj := gojs.NewObject()
+	obj.Set("Method", gojs.String(r.Method))
+	obj.Set("Path", gojs.String(r.URL.Path))
+
+	// Query：值一律是字符串（手册里写明了）。同名参数只取第一个 ——
+	// 我们要的是"简单可预期"，多值请用 db 或自己解析 Body。
+	q := gojs.NewObject()
+	for k, vs := range r.URL.Query() {
+		if len(vs) > 0 {
+			q.Set(k, gojs.String(vs[0]))
+		}
+	}
+	obj.Set("Query", q)
+
+	// Headers：键统一小写（HTTP 头本来就不区分大小写，混着写会让人猜）
+	h := gojs.NewObject()
+	for k, vs := range r.Header {
+		if len(vs) > 0 {
+			h.Set(strings.ToLower(k), gojs.String(vs[0]))
+		}
+	}
+	obj.Set("Headers", h)
+
+	obj.Set("Body", gojs.String(string(body)))
+
+	// BodyJSON()：解析失败返回 null（没有 try/catch，这是唯一的失败形态）
+	obj.Set("BodyJSON", gojs.NewNative("BodyJSON", func(args []gojs.Value) (gojs.Value, error) {
+		v, err := gojs.ParseJSON(string(body))
+		if err != nil {
+			return gojs.Null, nil
+		}
+		return v, nil
+	}))
+
+	// Int(name, def)：Query 里的值转整数，缺失/非法就用默认值。
+	//
+	// 参数一律是字符串，所以这里必须自己转 —— 让每个脚本都写
+	// Number(Request.Query.page) 再判 NaN 太啰嗦，而且很容易漏掉 NaN 那一支。
+	obj.Set("Int", gojs.NewNative("Int", func(args []gojs.Value) (gojs.Value, error) {
+		if len(args) == 0 {
+			return gojs.Number(0), nil
+		}
+		def := gojs.Number(0)
+		if len(args) > 1 && args[1].Kind() == gojs.KindNumber {
+			def = args[1].(gojs.Number)
+		}
+		raw := q.Get(args[0].String())
+		if raw.Kind() != gojs.KindString {
+			return def, nil
+		}
+		n := raw.Float()
+		if n != n { // NaN：不是数字就退默认值
+			return def, nil
+		}
+		return gojs.Number(n), nil
+	}))
+
+	return obj
+}
+
+// buildResponse 把收集器包成脚本能用的 Response 对象。
+func buildResponse(resp *jsResponse) *gojs.Object {
+	obj := gojs.NewObject()
+
+	// Status(code)：只改状态码，内容还要自己写
+	obj.Set("Status", gojs.NewNative("Status", func(args []gojs.Value) (gojs.Value, error) {
+		resp.setStatus(int(toInt(args, 0, 200)))
+		return obj, nil // 返回自己，可以链式
+	}))
+
+	obj.Set("Header", gojs.NewNative("Header", func(args []gojs.Value) (gojs.Value, error) {
+		resp.setHeader(argText(args, 0), argText(args, 1))
+		return obj, nil
+	}))
+
+	obj.Set("Write", gojs.NewNative("Write", func(args []gojs.Value) (gojs.Value, error) {
+		resp.writeAppend(argText(args, 0), "")
+		return obj, nil
+	}))
+
+	obj.Set("Text", gojs.NewNative("Text", func(args []gojs.Value) (gojs.Value, error) {
+		resp.writeAppend(argText(args, 0), "text/plain; charset=utf-8")
+		return obj, nil
+	}))
+
+	obj.Set("Json", gojs.NewNative("Json", func(args []gojs.Value) (gojs.Value, error) {
+		return writeJSONBody(resp, obj, args)
+	}))
+
+	// Ok(v)：200 + JSON。省掉一堆 `Response.Status(200); Response.Json(x);`
+	obj.Set("Ok", gojs.NewNative("Ok", func(args []gojs.Value) (gojs.Value, error) {
+		if resp.status == 0 {
+			resp.setStatus(http.StatusOK)
+		}
+		return writeJSONBody(resp, obj, args)
+	}))
+
+	// Fail(code, msg)：状态码 + {"error": msg}。错误响应的形状固定下来，
+	// 前端就不用为每个接口写一套解析。
+	obj.Set("Fail", gojs.NewNative("Fail", func(args []gojs.Value) (gojs.Value, error) {
+		code := int(toInt(args, 0, 500))
+		if code < 100 || code > 599 {
+			code = 500
+		}
+		resp.setStatus(code)
+		msg := gojs.NewObject()
+		msg.Set("error", gojs.String(argText(args, 1)))
+		return writeJSONBody(resp, obj, []gojs.Value{msg})
+	}))
+
+	return obj
+}
+
+// writeJSONBody 写 JSON 体并返回 Response 自己（支持链式）。
+func writeJSONBody(resp *jsResponse, self gojs.Value, args []gojs.Value) (gojs.Value, error) {
+	var v gojs.Value = gojs.Null
+	if len(args) > 0 {
+		v = args[0]
+	}
+	s, err := gojs.ToJSON(v)
+	if err != nil {
+		return gojs.Null, err
+	}
+	if resp.status == 0 {
+		resp.setStatus(http.StatusOK)
+	}
+	resp.writeAppend(s, "application/json; charset=utf-8")
+	return self, nil
+}
+
+// toInt 取实参里的整数，非数字用 def。
+func toInt(args []gojs.Value, i int, def float64) float64 {
+	if i >= len(args) {
+		return def
+	}
+	n := args[i].Float()
+	if n != n {
+		return def
+	}
+	return n
+}
+
+// argText 取实参的字符串形式，缺了就是空串。
+func argText(args []gojs.Value, i int) string {
+	if i >= len(args) {
+		return ""
+	}
+	return args[i].String()
+}
+
+// readBody 读请求体，带大小上限。
+func readBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	return io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+}

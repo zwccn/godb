@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"godb/db"
 	"godb/gojs"
+	"godb/hrtime"
 )
 
 // maxScriptBytes 是单个脚本的大小上限。
@@ -71,21 +74,26 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 	s.runScript(w, r, webRoot, script)
 }
 
-// runScript 执行一次脚本。
+// runScript 执行一次脚本，把 Response 写下的内容发给客户端。
 //
-// M0 阶段只验证链路：URL → 文件 → 能读到内容。解释器接进来之后，这里会变成
-//
-//	rt := gojs.NewRuntime(...)      // 一次性运行时
-//	rt.SetGlobal("Request", ...)    // 注入宿主对象
-//	err := rt.Run(src, filename)    // 执行
-//	// 把 rt 写下的响应真正发出去
-//
-// 现在返回的这段占位内容刻意带上脚本名和文件大小，方便肉眼确认"路由找对了"。
+// 一请求一运行时（每次 NewInterp）：脚本之间不共享任何变量，所以不用担心
+// 上一个请求的全局变量污染下一个请求。代价是每次都要重新解析 —— 脚本几 KB，
+// 解析是微秒级，换来的是"绝对不会有状态串台"。
 func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, script string) {
 	src, err := readScript(script)
 	if err != nil {
 		log.Printf("[app] %s %s 500 读取脚本失败: %v", r.Method, r.URL.Path, err)
 		http.Error(w, "500 internal error: 读取脚本失败", http.StatusInternalServerError)
+		return
+	}
+
+	body, err := readBody(r)
+	if err != nil {
+		http.Error(w, "400 读取请求体失败", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxBodyBytes {
+		http.Error(w, "413 请求体太大", http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -95,17 +103,148 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	}
 	rel = filepath.ToSlash(rel)
 
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
+	d := s.dbForRequest(r)
+	sess := s.sessionOf(w, r, d)
 
-	// 占位响应：M1 接上解释器后整段替换掉。
-	msg := "gojs 骨架已就位\n\n" +
-		"脚本: web/" + rel + "\n" +
-		"大小: " + strconv.Itoa(len(src)) + " 字节\n" +
-		"请求: " + r.Method + " " + r.URL.Path + "\n\n" +
-		"路由、路径解析、文件查找都通了。接上解释器就能真正执行脚本。\n"
-	_, _ = w.Write([]byte(msg))
+	// 客户端断开（关页面、点停止、网络断）时：让 SQL 停下来（会话级取消，
+	// 否则表级 2PL 会把整张表堵住），同时让脚本在下一个检查点退出。
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-r.Context().Done():
+			sess.Cancel()
+		case <-stop:
+		}
+	}()
+
+	in := gojs.NewInterp()
+	timeout := 5 * time.Second
+	if s.Config != nil {
+		timeout = s.Config.Get().JS.Timeout()
+	}
+	in.SetTimeout(timeout)
+	in.SetCancel(func() bool { return r.Context().Err() != nil })
+
+	resp := newJSResponse()
+	in.Globals().Set("Request", buildRequest(r, body))
+	in.Globals().Set("Response", buildResponse(resp))
+	in.Globals().Set("db", s.buildDBObject(d, sess))
+
+	// console 输出进服务端日志，带脚本名和行号 —— 不回给客户端，
+	// 免得把内部结构（表名、SQL）漏到响应里。
+	reqID := shortID()
+	in.SetLogger(func(level, msg string, pos gojs.Pos) {
+		where := rel
+		if p := pos.String(); p != "" {
+			where = rel + ":" + strconv.Itoa(pos.Line)
+		}
+		log.Printf("[app:%s] %s %s %s", reqID, level, where, msg)
+	})
+
+	start := hrtime.Now()
+	_, runErr := in.RunSource(rel, string(src))
+	tookMs := hrtime.Since(start) / 1e6 // 纳秒 → 毫秒
+
+	if runErr != nil {
+		// 客户端已经走了：写什么都没人收，省掉这次序列化
+		if r.Context().Err() != nil {
+			log.Printf("[app:%s] %s %s 499 已取消 %s", reqID, r.Method, rel, rel)
+			return
+		}
+		code, payload := scriptError(rel, runErr)
+		writeJSON(w, code, payload)
+		log.Printf("[app:%s] %s %s %d %dms %v", reqID, r.Method, rel, code, tookMs, runErr)
+		return
+	}
+
+	resp.flush(w)
+	status := resp.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	log.Printf("[app:%s] %s %s %d %dms", reqID, r.Method, rel, status, tookMs)
+}
+
+// dbForRequest 决定这次脚本打在哪个库上。
+//
+// 优先 `?db=名字`（手册 §4.5），其次 cookie `godb_db`（和控制台一致）。
+// 脚本指定了库但库不存在时不静默回落 —— 那会让脚本读到另一份数据，
+// 症状是"接口返回了不相干的行"，极难查。
+func (s *Server) dbForRequest(r *http.Request) *db.DB {
+	if name := r.URL.Query().Get("db"); name != "" && s.DBs != nil {
+		if d, err := s.DBs.Get(name); err == nil {
+			return d
+		}
+	}
+	return s.currentDB(r)
+}
+
+// scriptError 把脚本错误转成（状态码, 响应体）。
+//
+// 响应体形状固定成 {error, message, file, line, col, stack?}：前端和日志
+// 都能直接读，不用为每种错误写一套解析。
+func scriptError(file string, err error) (int, map[string]interface{}) {
+	out := map[string]interface{}{
+		"error":   "runtime_error",
+		"message": err.Error(),
+		"file":    file,
+	}
+
+	var se *gojs.SyntaxError
+	var te *gojs.TimeoutError
+	var re *gojs.RuntimeError
+
+	switch {
+	case errors.As(err, &se):
+		out["error"] = "syntax_error"
+		out["message"] = se.Msg
+		out["line"], out["col"] = se.Pos.Line, se.Pos.Col
+		return http.StatusInternalServerError, out
+
+	case errors.As(err, &te):
+		// 超时不是脚本写错了，是跑太久。给 504 让调用方能区分
+		// （脚本 bug 改代码，超时要改查询或调配置）。
+		out["error"] = "timeout"
+		out["message"] = te.Error()
+		return http.StatusGatewayTimeout, out
+
+	case errors.As(err, &re):
+		out["message"] = re.Msg
+		if re.Pos.Valid() {
+			out["line"], out["col"] = re.Pos.Line, re.Pos.Col
+			out["file"] = re.Pos.File
+		}
+		// 调用栈：调试时最值钱的信息，格式和第 7 章一致
+		frames := make([]string, 0, len(re.Stack))
+		for _, f := range re.Stack {
+			name := f.Func
+			if name == "" {
+				name = "anonymous"
+			}
+			if p := f.Pos.String(); p != "" {
+				frames = append(frames, name+" ("+p+")")
+			} else {
+				frames = append(frames, name)
+			}
+		}
+		if len(frames) > 0 {
+			out["stack"] = frames
+		}
+		return http.StatusInternalServerError, out
+	}
+
+	// 宿主自己报的错（比如 db 参数类型不对）：500，但别把内部细节藏起来
+	return http.StatusInternalServerError, out
+}
+
+// shortID 给一次请求生成短标识，用来把同一请求的多行日志串起来。
+func shortID() string {
+	id := newID()
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 // readScript 读脚本源码，带大小上限。

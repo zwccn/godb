@@ -50,6 +50,10 @@ type Interp struct {
 	logf     func(level, msg string, pos Pos)
 	deadline time.Time
 	limit    time.Duration
+	// canceled 是取消检查（HTTP 请求被取消时由宿主提供）。
+	// 每 tickEvery 步问一次，和超时检查同一个地方 —— 脚本里没有别的地方
+	// 能安全地"停下来"，循环回边和函数调用是仅有的两处。
+	canceled func() bool
 
 	steps    int
 	depth    int
@@ -68,6 +72,12 @@ func (in *Interp) Globals() *Object { return in.globals }
 // SetLogger 设置 console 的输出去处。不设就静默丢弃 —— 语言层不认识 os.Stdout，
 // 输出到哪里是宿主的事（Web 服务写服务端日志，CLI 写终端）。
 func (in *Interp) SetLogger(f func(level, msg string, pos Pos)) { in.logf = f }
+
+// SetCancel 设置取消检查。返回 true 时脚本会在下一个检查点停下。
+//
+// 和超时分开是因为语义不同：超时是"跑太久"，取消是"外面不要这个结果了"
+// （关页面、点停止）。日志和客户端提示都不一样。
+func (in *Interp) SetCancel(f func() bool) { in.canceled = f }
 
 // SetTimeout 设置单次执行的超时。d <= 0 表示不限。
 func (in *Interp) SetTimeout(d time.Duration) {
@@ -124,6 +134,9 @@ func (in *Interp) tick(p Pos) error {
 	in.steps++
 	if in.steps%tickEvery != 0 {
 		return nil
+	}
+	if in.canceled != nil && in.canceled() {
+		return in.errf(p, "canceling statement due to user request")
 	}
 	if in.deadline.IsZero() || time.Now().Before(in.deadline) {
 		return nil
@@ -681,7 +694,11 @@ func (in *Interp) call(f Value, args []Value, pos Pos) (Value, error) {
 	if fn.Native != nil {
 		v, err := fn.Native(args)
 		if err != nil {
-			return Null, in.decorate(err, frameOf(fn, pos))
+			// 宿主/内置函数抛的是普通 Go 错误（比如 SQL 报错），没有位置。
+			// 在这里补上**调用点**的位置：脚本里看到的是
+			// `api/x.js:7:12: relation "t" does not exist`，而不是一句没头没脑的
+			// SQL 错误 —— 否则一个 30 行的脚本要人肉去猜是哪一行查的。
+			return Null, in.decorate(hostErr(err, pos), frameOf(fn, pos))
 		}
 		return v, nil
 	}
@@ -749,6 +766,18 @@ func (in *Interp) decorate(err error, f Frame) error {
 		re.Stack = append(re.Stack, f)
 	}
 	return err
+}
+
+// hostErr 把宿主来的普通错误换成带位置的运行时错误。
+//
+// 已经是 gojs 的三种错误就原样返回：语法错误不该被塞位置（它有自己的），
+// 超时也不是"哪一行"的问题。
+func hostErr(err error, pos Pos) error {
+	switch err.(type) {
+	case *RuntimeError, *SyntaxError, *TimeoutError:
+		return err
+	}
+	return &RuntimeError{Pos: pos, Msg: err.Error()}
 }
 
 // describeValue 给错误信息用的类型描述。

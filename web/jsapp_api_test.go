@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"regexp"
 	"net/url"
 	"net/http/httptest"
 	"strings"
@@ -269,7 +270,7 @@ func TestJSAppFileRejectsEscape(t *testing.T) {
 	}
 }
 
-// 注解 → 表结构：只带被引用到的表，且列类型与真表一致
+// 注解 → 行形状：列类型要和真表一致
 func TestJSAppFileTypeAnnotations(t *testing.T) {
 	s, root := jsAppServer(t)
 	sess := s.DB.Session("anno")
@@ -283,35 +284,45 @@ rows[0].name;
 
 	_, body := jsappFileReq(t, s, "anno.js")
 	var v struct {
-		Types []struct {
-			Var   string `json:"var"`
-			Table string `json:"table"`
-		} `json:"types"`
-		Schemas map[string][]struct {
-			Name    string `json:"name"`
-			Type    string `json:"type"`
-			NotNull bool   `json:"notNull"`
-		} `json:"schemas"`
+		Vars map[string]struct {
+			Table   string `json:"table"`
+			Source  string `json:"source"`
+			Columns []struct {
+				Name    string `json:"name"`
+				Type    string `json:"type"`
+				NotNull bool   `json:"notNull"`
+			} `json:"columns"`
+		} `json:"vars"`
+		Tables []string `json:"tables"`
 	}
 	if err := json.Unmarshal(body, &v); err != nil {
 		t.Fatalf("响应不是 JSON: %q", body)
 	}
-	if len(v.Types) != 1 || v.Types[0].Var != "rows" || v.Types[0].Table != "anno_emp" {
-		t.Fatalf("注解 = %+v", v.Types)
+	got := v.Vars["rows"]
+	if got.Source != "annotation" || got.Table != "anno_emp" {
+		t.Fatalf("vars[rows] = %+v", got)
 	}
-	cols := v.Schemas["anno_emp"]
-	if len(cols) != 3 {
-		t.Fatalf("列 %d 个: %+v", len(cols), cols)
+	if len(got.Columns) != 3 {
+		t.Fatalf("列 %d 个: %+v", len(got.Columns), got.Columns)
 	}
-	// numeric 在脚本里是字符串 —— 补全的说明文字也该这么说
 	var salary string
-	for _, c := range cols {
+	for _, c := range got.Columns {
 		if c.Name == "salary" {
 			salary = c.Type
 		}
 	}
 	if salary != "numeric(10,2)" {
-		t.Errorf("salary 的类型注解 = %q", salary)
+		t.Errorf("salary 的类型 = %q", salary)
+	}
+	// 表名列表要带上，注解里补全表名靠它
+	found := false
+	for _, name := range v.Tables {
+		if name == "anno_emp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("tables 里没有 anno_emp: %v", v.Tables)
 	}
 }
 
@@ -323,10 +334,97 @@ const rows = db.query("select 1");
 `)
 	_, body := jsappFileReq(t, s, "ghost.js")
 	var v struct {
-		Schemas map[string]interface{} `json:"schemas"`
+		Vars map[string]json.RawMessage `json:"vars"`
 	}
 	_ = json.Unmarshal(body, &v)
-	if _, ok := v.Schemas["no_such_table"]; ok {
-		t.Errorf("不存在的表不该有列: %q", body)
+	if _, ok := v.Vars["rows"]; ok {
+		t.Errorf("不存在的表不该给列: %q", body)
 	}
 }
+
+// 不写注解也能有列名：表名就写在 SQL 里，没必要再让人写一遍
+func TestJSAppFileInferredColumns(t *testing.T) {
+	s, root := jsAppServer(t)
+	sess := s.DB.Session("infer")
+	if _, err := s.DB.Exec(sess, `create table inf_t (id serial primary key, a int, b text)`); err != nil {
+		t.Fatalf("建表: %v", err)
+	}
+
+	cases := []struct {
+		name, src, wantCols string
+	}{
+		{"select *", `const rows = db.query("select * from inf_t");`, "id,a,b"},
+		{"列子集", `const one = db.query("select a, b from inf_t");`, "a,b"},
+		// JOIN 推不出（行里混着两张表的列），不给
+		{"join 不推", `const j = db.query("select * from inf_t x join inf_t y on x.id = y.id");`, ""},
+		// 有别名说明列名不是原列名
+		{"别名不推", `const al = db.query("select a as aa from inf_t");`, ""},
+		// 函数/聚合不推
+		{"聚合不推", `const c = db.query("select count(*) from inf_t");`, ""},
+		// 表不存在不推
+		{"表不存在不推", `const n = db.query("select * from nope");`, ""},
+		// SQL 是拼出来的，静态看不出来
+		{"拼接不推", `const p = db.query("select * from inf_t where a = " + 1);`, ""},
+	}
+	for _, c := range cases {
+		// 文件名要把非字母数字换掉：`select *` 里的星号在 Windows 上是非法字符
+		file := "inf_" + regexp.MustCompile(`[^A-Za-z0-9]+`).ReplaceAllString(c.name, "_") + ".js"
+		writeScript(t, root, file, c.src)
+		_, body := jsappFileReq(t, s, file)
+		var v struct {
+			Vars map[string]struct {
+				Source  string `json:"source"`
+				Columns []struct {
+					Name string `json:"name"`
+				} `json:"columns"`
+			} `json:"vars"`
+		}
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatalf("%s: 响应不是 JSON: %q", c.name, body)
+		}
+		var got []string
+		for name, vv := range v.Vars {
+			_ = name
+			if vv.Source != "inferred" {
+				continue
+			}
+			for _, col := range vv.Columns {
+				got = append(got, col.Name)
+			}
+		}
+		if got := strings.Join(got, ","); got != c.wantCols {
+			t.Errorf("%s: 推断出 %q，期望 %q", c.name, got, c.wantCols)
+		}
+	}
+}
+
+// 注解优先于推断（用户明说了，就不该被我们的推断改掉）
+func TestJSAppFileAnnotationWinsOverInference(t *testing.T) {
+	s, root := jsAppServer(t)
+	sess := s.DB.Session("both")
+	if _, err := s.DB.Exec(sess, `create table both_t (id serial primary key, a int, b int)`); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, root, "both.js", `/** @type {GojsSchema["both_t"][]} */
+const rows = db.query("select a from both_t");
+`)
+	_, body := jsappFileReq(t, s, "both.js")
+	var v struct {
+		Vars map[string]struct {
+			Source  string `json:"source"`
+			Columns []struct {
+				Name string `json:"name"`
+			} `json:"columns"`
+		} `json:"vars"`
+	}
+	_ = json.Unmarshal(body, &v)
+	got := v.Vars["rows"]
+	if got.Source != "annotation" {
+		t.Errorf("来源 = %q，期望 annotation", got.Source)
+	}
+	if len(got.Columns) != 3 {
+		t.Errorf("注解应给整表 3 列，实际 %d", len(got.Columns))
+	}
+}
+
+// 语法错误的文件也要能看到源码（否则用户没法在页面里修它），只是没有符号

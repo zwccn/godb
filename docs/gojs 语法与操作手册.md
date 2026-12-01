@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.11，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.12，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
@@ -17,6 +17,7 @@
 > v1.9 §4.9.1 新增「在控制台里看脚本」：点开即看、gojs 高亮、Ctrl+Space 补全（含 require 到的模块导出）。
 > v1.10 §4.9.1 改为可编辑：Ctrl+S 保存、实时语法检查、版本冲突不覆盖、写前备份；远程会话只读。
 > v1.11 §4.9.1 补「列名补全」（`@type` 注解）与「悬停」（签名 / 列类型 / 模块来源）。
+> v1.12 §4.9.1 列名补全改为「优先从 SQL 推断」，注解只在推不出来时用；注解里可补全表名。
 
 ## 一、gojs 是什么
 
@@ -714,19 +715,37 @@ Response.Json(rows[0].salary);   // 写错列名，编辑器当场标红
 | 保存 | `Ctrl+S` 或右上「保存」：写盘 → **下次请求即生效**，不用重启 |
 | 只回滚一代 | 每次保存前把旧内容备份到 `<数据目录>/.jsapp-backup/`（不在 `web/` 里，所以不会被当成接口访问） |
 
-**列名补全**：gojs 没有类型标注语法，编辑器不知道 `db.query` 返回的是哪张表。
-写一行 JSDoc 说清楚，之后就有列名：
+**列名补全**：`db.query` 的返回值是哪张表的行，编辑器**自己看得懂** ——
+表名就写在你的 SQL 里，不用额外声明：
+
+```js
+const rows = db.query("select id, name, salary from employees");
+
+rows[0].        // ← 打这个点：id / name / salary（只有 select 里点的这几列）
+```
+
+推断的边界很紧，**推不出来就不推**（宁可没补全，也不给错列）：
+
+| 写法 | 能不能推 |
+|---|---|
+| `select * from t` | ✅ 整表的列 |
+| `select a, b from t` | ✅ 只有 a、b |
+| 带 JOIN / GROUP BY / HAVING / UNION / 子查询 | ❌ |
+| 列有别名（`a as aa`）、函数或聚合（`count(*)`） | ❌ |
+| 表不存在（比如脚本里现建的） | ❌ |
+| SQL 是拼出来的（`"… where a = " + x`） | ❌ |
+
+推不出来时（或者你想收窄/校正），写一行注解：
 
 ```js
 /** @type {GojsSchema["employees"][]} */
-const rows = db.query("select id, name, salary from employees");
-
-Response.Json(rows[0].name);      // 打 rows[0]. 就有 id/name/salary/dept_id…
+const rows = db.query("select id, name from employees join departments d on d.id = employees.dept_id");
 ```
 
-这一行注解同时管两处：控制台里的补全，以及 VS Code 里的类型检查 —— 两边认的是同一份
-`gojs.d.ts` 里的 `GojsSchema`，语义不会分叉。注解必须**紧贴在 `let`/`const` 前面**，
-形状只认 `{GojsSchema["表名"][]}` 这一种；表不存在时不会给出任何列（宁可不补，不放假列）。
+注解**优先于推断**。行里的 `employees` 也有补全：打到 `GojsSchema["` 时按 `Ctrl+Space`
+会列出本库所有表名。
+
+这一行注解在 VS Code 里同样生效 —— 两边认的是 `gojs.d.ts` 里的 `GojsSchema`，语义不会分叉。
 
 **悬停**：鼠标停在名字上会说明它是什么 ——
 

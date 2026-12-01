@@ -18,8 +18,8 @@
     byName: new Map(),  // name -> hintGlobal
     decls: [],          // 当前文件顶层符号
     modules: [],        // require 解析结果
-    types: {},          // 变量名 → 表名（来自 /** @type {GojsSchema["t"][]} */）
-    schemas: {},        // 表名 → [{name, type, notNull}]
+    vars: {},           // 变量名 → {table, source, columns:[{name,type,notNull}]}
+    tables: [],         // 本库所有表名（注解里补全用）
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -36,23 +36,25 @@
   function setFile(view) {
     state.decls = (view && view.symbols && view.symbols.decls) || [];
     state.modules = (view && view.modules) || [];
-    state.types = {};
-    ((view && view.types) || []).forEach((t) => { state.types[t.var] = t.table; });
-    state.schemas = (view && view.schemas) || {};
+    state.vars = (view && view.vars) || {};
+    state.tables = (view && view.tables) || [];
   }
 
-  // annotatedTable 返回这个变量被注解成了哪张表的行数组。
-  function annotatedTable(name) {
-    if (!name) return '';
-    return state.types[name] || '';
+  // shapeOf 返回"这个变量装的是哪张表的哪些列"。
+  //
+  // 来源有两个：用户写的 @type 注解，或者后端从 SQL 里看出来的形状。
+  // 前端不区分 —— 两者都是"这是一个行数组"。
+  function shapeOf(name) {
+    if (!name) return null;
+    return state.vars[name] || null;
   }
 
-  // columnItems 把一张表的列变成补全项。note 里带类型（含是否可空），
+  // columnItems 把这个变量的列变成补全项。note 里带类型（含是否可空），
   // 因为"这列是 numeric 所以拿到的是字符串"这件事在写代码时最需要被提醒。
-  function columnItems(table) {
-    const cols = state.schemas[table];
-    if (!cols) return null;
-    return cols.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
+  function columnItems(varName) {
+    const shape = shapeOf(varName);
+    if (!shape || !shape.columns) return null;
+    return shape.columns.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
   }
 
   // describe 给悬停用：描述一个全局或它的成员。
@@ -61,10 +63,15 @@
     if (!owner) return null;
     const g = state.byName.get(owner);
     if (!g) {
-      // 注解过的行数组：悬停变量本身时说明它是什么
-      const table = annotatedTable(owner);
-      if (table && !member) {
-        return { name: owner, sig: '', note: '行数组 · 表 ' + table };
+      // 行数组：悬停变量本身时说明它是什么、以及这个形状是怎么来的
+      const shape = shapeOf(owner);
+      if (shape && !member) {
+        return {
+          name: owner,
+          sig: '',
+          note: '行数组 · 表 ' + shape.table
+            + (shape.source === 'inferred' ? '（从 SQL 看出来）' : '（注解）'),
+        };
       }
       // 模块变量：`fmt.money` 这种
       const mod = state.modules.find((m) => m.module === owner);
@@ -87,12 +94,11 @@
 
   // lookupColumn 给悬停用：这个变量的某一列是什么类型。
   function lookupColumn(varName, colName) {
-    const table = annotatedTable(varName);
-    if (!table) return null;
-    const cols = state.schemas[table] || [];
-    const c = cols.find((x) => x.name.toLowerCase() === (colName || '').toLowerCase());
+    const shape = shapeOf(varName);
+    if (!shape || !shape.columns) return null;
+    const c = shape.columns.find((x) => x.name.toLowerCase() === (colName || '').toLowerCase());
     if (!c) return null;
-    return { name: c.name, type: c.type, notNull: c.notNull, table: table };
+    return { name: c.name, type: c.type, notNull: c.notNull, table: shape.table };
   }
 
   function wordAt(cm, cur) {
@@ -218,6 +224,17 @@
 
   function complete(cm) {
     const cur = cm.getCursor();
+
+    // 先看是不是在写 `@type {GojsSchema["…` —— 这里要给表名。
+    // 必须放在下面的"注释里不补"之前：注解本身就是注释。
+    const curLine = cm.getLine(cur.line) || '';
+    const anno = /GojsSchema\s*\[\s*"([^"]*)$/.exec(curLine.slice(0, cur.ch));
+    if (anno && state.tables.length) {
+      const from = { line: cur.line, ch: cur.ch - anno[1].length };
+      const items = state.tables.map((t) => makeItem(t, '表', 'value'));
+      return build(items, anno[1], from, cur);
+    }
+
     // 字符串与注释里不补全（唯一的例外是算了也没用，不如干脆不弹）
     if (inStringOrComment(cm, cur)) return null;
     const word = wordAt(cm, cur);
@@ -229,7 +246,7 @@
     const before = line.slice(0, cur.ch);
     const elem = /([A-Za-z_$][\w$]*)\s*\[[^\]]*\]\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
     if (elem) {
-      const cols = columnItems(annotatedTable(elem[1]));
+      const cols = columnItems(elem[1]);
       if (cols) return build(cols, word, from, cur);
       return null; // 没注解就不猜是"行"还是别的数组
     }

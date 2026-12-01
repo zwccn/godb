@@ -276,6 +276,8 @@ if (rows.length === 0) {
 | M6-04 | 注解驱动的列名补全 | 源码里 `/** @type {GojsSchema["t"][]} */` + 紧跟的 `let/const` → 变量记为"t 表的行数组"，`rows[0].` 直接给列名（带类型，可空列标出来）。注释解析走文本扫描（lexer 丢注释，为它改词法层不划算）；表不存在不给列。同一行注解在 VS Code 里也生效 | ✅ |
 | M6-05 | 悬停提示 | 停 140ms 后显示：全局（`db` 对象）、成员（`db.query (sql, ...params)`）、注解行数组（`rows 行数组 · 表 employees`）、列（`salary numeric(10,2) 列 · 表 employees`）、模块导出（`fmt.money (n) 来自 lib/format.js`）；字符串/注释/关键字不弹 | ✅ |
 
+| M6-06 | 从 SQL 推断行形状 | `const rows = db.query("select … from t")` 直接推出"哪张表的哪些列"，**不必写注解**。边界收得紧：单表、无 JOIN/GROUP/UNION/子查询、列不带别名或函数、表必须存在、SQL 不能是拼出来的；任何一条不满足就放弃，让注解兜底。注解优先于推断 | ✅ |
+
 **M6 结束标志**：在控制台里改一个脚本、看到语法错误的行列位置、保存后刷新 `/app/*` 立即生效。
 
 ---

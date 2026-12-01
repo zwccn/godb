@@ -1,0 +1,164 @@
+package web
+
+import (
+	"strings"
+
+	"godb/db"
+	"godb/gojs"
+	"godb/sql"
+)
+
+// 从 SQL 里"看出来"这一行是什么形状。
+//
+// 为什么要做这件事：注解（`/** @type {GojsSchema["employees"][]} */`）能让编辑器
+// 给出列名，但让用户为每一条查询手写一行注解，等于把手动劳动换了个地方。
+// 而绝大多数查询是 `select * from employees` 这种 —— 表就在语句里写着，
+// 我们没有理由再问一遍。
+//
+// 边界刻意收得很紧（宁可推不出来，也不推错）：
+//   - 只认单表、无 JOIN / GROUP BY / HAVING / UNION / 子查询
+//   - 列名只认 `*`、`表.*`、以及裸列名（不带别名、不带函数）
+//   - 列名必须在这张表里真的存在
+//
+// 任何一条不满足就放弃，让用户用注解补 —— 错误的列补全会让人写出
+// 运行期 undefined 的代码，比没有补全糟得多。
+
+// rowShape 是"这个变量装的是哪张表的哪些列"。
+type rowShape struct {
+	Table   string
+	Columns []string // nil 表示整张表（SELECT *）
+}
+
+// inferRowShapes 扫一遍脚本，对 `const x = db.query("select …")` 推断行形状。
+//
+// 只处理 query（返回数组）与 one（返回单行，形状相同）。
+// 注解优先：调用方先放注解，再用这里的结果补空缺。
+func inferRowShapes(d *db.DB, file, src string) map[string]rowShape {
+	prog, err := gojs.Parse(file, src)
+	if err != nil {
+		return nil // 语法错误时没有 AST，交给语法检查去报
+	}
+	out := map[string]rowShape{}
+	for _, st := range prog.Body {
+		vd, ok := st.(*gojs.VarDecl)
+		if !ok {
+			continue
+		}
+		for i, name := range vd.Names {
+			if i >= len(vd.Inits) {
+				continue
+			}
+			sqlText, ok := querySQLText(vd.Inits[i])
+			if !ok {
+				continue
+			}
+			if shape, ok := shapeOfSQL(d, sqlText); ok {
+				out[name] = shape
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// querySQLText 认出 `db.query("…")` / `db.one("…")`，返回 SQL 原文。
+func querySQLText(e gojs.Expr) (string, bool) {
+	call, ok := e.(*gojs.Call)
+	if !ok || len(call.Args) == 0 {
+		return "", false
+	}
+	m, ok := call.Callee.(*gojs.Member)
+	if !ok || m.Prop != "query" && m.Prop != "one" {
+		return "", false
+	}
+	id, ok := m.Obj.(*gojs.Ident)
+	if !ok || id.Name != "db" {
+		return "", false
+	}
+	lit, ok := call.Args[0].(*gojs.StringLit)
+	if !ok {
+		return "", false // 拼接出来的 SQL（"a" + b）静态看不出来
+	}
+	return lit.Val, true
+}
+
+// shapeOfSQL 从一条 SELECT 里推断行形状。
+func shapeOfSQL(d *db.DB, sqlText string) (rowShape, bool) {
+	if d == nil {
+		return rowShape{}, false
+	}
+	stmts, err := sql.Parse(sqlText)
+	if err != nil || len(stmts) != 1 {
+		return rowShape{}, false
+	}
+	sel, ok := stmts[0].(*sql.Select)
+	if !ok {
+		return rowShape{}, false
+	}
+	// 这些都会改变"列从哪来"，静态推不准
+	if len(sel.GroupBy) > 0 || sel.Having != nil || sel.SetOp != "" || len(sel.CTEs) > 0 || len(sel.Values) > 0 {
+		return rowShape{}, false
+	}
+	if len(sel.From) != 1 {
+		return rowShape{}, false
+	}
+	bt, ok := sel.From[0].(*sql.BaseTable)
+	if !ok || bt.Schema != "" || bt.Table == "" {
+		return rowShape{}, false // JOIN / 子查询 / 限定名都不推
+	}
+
+	// 找这张表的真实结构（大小写不敏感）
+	var cols map[string]bool
+	realName := ""
+	for _, t := range d.Tables() {
+		if strings.EqualFold(t.Name, bt.Table) {
+			realName = t.Name
+			cols = make(map[string]bool, len(t.Columns))
+			for _, c := range t.Columns {
+				cols[strings.ToLower(c.Name)] = true
+			}
+			break
+		}
+	}
+	if realName == "" {
+		return rowShape{}, false // 表不存在（可能是建表语句写在脚本里），不猜
+	}
+
+	// 分析选择列表
+	var picked []string
+	all := false
+	for _, it := range sel.Items {
+		if it.Star {
+			// `*` 或 `表.*`；写了别的表名说明不是这张表，放弃
+			if it.StarTable != "" && !strings.EqualFold(it.StarTable, bt.Table) &&
+				!strings.EqualFold(it.StarTable, bt.Alias) {
+				return rowShape{}, false
+			}
+			all = true
+			continue
+		}
+		if it.Alias != "" {
+			return rowShape{}, false // 有别名 → 列名是别名，静态给不出类型
+		}
+		cr, ok := it.Expr.(*sql.ColumnRef)
+		if !ok || cr.Name == "" {
+			return rowShape{}, false // 函数 / 常量 / 表达式
+		}
+		if cr.Table != "" && !strings.EqualFold(cr.Table, bt.Table) && !strings.EqualFold(cr.Table, bt.Alias) {
+			return rowShape{}, false
+		}
+		if !cols[strings.ToLower(cr.Name)] {
+			return rowShape{}, false // 列不存在（别名函数之类），不猜
+		}
+		picked = append(picked, cr.Name)
+	}
+	if all {
+		return rowShape{Table: realName}, true // 整表
+	}
+	if len(picked) == 0 {
+		return rowShape{}, false
+	}
+	return rowShape{Table: realName, Columns: picked}, true
+}

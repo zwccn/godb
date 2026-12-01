@@ -182,10 +182,14 @@ type jsappFileView struct {
 	Error   *jsappSyntaxError `json:"error,omitempty"`
 	// CanEdit 告诉前端"能不能改"：远程会话只读（写脚本等于让服务器执行代码）
 	CanEdit bool `json:"canEdit"`
-	// Types 是源码里的 `@type {GojsSchema["t"][]}` 注解（变量 → 表）。
-	Types []gojs.TypeAnnotation `json:"types,omitempty"`
-	// Schemas 是这些注解引用到的表结构 —— 只带需要的，不把整库塞过来。
-	Schemas map[string][]jsappColumn `json:"schemas,omitempty"`
+	// Vars 是"哪个变量装的是哪张表的哪些列"。
+	//
+	// 两个来源：源码里的 `@type` 注解（准，用户明说了），以及从 SQL 里看出来的
+	// 形状（`select * from employees` 这种，表名就写在语句里，没必要再让用户写一遍）。
+	// 合并成一张表下发，前端不用关心是从哪来的。
+	Vars map[string]jsappVar `json:"vars,omitempty"`
+	// Tables 是本库所有表名，供"注解里补全表名"用。
+	Tables []string `json:"tables,omitempty"`
 	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
 	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
 	Hint *jsHintView `json:"hint,omitempty"`
@@ -271,8 +275,7 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 
 	// 注解在语法错误时也要解析：用户常常先写注解和声明、再补函数体，
 	// 这时候没有列名补全等于没法往下写。
-	view.Types = gojs.ParseTypeAnnotations(view.Content)
-	view.Schemas = s.schemasFor(view.Types)
+	view.Vars, view.Tables = s.buildVars(view.Path, view.Content)
 
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
 	if perr != nil {
@@ -341,33 +344,77 @@ type jsappColumn struct {
 	NotNull bool   `json:"notNull"`
 }
 
-// schemasFor 把注解引用到的表结构取出来。
+// jsappVar 描述一个变量指向的行形状。
+type jsappVar struct {
+	Table   string        `json:"table"`
+	Source  string        `json:"source"` // "annotation"（用户写的）/ "inferred"（从 SQL 看出来）
+	Columns []jsappColumn `json:"columns"`
+}
+
+// buildVars 汇总"变量 → 行形状"：先放注解，再补 SQL 推断出来的空缺。
 //
-// 只取被引用到的表：一个脚本通常只碰一两张表，把整库的列全发过去既慢又吵。
-func (s *Server) schemasFor(annots []gojs.TypeAnnotation) map[string][]jsappColumn {
-	if len(annots) == 0 || s.DB == nil {
-		return nil
+// 注解优先：用户写了注解就是明说了，不该被我们的推断覆盖（哪怕推断看起来更细）。
+func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string) {
+	if s.DB == nil {
+		return nil, nil
 	}
-	// 表名大小写不敏感（PG 的标识符本来就不敏感），按小写建索引
-	byName := map[string]db.TableInfo{}
-	for _, t := range s.DB.Tables() {
+	infos := s.DB.Tables()
+	byName := make(map[string]db.TableInfo, len(infos))
+	names := make([]string, 0, len(infos))
+	for _, t := range infos {
 		byName[strings.ToLower(t.Name)] = t
+		names = append(names, t.Name)
+	}
+	sort.Strings(names)
+
+	out := map[string]jsappVar{}
+	colsOf := func(t db.TableInfo, only []string) []jsappColumn {
+		if len(only) == 0 {
+			cols := make([]jsappColumn, 0, len(t.Columns))
+			for _, c := range t.Columns {
+				cols = append(cols, jsappColumn{Name: c.Name, Type: c.Type, NotNull: c.NotNull})
+			}
+			return cols
+		}
+		// 只取 select 里点到的列，顺序照 select 写
+		byCol := make(map[string]jsappColumn, len(t.Columns))
+		for _, c := range t.Columns {
+			byCol[strings.ToLower(c.Name)] = jsappColumn{Name: c.Name, Type: c.Type, NotNull: c.NotNull}
+		}
+		cols := make([]jsappColumn, 0, len(only))
+		for _, n := range only {
+			if c, ok := byCol[strings.ToLower(n)]; ok {
+				cols = append(cols, c)
+			}
+		}
+		return cols
 	}
 
-	out := map[string][]jsappColumn{}
-	for _, a := range annots {
-		if _, done := out[a.Table]; done {
-			continue
-		}
+	for _, a := range gojs.ParseTypeAnnotations(content) {
 		t, ok := byName[strings.ToLower(a.Table)]
 		if !ok {
-			continue // 表不存在：留给编辑器提示"没有这张表"，别造假数据
+			continue // 表不存在：不给假列（编辑器里会显示"没有可补全的列"）
 		}
-		cols := make([]jsappColumn, 0, len(t.Columns))
-		for _, c := range t.Columns {
-			cols = append(cols, jsappColumn{Name: c.Name, Type: c.Type, NotNull: c.NotNull})
-		}
-		out[a.Table] = cols
+		out[a.Var] = jsappVar{Table: t.Name, Source: "annotation", Columns: colsOf(t, nil)}
 	}
-	return out
+
+	for name, shape := range inferRowShapes(s.DB, file, content) {
+		if _, done := out[name]; done {
+			continue // 注解优先
+		}
+		t, ok := byName[strings.ToLower(shape.Table)]
+		if !ok {
+			continue
+		}
+		out[name] = jsappVar{Table: t.Name, Source: "inferred", Columns: colsOf(t, shape.Columns)}
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	return out, names
 }
+
+// resolveRequires 把每个 require 落到具体文件，并带出它的导出名。
+//
+// 只解一层：a.js → b.js → c.js 这种链，补全 c 的名字对写 a 的人没意义
+// （a 里根本没引 c）。少一层递归，少一堆"循环依赖怎么办"的问题。

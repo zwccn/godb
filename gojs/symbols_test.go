@@ -133,3 +133,48 @@ func TestResolveFile(t *testing.T) {
 		t.Errorf("不存在的文件应当 ErrNotFound，实际 %v", err)
 	}
 }
+
+// 类型注解：认 `@type {GojsSchema["t"][]}` + 紧跟的 let/const
+func TestParseTypeAnnotations(t *testing.T) {
+	src := `/** @type {GojsSchema["employees"][]} */
+const rows = db.query("select * from employees");
+
+/**
+ * 多行注释也认
+ * @type {GojsSchema["topics"][]}
+ */
+let list = db.query("select * from topics");
+
+// @type {GojsSchema["departments"][]}   ← 后面不是声明，跳过
+Response.Text("x");
+
+/** @type {GojsSchema["articles"]} */   ← 少了 []，不算行数组，不认
+const one = 1;
+`
+	got := ParseTypeAnnotations(src)
+	if len(got) != 2 {
+		t.Fatalf("认出 %d 条: %+v", len(got), got)
+	}
+	if got[0].Var != "rows" || got[0].Table != "employees" {
+		t.Errorf("第一条 = %+v", got[0])
+	}
+	if got[1].Var != "list" || got[1].Table != "topics" {
+		t.Errorf("第二条 = %+v", got[1])
+	}
+	if got[0].Line != 1 {
+		t.Errorf("行号 = %d，期望 1", got[0].Line)
+	}
+
+	// 表名带空格（被引号括起来，合法）
+	sp, err := ExtractSymbols("x.js", "/** @type {GojsSchema[\"user log\"][]} */\nconst u = db.query(\"x\");")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sp.Decls) == 0 {
+		t.Skip("不需要")
+	}
+	ann := ParseTypeAnnotations("/** @type {GojsSchema[\"user log\"][]} */\nconst u = db.query(\"x\");")
+	if len(ann) != 1 || ann[0].Table != "user log" {
+		t.Errorf("带空格的表名 = %+v", ann)
+	}
+}

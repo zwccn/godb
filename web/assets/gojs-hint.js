@@ -18,6 +18,8 @@
     byName: new Map(),  // name -> hintGlobal
     decls: [],          // 当前文件顶层符号
     modules: [],        // require 解析结果
+    types: {},          // 变量名 → 表名（来自 /** @type {GojsSchema["t"][]} */）
+    schemas: {},        // 表名 → [{name, type, notNull}]
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -34,6 +36,63 @@
   function setFile(view) {
     state.decls = (view && view.symbols && view.symbols.decls) || [];
     state.modules = (view && view.modules) || [];
+    state.types = {};
+    ((view && view.types) || []).forEach((t) => { state.types[t.var] = t.table; });
+    state.schemas = (view && view.schemas) || {};
+  }
+
+  // annotatedTable 返回这个变量被注解成了哪张表的行数组。
+  function annotatedTable(name) {
+    if (!name) return '';
+    return state.types[name] || '';
+  }
+
+  // columnItems 把一张表的列变成补全项。note 里带类型（含是否可空），
+  // 因为"这列是 numeric 所以拿到的是字符串"这件事在写代码时最需要被提醒。
+  function columnItems(table) {
+    const cols = state.schemas[table];
+    if (!cols) return null;
+    return cols.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
+  }
+
+  // describe 给悬停用：描述一个全局或它的成员。
+  // 返回 null 表示"不认识"，调用方就不弹提示 —— 宁可没有，也别编。
+  function describe(owner, member) {
+    if (!owner) return null;
+    const g = state.byName.get(owner);
+    if (!g) {
+      // 注解过的行数组：悬停变量本身时说明它是什么
+      const table = annotatedTable(owner);
+      if (table && !member) {
+        return { name: owner, sig: '', note: '行数组 · 表 ' + table };
+      }
+      // 模块变量：`fmt.money` 这种
+      const mod = state.modules.find((m) => m.module === owner);
+      if (!mod) return null;
+      if (!member) {
+        return { name: owner, sig: '', note: '模块 ' + (mod.file || mod.spec) };
+      }
+      const e = (mod.exports || []).find((x) => x.name === member);
+      if (!e) return null;
+      const sig = e.params && e.params.length ? '(' + e.params.join(', ') + ')' : '';
+      return { name: member, sig: sig, note: '来自 ' + (mod.file || mod.spec) };
+    }
+    if (!member) {
+      return { name: g.name, sig: g.sig || '', note: KIND_NOTE[g.kind] || '' };
+    }
+    const m = (g.members || []).find((x) => x.name === member);
+    if (!m) return null;
+    return { name: m.name, sig: m.sig || '', note: g.name + '.' + m.name };
+  }
+
+  // lookupColumn 给悬停用：这个变量的某一列是什么类型。
+  function lookupColumn(varName, colName) {
+    const table = annotatedTable(varName);
+    if (!table) return null;
+    const cols = state.schemas[table] || [];
+    const c = cols.find((x) => x.name.toLowerCase() === (colName || '').toLowerCase());
+    if (!c) return null;
+    return { name: c.name, type: c.type, notNull: c.notNull, table: table };
   }
 
   function wordAt(cm, cur) {
@@ -164,6 +223,17 @@
     const word = wordAt(cm, cur);
     const from = { line: cur.line, ch: cur.ch - word.length };
 
+    // `rows[0].` → 按注解给这张表的列。
+    // 这是最常用的一种：gojs 没有 for...of，写法基本是 rows[0] / rows[i]。
+    const line = cm.getLine(cur.line) || '';
+    const before = line.slice(0, cur.ch);
+    const elem = /([A-Za-z_$][\w$]*)\s*\[[^\]]*\]\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    if (elem) {
+      const cols = columnItems(annotatedTable(elem[1]));
+      if (cols) return build(cols, word, from, cur);
+      return null; // 没注解就不猜是"行"还是别的数组
+    }
+
     // `xxx.` → 只给这个对象的成员
     const owner = ownerOfDot(cm, cur);
     if (owner) {
@@ -180,5 +250,7 @@
     configure: configure,
     setFile: setFile,
     complete: complete,
+    describe: describe,
+    lookupColumn: lookupColumn,
   };
 })();

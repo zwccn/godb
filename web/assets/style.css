@@ -7348,3 +7348,36 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 .cm-s-godb .cm-atom { color: var(--warn-text); }
 /* 单引号字符串在 gojs 里是语法错误（只认双引号），模式把它染成 cm-error，
    样式沿用上面已有的 .cm-s-godb .cm-error，不在这里重复定义。 */
+
+/* ---- 悬停提示（编辑器里划过标识符）----
+   fixed 定位 + pointer-events:none：提示跟着鼠标走，但不能挡住点击，
+   否则"想点一下这个词"会被自己的提示拦住。 */
+.jsf-hover {
+  position: fixed;
+  z-index: 90;
+  max-width: 420px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  font-size: calc(11.5px * var(--fs));
+  line-height: 1.55;
+  color: var(--text-2);
+  pointer-events: none;
+}
+.jsf-hover b {
+  color: var(--text);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+.jsf-hover .jsf-sig {
+  margin-left: 6px;
+  color: var(--accent-soft-text);
+  font-family: var(--mono);
+}
+.jsf-hover .jsf-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
+}

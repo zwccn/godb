@@ -1,7 +1,7 @@
 # gojs 实施任务清单
 
 > 配套文档：[gojs 微型 JS 引擎设计文档](./gojs微型JS引擎设计文档.md)
-> 版本：v8（2026-12-01 M0~M5 完成；M6 编辑器体验 3/3 完成）
+> 版本：v9（2026-12-01 M0~M5 完成；M6 编辑器体验 5/5 完成，含列名补全与悬停）
 
 ## 〇、已确认的决策
 
@@ -272,6 +272,9 @@ if (rows.length === 0) {
 | M6-01 | 按库生成表结构声明 | `gojs.d.ts` 追加 `GojsSchema`：一张表一个 interface，列类型按**实测**映射（`numeric`/日期时间 → `string`，`vector`/`jsonb` → `any`），可空列加 null 联合；顺手自动生成 `jsconfig.json`（否则编辑器不会去读 d.ts）。启动时刷新，控制台读表结构时再校验一次 | ✅ |
 | M6-02 | 脚本浏览 + 高亮 + 补全（只读） | 已实现：JS 应用页点一行即打开；自写 `gojs` 模式（15 关键字，`var`/单引号不装成合法）；`Ctrl+Space` 补全内置全局 + 本文件声明 + `require` 到的模块导出（`fmt.` 直接给 money/pct）。符号表由后端用现成 parser 抽，`hintdata_test.go` 拿宿主源码比对补全表防漂 | ✅ |
 | M6-03 | 编辑保存 + 实时诊断 | 已实现：`PUT /api/jsapp/file`（只允许本机 + `If-Match` 版本冲突 409 + 写前备份到 `<data>/.jsapp-backup/` + 1MB 上限）；`POST /api/jsapp/check` 只解析不执行，停手 300ms 调一次，出错标红行并报行列；`Ctrl+S` 保存，有语法错误先确认 | ✅ |
+
+| M6-04 | 注解驱动的列名补全 | 源码里 `/** @type {GojsSchema["t"][]} */` + 紧跟的 `let/const` → 变量记为"t 表的行数组"，`rows[0].` 直接给列名（带类型，可空列标出来）。注释解析走文本扫描（lexer 丢注释，为它改词法层不划算）；表不存在不给列。同一行注解在 VS Code 里也生效 | ✅ |
+| M6-05 | 悬停提示 | 停 140ms 后显示：全局（`db` 对象）、成员（`db.query (sql, ...params)`）、注解行数组（`rows 行数组 · 表 employees`）、列（`salary numeric(10,2) 列 · 表 employees`）、模块导出（`fmt.money (n) 来自 lib/format.js`）；字符串/注释/关键字不弹 | ✅ |
 
 **M6 结束标志**：在控制台里改一个脚本、看到语法错误的行列位置、保存后刷新 `/app/*` 立即生效。
 

@@ -268,3 +268,65 @@ func TestJSAppFileRejectsEscape(t *testing.T) {
 		t.Errorf("缺参数状态 %d，期望 400", code)
 	}
 }
+
+// 注解 → 表结构：只带被引用到的表，且列类型与真表一致
+func TestJSAppFileTypeAnnotations(t *testing.T) {
+	s, root := jsAppServer(t)
+	sess := s.DB.Session("anno")
+	if _, err := s.DB.Exec(sess, `create table anno_emp (id serial primary key, name varchar(20) not null, salary numeric(10,2))`); err != nil {
+		t.Fatalf("建表: %v", err)
+	}
+	writeScript(t, root, "anno.js", `/** @type {GojsSchema["anno_emp"][]} */
+const rows = db.query("select * from anno_emp");
+rows[0].name;
+`)
+
+	_, body := jsappFileReq(t, s, "anno.js")
+	var v struct {
+		Types []struct {
+			Var   string `json:"var"`
+			Table string `json:"table"`
+		} `json:"types"`
+		Schemas map[string][]struct {
+			Name    string `json:"name"`
+			Type    string `json:"type"`
+			NotNull bool   `json:"notNull"`
+		} `json:"schemas"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatalf("响应不是 JSON: %q", body)
+	}
+	if len(v.Types) != 1 || v.Types[0].Var != "rows" || v.Types[0].Table != "anno_emp" {
+		t.Fatalf("注解 = %+v", v.Types)
+	}
+	cols := v.Schemas["anno_emp"]
+	if len(cols) != 3 {
+		t.Fatalf("列 %d 个: %+v", len(cols), cols)
+	}
+	// numeric 在脚本里是字符串 —— 补全的说明文字也该这么说
+	var salary string
+	for _, c := range cols {
+		if c.Name == "salary" {
+			salary = c.Type
+		}
+	}
+	if salary != "numeric(10,2)" {
+		t.Errorf("salary 的类型注解 = %q", salary)
+	}
+}
+
+// 注解引用了不存在的表：不给假列，宁可没有
+func TestJSAppFileAnnotationUnknownTable(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "ghost.js", `/** @type {GojsSchema["no_such_table"][]} */
+const rows = db.query("select 1");
+`)
+	_, body := jsappFileReq(t, s, "ghost.js")
+	var v struct {
+		Schemas map[string]interface{} `json:"schemas"`
+	}
+	_ = json.Unmarshal(body, &v)
+	if _, ok := v.Schemas["no_such_table"]; ok {
+		t.Errorf("不存在的表不该有列: %q", body)
+	}
+}

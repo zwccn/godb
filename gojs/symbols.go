@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -264,4 +265,59 @@ func ResolveFile(webRoot, rel string) (string, error) {
 func Check(file, src string) error {
 	_, err := Parse(file, src)
 	return err
+}
+
+// TypeAnnotation 是一条 JSDoc 上的类型标注：哪个变量装的是哪张表的行数组。
+//
+//	/** @type {GojsSchema["employees"][]} */
+//	const rows = db.query("select * from employees");
+//
+// 为什么要支持这么一行注解：gojs 没有类型标注语法，靠推断又猜不准
+// （`db.query` 的返回值是"某张表的行"，只有写的人知道是哪张表）。
+// 一行注解把这件事说清楚，编辑器就能给出列名 —— 而且同一行注解在 VS Code 里
+// 也照样生效（那边靠 TypeScript 语言服务读 .d.ts），两边语义一致。
+type TypeAnnotation struct {
+	Var   string `json:"var"`
+	Table string `json:"table"`
+	Line  int    `json:"line"`
+}
+
+// typeAnnoRe 抓 `@type {GojsSchema["表名"][]}` 这一段。
+//
+// 只认这一种形状，不解析任意 JSDoc：形状固定才能保证"我们认的"和
+// "TypeScript 认的"是同一件事。其它写法（`GojsSchema["x"]`、`Array<...>`）
+// 一律不认，宁可没有补全，也不要猜错。
+var typeAnnoRe = regexp.MustCompile(`@type\s*\{\s*GojsSchema\s*\[\s*"([^"]*)"\s*\]\s*\[\s*\]\s*\}`)
+
+// declAfterRe 是在注释结束后找声明的形状。
+var declAfterRe = regexp.MustCompile(`^(?:\s|\r|\n)*(?:const|let)\s+([A-Za-z_$][\w$]*)`)
+
+// ParseTypeAnnotations 从源码里抽出「变量 → 表」的标注。
+//
+// 用文本扫描而不是走 AST：gojs 的 lexer 丢掉注释（注释对执行没有意义），
+// 为了读注解去改词法层、给每个 token 带上注释，代价远大于收益。
+// 注解的形状是固定的，扫文本足够可靠 —— 唯一认不出的情况是"注释被写在
+// 字符串里"，那种代码本来也没打算生效。
+func ParseTypeAnnotations(src string) []TypeAnnotation {
+	var out []TypeAnnotation
+	for _, loc := range typeAnnoRe.FindAllStringSubmatchIndex(src, -1) {
+		table := src[loc[2]:loc[3]]
+		if table == "" {
+			continue
+		}
+		line := strings.Count(src[:loc[0]], "\n") + 1
+
+		// 从注释结尾往后找声明：先跳到这个块注释的 */ 之后
+		rest := src[loc[1]:]
+		end := strings.Index(rest, "*/")
+		if end < 0 {
+			continue // 注释没闭合，源码本身就有问题，交给语法检查报
+		}
+		m := declAfterRe.FindStringSubmatch(rest[end+2:])
+		if m == nil {
+			continue // 注解后面不是 let/const 声明（可能标在了函数参数上），跳过
+		}
+		out = append(out, TypeAnnotation{Var: m[1], Table: table, Line: line})
+	}
+	return out
 }

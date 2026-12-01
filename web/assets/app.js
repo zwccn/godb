@@ -8295,6 +8295,140 @@ function jsHintOptions() {
   };
 }
 
+/* ---- 悬停提示（hover）----
+   CodeMirror 5 没有内置 hover，自己挂 mousemove + coordsChar。
+   只回答一个问题：「光标下这个名字是什么」。给出签名/类型就够，
+   不弹重载列表、不画长文档 —— 那会让鼠标划过代码时一直在闪。 */
+let jsfHoverEl = null;
+let jsfHoverTimer = 0;
+let jsfHoverKey = '';
+
+function ensureHoverEl() {
+  if (jsfHoverEl) return jsfHoverEl;
+  jsfHoverEl = document.createElement('div');
+  jsfHoverEl.className = 'jsf-hover hidden';
+  document.body.appendChild(jsfHoverEl);
+  return jsfHoverEl;
+}
+
+function hideHover() {
+  clearTimeout(jsfHoverTimer);
+  jsfHoverKey = '';
+  if (jsfHoverEl) jsfHoverEl.classList.add('hidden');
+}
+
+// hoverInfo 决定"这个词值不值得提示"。返回 null 就是什么都不弹。
+//
+// 取词用 getTokenAt(pos)（不带 precise）：带 precise 时返回的 token 会在光标处
+// 截断，`db` 可能只给 "d"，后面所有判断都失效 —— 这个坑踩过一次。
+const JS_KEYWORDS = {
+  let: 1, const: 1, if: 1, else: 1, for: 1, while: 1, return: 1,
+  break: 1, continue: 1, switch: 1, case: 1, default: 1,
+  true: 1, false: 1, null: 1,
+};
+
+function hoverInfo(cm, pos) {
+  const tok = cm.getTokenAt(pos);
+  const type = (tok && tok.type) || '';
+  // 字符串、注释里不提示（和补全一致）
+  if (type.indexOf('string') >= 0 || type.indexOf('comment') >= 0) return null;
+
+  const line = cm.getLine(pos.line) || '';
+  let word = '';
+  let head = '';
+  if (tok && /^[A-Za-z_$][\w$]*$/.test(tok.string || '')) {
+    word = tok.string;
+    head = line.slice(0, tok.start);
+  } else {
+    // 回退：光标正好停在词尾（CM 把词和后面的标点算成一个 token）
+    const before = line.slice(0, pos.ch);
+    const m = /[A-Za-z_$][\w$]*$/.exec(before);
+    if (!m) return null;
+    word = m[0];
+    head = before.slice(0, before.length - word.length);
+  }
+  if (!word || JS_KEYWORDS[word] || !window.GojsHint) return null;
+
+  // rows[0].name —— 注解过的行数组，给出列类型
+  let m = /([A-Za-z_$][\w$]*)\s*\[[^\]]*\]\s*\.\s*$/.exec(head);
+  if (m) {
+    const col = window.GojsHint.lookupColumn(m[1], word);
+    if (!col) return null;
+    return {
+      title: col.name,
+      sig: col.type,
+      note: '列 · 表 ' + col.table + (col.notNull ? '' : ' · 可空'),
+    };
+  }
+
+  // describe 返回的是 {name, sig, note}，渲染要的是 {title, sig, note} ——
+  // 名字对不上会让提示框只剩签名、标题空白。在这一处统一转换。
+  const asInfo = (d) => (d ? { title: d.name, sig: d.sig || '', note: d.note || '' } : null);
+
+  // db.query / fmt.money —— 成员
+  m = /([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(head);
+  if (m) {
+    return asInfo(window.GojsHint.describe(m[1], word));
+  }
+
+  // 全局（db / Response / …）或被注解过的行数组变量
+  return asInfo(window.GojsHint.describe(word, ''));
+}
+
+function showHoverAt(cm, ev) {
+  const pos = cm.coordsChar({ left: ev.clientX, top: ev.clientY }, 'window');
+  const info = hoverInfo(cm, pos);
+  if (!info) {
+    hideHover();
+    return;
+  }
+  const key = pos.line + ':' + info.title;
+  const box = ensureHoverEl();
+  if (jsfHoverKey !== key) {
+    jsfHoverKey = key;
+    box.textContent = '';
+    const name = document.createElement('b');
+    name.textContent = info.title;
+    box.appendChild(name);
+    if (info.sig) {
+      const sig = document.createElement('span');
+      sig.className = 'jsf-sig';
+      sig.textContent = info.sig;
+      box.appendChild(sig);
+    }
+    if (info.note) {
+      const note = document.createElement('span');
+      note.className = 'jsf-note';
+      note.textContent = info.note;
+      box.appendChild(note);
+    }
+  }
+  box.classList.remove('hidden');
+
+  // 跟着鼠标右下角；贴边时翻到另一侧，别跑出窗口
+  const pad = 14;
+  const r = box.getBoundingClientRect();
+  let left = ev.clientX + pad;
+  let top = ev.clientY + pad;
+  if (left + r.width > window.innerWidth - 8) left = ev.clientX - r.width - pad;
+  if (top + r.height > window.innerHeight - 8) top = ev.clientY - r.height - pad;
+  box.style.left = Math.max(8, left) + 'px';
+  box.style.top = Math.max(8, top) + 'px';
+}
+
+function attachJSFileHover(cm) {
+  const wrap = cm.getWrapperElement();
+  wrap.addEventListener('mousemove', (ev) => {
+    clearTimeout(jsfHoverTimer);
+    // 140ms：划过时不该弹，停一下才算"在看这个名字"
+    jsfHoverTimer = setTimeout(() => showHoverAt(cm, ev), 140);
+  });
+  wrap.addEventListener('mouseleave', hideHover);
+  // 滚动/改动之后光标位置与坐标的对应关系变了，旧提示立刻作废
+  cm.on('scroll', hideHover);
+  cm.on('change', hideHover);
+}
+
 function ensureJSFileEditor() {
   if (jsfileCM) return jsfileCM;
   jsfileCM = CodeMirror.fromTextArea(jsfileEditorEl, {
@@ -8319,6 +8453,8 @@ function ensureJSFileEditor() {
     const t = ch.text && ch.text[0];
     if (t === '.') cm.showHint(jsHintOptions());
   });
+  attachJSFileHover(jsfileCM);
+
   // 改动 → 标脏 + 防抖校验（300ms：边打字边验，但不至于每敲一个键发一次请求）
   jsfileCM.on('change', () => {
     if (!jsfile.canEdit || jsfile.loading) return;

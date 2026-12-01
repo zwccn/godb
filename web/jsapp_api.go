@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"godb/db"
 	"godb/gojs"
 )
 
@@ -181,6 +182,10 @@ type jsappFileView struct {
 	Error   *jsappSyntaxError `json:"error,omitempty"`
 	// CanEdit 告诉前端"能不能改"：远程会话只读（写脚本等于让服务器执行代码）
 	CanEdit bool `json:"canEdit"`
+	// Types 是源码里的 `@type {GojsSchema["t"][]}` 注解（变量 → 表）。
+	Types []gojs.TypeAnnotation `json:"types,omitempty"`
+	// Schemas 是这些注解引用到的表结构 —— 只带需要的，不把整库塞过来。
+	Schemas map[string][]jsappColumn `json:"schemas,omitempty"`
 	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
 	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
 	Hint *jsHintView `json:"hint,omitempty"`
@@ -264,6 +269,11 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 		CanEdit: isLocalRequest(r),
 	}
 
+	// 注解在语法错误时也要解析：用户常常先写注解和声明、再补函数体，
+	// 这时候没有列名补全等于没法往下写。
+	view.Types = gojs.ParseTypeAnnotations(view.Content)
+	view.Schemas = s.schemasFor(view.Types)
+
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
 	if perr != nil {
 		// 语法错误时照样把源码给出去 —— 用户要能看见并改它，只是没有补全
@@ -320,4 +330,44 @@ func resolveRequires(root, fromRel string, reqs []gojs.RequireRef) []jsappModule
 // 大小兜住"同一秒内被改且长度不变"这种极小概率的情况。
 func etagOf(st os.FileInfo) string {
 	return strconv.FormatInt(st.ModTime().UnixNano(), 10) + "-" + strconv.FormatInt(st.Size(), 10)
+}
+
+// jsappColumn 是补全/悬停需要的一列。
+type jsappColumn struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	// 不加 omitempty：false 也要显式下发，前端用它决定提示里写不写"可空"。
+	// 省掉 false 会让前端拿不到字段、只能靠 undefined 判断，容易写成"看起来都对"的错。
+	NotNull bool   `json:"notNull"`
+}
+
+// schemasFor 把注解引用到的表结构取出来。
+//
+// 只取被引用到的表：一个脚本通常只碰一两张表，把整库的列全发过去既慢又吵。
+func (s *Server) schemasFor(annots []gojs.TypeAnnotation) map[string][]jsappColumn {
+	if len(annots) == 0 || s.DB == nil {
+		return nil
+	}
+	// 表名大小写不敏感（PG 的标识符本来就不敏感），按小写建索引
+	byName := map[string]db.TableInfo{}
+	for _, t := range s.DB.Tables() {
+		byName[strings.ToLower(t.Name)] = t
+	}
+
+	out := map[string][]jsappColumn{}
+	for _, a := range annots {
+		if _, done := out[a.Table]; done {
+			continue
+		}
+		t, ok := byName[strings.ToLower(a.Table)]
+		if !ok {
+			continue // 表不存在：留给编辑器提示"没有这张表"，别造假数据
+		}
+		cols := make([]jsappColumn, 0, len(t.Columns))
+		for _, c := range t.Columns {
+			cols = append(cols, jsappColumn{Name: c.Name, Type: c.Type, NotNull: c.NotNull})
+		}
+		out[a.Table] = cols
+	}
+	return out
 }

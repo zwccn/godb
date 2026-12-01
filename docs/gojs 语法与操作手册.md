@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.10，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.11，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
@@ -16,6 +16,7 @@
 > v1.8 §4.9 重写：`gojs.d.ts` 现在按库生成表结构（`GojsSchema`），并自动生成 `jsconfig.json`；补了「库类型 → 声明类型」对照表。
 > v1.9 §4.9.1 新增「在控制台里看脚本」：点开即看、gojs 高亮、Ctrl+Space 补全（含 require 到的模块导出）。
 > v1.10 §4.9.1 改为可编辑：Ctrl+S 保存、实时语法检查、版本冲突不覆盖、写前备份；远程会话只读。
+> v1.11 §4.9.1 补「列名补全」（`@type` 注解）与「悬停」（签名 / 列类型 / 模块来源）。
 
 ## 一、gojs 是什么
 
@@ -712,6 +713,31 @@ Response.Json(rows[0].salary);   // 写错列名，编辑器当场标红
 | 实时检查 | 停手 300ms 后调后端解析（只解析，不执行），出错的那行标红、顶部写明「第几行第几列」 |
 | 保存 | `Ctrl+S` 或右上「保存」：写盘 → **下次请求即生效**，不用重启 |
 | 只回滚一代 | 每次保存前把旧内容备份到 `<数据目录>/.jsapp-backup/`（不在 `web/` 里，所以不会被当成接口访问） |
+
+**列名补全**：gojs 没有类型标注语法，编辑器不知道 `db.query` 返回的是哪张表。
+写一行 JSDoc 说清楚，之后就有列名：
+
+```js
+/** @type {GojsSchema["employees"][]} */
+const rows = db.query("select id, name, salary from employees");
+
+Response.Json(rows[0].name);      // 打 rows[0]. 就有 id/name/salary/dept_id…
+```
+
+这一行注解同时管两处：控制台里的补全，以及 VS Code 里的类型检查 —— 两边认的是同一份
+`gojs.d.ts` 里的 `GojsSchema`，语义不会分叉。注解必须**紧贴在 `let`/`const` 前面**，
+形状只认 `{GojsSchema["表名"][]}` 这一种；表不存在时不会给出任何列（宁可不补，不放假列）。
+
+**悬停**：鼠标停在名字上会说明它是什么 ——
+
+| 停在哪 | 看到 |
+|---|---|
+| `db` | `db  对象` |
+| `db.query` | `query  (sql, ...params)` |
+| `rows`（注解过的） | `rows  行数组 · 表 employees` |
+| `rows[0].salary` | `salary  numeric(10,2)  列 · 表 employees` |
+| `fmt.money` | `money  (n)  来自 lib/format.js` |
+| 字符串 / 注释 / 关键字 | 不弹 |
 
 三条边界：
 

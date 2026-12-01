@@ -70,7 +70,7 @@ let const if else for while return break continue switch case default true false
 | 阶段 | 目标 | 交付物 | 规模 | 进度 |
 |---|---|---|---|---|
 | **M0** | 骨架与契约 | 包结构、Value 模型、错误类型、路由接入（脚本先返回固定文本） | ~300 行 | ✅ 8/8 |
-| **M1** | 语言核心 + 宿主闭环 | 能写「查表 → 过滤 → 返回 JSON」的真实接口 | ~1600 行 | 词法 ✅ / 语法 ✅ / 解释器与宿主未开始 |
+| **M1** | 语言核心 + 宿主闭环 | 能写「查表 → 过滤 → 返回 JSON」的真实接口 | ~1600 行 | 词法 ✅ / 语法 ✅ / 解释器与内置对象 ✅ / 宿主桥接（Request/Response/db）未开始 |
 | **M2** | 语法糖 + 模块化 | 能写正常业务脚本（模板字符串、解构、`require`） | ~1500 行 | 未开始 |
 | **M3** | 网络与进阶 | 出网、事务、性能优化、编辑器提示 | ~800 行 | 未开始 |
 
@@ -199,7 +199,7 @@ if (rows.length === 0) {
 | M2-10 | 模块解析限制：不能跳出 `web/`、不支持 `node_modules` | `require('../../etc/passwd')` → 403 |
 | M2-11 | 模块缓存策略：**按请求隔离**（每个请求重新执行模块） | 单测：两个请求之间模块内的 `let counter` 不共享 |
 | M2-12 | 循环依赖处理（返回半成品 exports，与 Node 一致） | `a.js` ↔ `b.js` 不崩溃 |
-| M2-13 | 数组方法补齐：`map` `filter` `reduce` `forEach` `find` `findIndex` `some` `every` `sort` `reverse` `splice` `flat` | 单测；`sort` **必须传比较函数**，不传直接报错（避开 JS 默认字符串序那个坑） |
+| M2-13 | 数组方法补齐：`reverse` `splice` `flat`（`map`/`filter`/`reduce`/`forEach`/`find`/`findIndex`/`some`/`every`/`sort` 已并入 M1-18 —— 手册里已经承诺，不实现就写不出真实接口） | 单测；`sort` 已在 M1 落地：**必须传比较函数**，不传直接报错 |
 | M2-14 | 字符串方法补齐：`split` `replace`（仅字符串，不含正则） `slice` `padStart` `padEnd` `includes` `startsWith` `endsWith` `repeat` | 单测 |
 | M2-15 | 正则字面量：**不做**（设计文档已明确「不处理复杂的正则字面量」） | — |
 
@@ -227,7 +227,7 @@ if (rows.length === 0) {
 | **资源** | 执行超时（M1-30）、递归深度上限、单请求响应体上限、脚本文件大小上限 |
 | **可靠性** | 脚本 panic 不能打死进程（`recover` 包在 `Run` 外层）；一个脚本超时不影响其他请求 |
 | **可观测** | 每条请求一行日志；错误带 文件:行:列；超时单独计数（监控页可看） |
-| **测试** | 每个 M1/M2 条目配单测；M1 与 M2 结束时各有一组端到端脚本测试 |
+| **测试** | 每个 M1/M2 条目配单测；M1 与 M2 结束时各有一组端到端脚本测试。**语义对照**：`tools/gojs_node_cmp.js` 同时跑 node 和 gojs 再 diff —— 纯靠读代码发现不了 `Math.round(-2.5)`（Go 是 -3、JS 是 -2）这类差别 |
 | **文档** | README 新增「JS 应用」章节；`web/` 目录内附 `README.md` 与 3 个示例 |
 
 ---

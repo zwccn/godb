@@ -8,7 +8,6 @@
 package gojs
 
 import (
-	"fmt"
 	"strings"
 )
 
@@ -260,12 +259,20 @@ func (o *Object) Keys() []string {
 
 // Function 是函数值。
 //
-// M0 只有宿主提供的原生函数（Native）；脚本里定义的箭头函数要等 M1 的解释器，
-// 那时再补 Params/Body/Env 三个字段。
+// 两种形态：宿主/内置函数只有 Native；脚本里写的箭头函数有 Params/Body/Env。
+// 用同一个类型而不是两个，是为了让「调用」只有一条路径 —— 脚本里拿到
+// Object.keys 和自己写的箭头函数，调法完全一样。
 type Function struct {
 	Name string
 	// Native 是 Go 侧的实现。参数按位置传，返回值和错误都是 gojs 类型。
 	Native func(args []Value) (Value, error)
+
+	// 下面四个是脚本函数（箭头函数）的形态。
+	Params   []string
+	Body     []Stmt // 花括号体
+	ExprBody Expr   // 单表达式体
+	// Env 是定义时的作用域 —— 闭包就是靠它把外层变量带走的。
+	Env *Scope
 }
 
 func (*Function) Kind() Kind { return KindFunction }
@@ -275,23 +282,13 @@ func (f *Function) String() string {
 	if name == "" {
 		name = "anonymous"
 	}
-	return "function " + name + "() { [native code] }"
+	if f.Native != nil {
+		return "function " + name + "() { [native code] }"
+	}
+	return "function " + name + "(" + strings.Join(f.Params, ", ") + ") { ... }"
 }
 func (f *Function) Truthy() bool   { return true }
 func (f *Function) Float() float64 { return parseNumber(f.String()) }
 
-// Call 调用函数，带一层 nil 保护（Native 没实现时报错而不是 panic）。
-func (f *Function) Call(args []Value) (Value, error) {
-	if f == nil || f.Native == nil {
-		return Null, fmt.Errorf("%s is not callable", f)
-	}
-	return f.Native(args)
-}
-
-// Name 用于错误信息；空名字给 anonymous，避免打出 "function ()" 这种。
-func funcName(f *Function) string {
-	if f == nil || f.Name == "" {
-		return "anonymous"
-	}
-	return f.Name
-}
+// 注意：没有 Function.Call。调用只走解释器的 Interp.call —— 那里要管超时、
+// 递归深度、调用栈补帧，多一个入口就多一条会漏掉这些的路径。

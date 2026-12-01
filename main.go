@@ -44,6 +44,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "打印版本信息后退出")
 	lexFile := flag.String("lex", "", "把该 .js 文件切成 token 打印后退出（调试 gojs 词法分析）")
 	parseFile := flag.String("parse", "", "把该 .js 文件解析成语法树打印后退出（调试 gojs 语法分析）")
+	runFile := flag.String("run", "", "在本机执行该 .js 文件后退出（只有 console/内置对象，没有 Request/db）")
 	flag.Parse()
 
 	if *showVersion {
@@ -61,6 +62,14 @@ func main() {
 
 	if *parseFile != "" {
 		if err := runParseDump(*parseFile); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *runFile != "" {
+		if err := runScript(*runFile); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}
@@ -389,6 +398,33 @@ func runParseDump(path string) error {
 		return err
 	}
 	fmt.Print(out)
+	return nil
+}
+
+// runRestoreTrash 从回收站恢复一次备份并打印结果。恢复后需要重启服务才能看到表。
+// runScript 在本机跑一段脚本并把结果打到终端。
+//
+// 没有 Request / Response / db —— 那些是 HTTP 宿主提供的（web 包），命令行里
+// 没有请求也就没有它们。这个入口的用途是：验证语言本身（作用域、闭包、内置对象、
+// 超时），不用起服务、不用建表。
+func runScript(path string) error {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读脚本失败: %w", err)
+	}
+	in := gojs.NewInterp()
+	in.SetTimeout(5 * time.Second)
+	in.SetLogger(func(level, msg string, pos gojs.Pos) {
+		fmt.Printf("[%s] %s\n", level, msg)
+	})
+	v, err := in.RunSource(filepath.Base(path), string(src))
+	if err != nil {
+		return err
+	}
+	// 顶层最后一个表达式的值：方便 `godb -run x.js` 直接当计算器用
+	if v != nil && v.Kind() != gojs.KindNull {
+		fmt.Println("=>", v.String())
+	}
 	return nil
 }
 

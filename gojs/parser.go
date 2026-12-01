@@ -12,6 +12,13 @@ type parser struct {
 	file string
 	toks []Token
 	i    int
+
+	// scopes 是解析期的名字表栈，只用来查「同一块里重复声明」。
+	//
+	// 为什么放在解析期而不是运行期：重复声明是**静态**错误（和 C 一样，
+	// 同一个块里不能有两个同名变量），在解析时就能指到第二处声明；
+	// 放到运行期要等那一行真的执行到，而且报错位置会指到别处。
+	scopes []map[string]bool
 }
 
 // Parse 把源码解析成语法树。
@@ -47,6 +54,30 @@ func parseExprSource(file, src string) (Expr, error) {
 }
 
 // ---- token 游标 ----
+
+func (p *parser) pushScope() { p.scopes = append(p.scopes, map[string]bool{}) }
+
+func (p *parser) popScope() {
+	if len(p.scopes) > 0 {
+		p.scopes = p.scopes[:len(p.scopes)-1]
+	}
+}
+
+// declareName 登记一个声明，同一个块里重复就报错。
+//
+// JS 在这里报的是 SyntaxError：`let x = 1; let x = 2;` 不许静默覆盖 ——
+// 静默覆盖意味着改错个名字就能悄悄让前面那段代码失效，非常难查。
+func (p *parser) declareName(name string, pos Pos) error {
+	if len(p.scopes) == 0 {
+		return nil
+	}
+	top := p.scopes[len(p.scopes)-1]
+	if top[name] {
+		return p.errAt(pos, "%s 在这一块里已经声明过了（同一作用域不能重复声明）", name)
+	}
+	top[name] = true
+	return nil
+}
 
 func (p *parser) cur() Token {
 	if p.i >= len(p.toks) {
@@ -89,6 +120,11 @@ func (p *parser) isEOF() bool { return p.cur().Kind == TokEOF }
 
 func (p *parser) errf(t Token, format string, args ...interface{}) error {
 	return &SyntaxError{Pos: t.Pos, Msg: fmt.Sprintf(format, args...)}
+}
+
+// errAt 按位置报错（手里只有 Pos、没有完整 token 时用）。
+func (p *parser) errAt(pos Pos, format string, args ...interface{}) error {
+	return &SyntaxError{Pos: pos, Msg: fmt.Sprintf(format, args...)}
 }
 
 // describe 把一个 token 说成人话，用于「意外的 X」里的 X。
@@ -167,6 +203,8 @@ func (p *parser) expectSemi() error {
 
 func (p *parser) parseProgram() (*Program, error) {
 	prog := &Program{node: node{p.cur().Pos}}
+	p.pushScope()
+	defer p.popScope()
 	for !p.isEOF() {
 		s, err := p.parseStmt()
 		if err != nil {
@@ -235,6 +273,8 @@ func (p *parser) parseBlock() (Stmt, error) {
 		return nil, err
 	}
 	b := &Block{node: node{open.Pos}}
+	p.pushScope()
+	defer p.popScope()
 	for !p.at("}") {
 		if p.isEOF() {
 			return nil, p.errf(p.cur(), "花括号没有闭合，缺 }")
@@ -275,6 +315,9 @@ func (p *parser) parseVarDecl() (Stmt, error) {
 			// const 必须有初始值：否则它永远是 null，和 let 没区别，
 			// 只会在很久以后发现"这个常量怎么是空的"。
 			return nil, p.errf(nameTok, "const 声明必须给初始值，比如 const %s = ...", name)
+		}
+		if err := p.declareName(name, nameTok.Pos); err != nil {
+			return nil, err
 		}
 		decl.Names = append(decl.Names, name)
 		decl.Inits = append(decl.Inits, init)
@@ -507,6 +550,15 @@ func (p *parser) parseDestruct(kw Token, semi bool) (Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, name := range d.Names {
+		if name == "" {
+			continue // 数组解构里的空位
+		}
+		// 报错位置指到 let/const 本身：解构的名字没有单独的 token 位置
+		if err := p.declareName(name, kw.Pos); err != nil {
+			return nil, err
+		}
+	}
 	d.Init = init
 	if semi {
 		if err := p.expectSemi(); err != nil {
@@ -571,6 +623,8 @@ func (p *parser) parseSwitch() (Stmt, error) {
 	}
 
 	st := &Switch{node: node{kw.Pos}, Disc: disc}
+	p.pushScope()
+	defer p.popScope()
 	for !p.at("}") {
 		if p.isEOF() {
 			return nil, p.errf(p.cur(), "switch 没有闭合，缺 }")
@@ -771,6 +825,8 @@ func (p *parser) finishArrow(pos Pos, params []string, poss []Pos) (Expr, error)
 	fn := &FuncLit{node: node{pos}, Params: params, ParamPos: poss}
 	if p.at("{") {
 		open, _ := p.want("{")
+		p.pushScope()
+		defer p.popScope()
 		for !p.at("}") {
 			if p.isEOF() {
 				return nil, p.errf(p.cur(), "函数体没有闭合，缺 }")

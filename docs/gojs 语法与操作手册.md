@@ -400,16 +400,19 @@ const id = db.insert("topic", {
 });
 
 // 批量插入：返回插入的行数
-const n = db.insert("topic", [
+const inserted = db.insert("topic", [
     { title: "第一篇", categoryId: 5 },
     { title: "第二篇", categoryId: 5 }
 ]);
 
 // 更新：返回影响的行数
-const n = db.update("topic", { title: "改过的标题" }, { id: 5 });
+const updated = db.update("topic", { title: "改过的标题" }, { id: 5 });
 
 // 删除：返回影响的行数
-const n = db.delete("topic", { id: 5 });
+const deleted = db.delete("topic", { id: 5 });
+
+// 注意三个变量名不同：同一作用域不能重复声明（`const n` 写三次会报错，
+// 这和 JS 一致 —— 静默覆盖会让前面那段代码悄悄失效）。
 ```
 
 规则：

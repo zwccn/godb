@@ -817,3 +817,41 @@ return t;`
 		t.Errorf("只检查到 %d 个节点，脚本可能没被完整解析", checked)
 	}
 }
+
+// 同一作用域重复声明要报错（JS 是 SyntaxError），不能静默覆盖。
+//
+// 静默覆盖的后果：改错个变量名，前面那段代码就悄悄失效了，查的时候毫无头绪。
+func TestParseDuplicateDecl(t *testing.T) {
+	cases := []string{
+		"let a = 1; let a = 2;",
+		"const a = 1; let a = 2;",
+		"{ let a = 1; let a = 2; }",
+		"let a = 1; const [a] = [2];",
+		"switch (1) { case 1: let a = 1; case 2: let a = 2; }",
+	}
+	for _, src := range cases {
+		err := parseErr(t, src)
+		if !strings.Contains(err.Msg, "已经声明过了") {
+			t.Errorf("%q 的报错是 %q，期望提到重复声明", src, err.Msg)
+		}
+	}
+
+	// 不同块可以同名（块级作用域的意义所在）
+	ok := []string{
+		"{ let a = 1; } { let a = 2; }",
+		"let a = 1; { let a = 2; }",
+		"for (let i = 0; i < 1; i++) { let i = 5; }",
+		"if (true) { let a = 1; } else { let a = 2; }",
+	}
+	for _, src := range ok {
+		if _, err := Parse("t.js", src); err != nil {
+			t.Errorf("%q 不该报错: %v", src, err)
+		}
+	}
+
+	// 报错要指到**第二处**声明
+	err := parseErr(t, "let a = 1;\nlet a = 2;")
+	if err.Pos.Line != 2 || err.Pos.Col != 5 {
+		t.Errorf("重复声明报在 %d:%d，期望 2:5", err.Pos.Line, err.Pos.Col)
+	}
+}

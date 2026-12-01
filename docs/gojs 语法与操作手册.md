@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.3，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.4，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
@@ -9,6 +9,7 @@
 > v1.1 补 §2.1 目录（新增 `wwwroot/`）、§2.2 路径参数、§4.1 `Cookies`/`Params`、§4.10 静态文件。
 > v1.2 补 §4.11 跨域（CORS）：配置项、前端调用示例、预检排查、四个坑。
 > v1.3 §4.11 补"代码里控制跨域"（lib/cors.js）与覆盖规则；数组方法补 `includes` / `toString`。
+> v1.4 `cors.support("a", "b")` 支持来源并列写（不必再拼数组），选项作为最后一个对象参数。
 
 ## 一、gojs 是什么
 
@@ -770,13 +771,13 @@ Vary: Origin
 全局配置是"一刀切"。如果只有一两个接口要对特定合作方开放，可以不开全局，
 在脚本里自己写头 —— `Response.Header` 能设任何响应头，CORS 的那几个也不例外。
 
-示例工程里的 `lib/cors.js` 就是干这个的，用法只有两行：
+示例工程里的 `lib/cors.js` 就是干这个的。来源直接并列写，**一个都不用手工拼数组**：
 
 ```js
 const cors = require("../lib/cors");
 
 // 放在脚本最前面，早于任何业务逻辑
-if (cors.handle(["https://partner.example.com"], { credentials: false })) {
+if (cors.support("https://partner.example.com", "https://ops.example.com")) {
     return;   // 这次是预检，已经答完了，别再往下跑
 }
 
@@ -785,16 +786,30 @@ const rows = db.query("select id, name from topics");
 Response.Json({ rows: rows });
 ```
 
-`cors.handle(origins, opts)` 干的事：
+三种写法覆盖所有场景：
+
+```js
+cors.support("https://a.example.com", "https://b.example.com");  // 名单
+cors.support("*");                                              // 任意来源
+cors.support("https://a.example.com", { credentials: true });    // 名单 + 允许带 cookie
+```
+
+最后那个对象是选项（`credentials` / `methods` / `maxAge`），不写就是默认值。
+字符串是来源、对象是选项 —— 位置随便，但习惯上把选项放最后。
+
+`cors.support(...)` 干的事：
 
 | 情况 | 行为 |
 |---|---|
+| 没传任何来源 | 立刻回 500 并说明写法（忘了参数不该静默不生效），返回 `true` |
 | 没有 `Origin` 头（同源 / curl） | 什么都不做，返回 `false` |
 | 来源不在名单里 | 不加头，返回 `false`（浏览器自己会拦） |
 | 命中，且是普通请求 | 加上 `Allow-Origin` / `Vary`（可选 `Allow-Credentials`），返回 `false`，业务照常走 |
 | 命中，且是预检 `OPTIONS` | 加上方法/头/`Max-Age`，`Status(204)`，返回 `true` —— **调用方必须 return** |
 
-`opts` 可给 `credentials`（是否允许带 cookie）、`methods`、`maxAge`。
+返回值只有两种含义：`true` = "这次请求我已经处理完了，你别继续"；
+`false` = "头挂好了（或不需要），你照常往下走"。所以外面永远是
+`if (cors.support(...)) return;` 这一句。
 
 三个必须知道的点：
 

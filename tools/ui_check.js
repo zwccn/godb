@@ -2413,6 +2413,7 @@ class CDP {
     /* 站点分组：列表要能看出「配置」和「在跑」的区别。
        这里只验只读的那几件事（卡片内容、主站点没有停止按钮、能加能删）；
        真的点停止会把 blog 站点关掉，那是有副作用的操作，放在接口层验。 */
+    const siteCount = await cdp.eval(`(async () => (await (await fetch('/api/sites')).json()).sites.length)()`);
     const siteUi = await cdp.eval(`(() => {
       [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();
       const pane = document.querySelector('.set-pane[data-pane="site"]');
@@ -2434,10 +2435,20 @@ class CDP {
       [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
       return out;
     })()`);
-    check('站点页：每个站点一张卡片（default + blog）', siteUi.cards === 2, siteUi.cards + ' 张');
-    check('站点页：blog 的端口可改、状态显示「运行中」',
-      siteUi.blogPort === '8081' && siteUi.blogRunning,
-      `端口 ${siteUi.blogPort} · 运行中 ${siteUi.blogRunning} · ${siteUi.blogText.slice(0, 60)}`);
+    siteUi.siteCount = siteCount;
+    /* 卡片数量跟着**这台机器实际配了几个站点**走，不写死 2 张。
+       作者本机配了 default + blog，别人的数据目录里可能只有 default ——
+       写死就会在「没配第二个站点」时红得莫名其妙，那是环境差异不是回归。 */
+    check('站点页：每个站点一张卡片（数量与 /api/sites 一致）',
+      siteUi.cards === siteUi.siteCount && siteUi.cards >= 1,
+      `${siteUi.cards} 张 · 接口 ${siteUi.siteCount} 个`);
+    check('站点页：副站点的端口可改、状态显示「运行中」（没有副站点则跳过）',
+      siteUi.siteCount < 2
+        ? siteUi.blogPort === '' && !siteUi.blogRunning   // 只有主站点：卡片里不该凭空多出副站点
+        : siteUi.blogPort === '8081' && siteUi.blogRunning,
+      siteUi.siteCount < 2
+        ? `本机只配了 ${siteUi.siteCount} 个站点，没有副站点可比`
+        : `端口 ${siteUi.blogPort} · 运行中 ${siteUi.blogRunning} · ${siteUi.blogText.slice(0, 60)}`);
     check('站点页：主站点的端口只读、也没有「停止」按钮（控制台在它上面）',
       siteUi.mainPortRO && !siteUi.mainHasStop,
       `端口只读 ${siteUi.mainPortRO} · 有停止按钮 ${siteUi.mainHasStop}`);
@@ -2448,6 +2459,7 @@ class CDP {
     const siteAdd = await cdp.eval(`(() => {
       [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();
       const pane = document.querySelector('.set-pane[data-pane="site"]');
+      const before = pane.querySelectorAll('.set-site').length;
       const btn = [...pane.querySelectorAll('button')].find(b => /新增站点/.test(b.textContent));
       btn.click();
       const afterAdd = pane.querySelectorAll('.set-site').length;
@@ -2456,11 +2468,11 @@ class CDP {
       [...last.querySelectorAll('button')].find(b => /删除/.test(b.textContent)).click();
       const afterDel = pane.querySelectorAll('.set-site').length;
       [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
-      return { afterAdd: afterAdd, afterDel: afterDel, dirty: dirty };
+      return { before: before, afterAdd: afterAdd, afterDel: afterDel, dirty: dirty };
     })()`);
     check('站点页：「新增站点」加一行、删除后回到原样',
-      siteAdd.afterAdd === 3 && siteAdd.afterDel === 2,
-      `加后 ${siteAdd.afterAdd} 行，删后 ${siteAdd.afterDel} 行（${siteAdd.dirty}）`);
+      siteAdd.afterAdd === siteAdd.before + 1 && siteAdd.afterDel === siteAdd.before,
+      `加后 ${siteAdd.afterAdd} 行，删后 ${siteAdd.afterDel} 行（基线 ${siteAdd.before}，${siteAdd.dirty}）`);
 
     /* 正文是 max-width 860 居中，tab 条和标题如果只留 12px 就会贴着面板最左边 ——
        1440 上差 300px，看起来像两套排版拼在一起。四条左边界必须落在同一条线上。 */

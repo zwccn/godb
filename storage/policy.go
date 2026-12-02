@@ -237,7 +237,13 @@ func (s *Store) tickCheckpoint() {
 	// 先拿 schema 读锁：分段 checkpoint 会在 CommitMu 之外读行数据，
 	// 后台这条路径没有语句的读锁兜底，得自己保证写盘期间 DDL 不会改行。
 	// 加锁顺序仍然是 SchemaMu → CommitMu，不会和 DDL 互等。
-	s.SchemaMu.RLock()
+	//
+	// 用 TryRLock 而不是 RLock：拿不到说明有人正持着写锁（DDL，或者正在关库）。
+	// 关库时 Close 持有写锁并在里面等这条 goroutine 退出，要是这里 RLock
+	// 一直等下去就是自锁 —— 后台落盘本来就是「有空就做」，跳过这一轮下一秒再来。
+	if !s.SchemaMu.TryRLock() {
+		return
+	}
 	defer s.SchemaMu.RUnlock()
 	s.CommitMu.Lock()
 	defer s.CommitMu.Unlock()

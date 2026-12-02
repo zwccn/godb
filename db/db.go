@@ -370,6 +370,12 @@ func (d *DB) Close() error {
 		if d.stop != nil {
 			close(d.stop)
 		}
+		// 先停后台落盘定时器，再拿 schema 写锁 —— 顺序反了会死锁：
+		// tickCheckpoint 每轮都要 SchemaMu.RLock，它只要在「Close 已持写锁」
+		// 的这段时间里醒一次，就会一直等写锁；而 Store.Close 里的
+		// StopAutoCheckpoint 正等着这个 goroutine 退出，两边互等到超时。
+		// 库越大、Flush 越慢，这个窗口越宽（测试里 10 万行就必现）。
+		d.Store.StopAutoCheckpoint()
 		d.Store.SchemaMu.Lock()
 		defer d.Store.SchemaMu.Unlock()
 		// 先等 WAL 落盘，再写快照：任何已确认的提交都不会丢

@@ -121,3 +121,34 @@ func TestTickCheckpointSecondsZeroDisabled(t *testing.T) {
 		t.Fatalf("按时间落盘关掉后不该落盘（runs %d → %d）", base, got)
 	}
 }
+
+// 有人持着 schema 写锁时，后台落盘不能把 StopAutoCheckpoint 拖住。
+//
+// 复现的是关库时的自锁：Close 持 SchemaMu 写锁 → Store.Close 等 tick goroutine
+// 退出 → tick 在 tickCheckpoint 里等同一把写锁。原来这里用 RLock，三边互等到超时，
+// 表现为「库越大越容易关不掉」（db.TestCancelStopsLongQueryAndReleasesLock
+// 里 10 万行就必现，一挂就是几分钟）。
+//
+// 现在 tickCheckpoint 用 TryRLock：拿不到就跳过这一轮。这个用例因此是
+// 确定性的 —— 只要 ticker 在持锁期间醒过一次，旧写法就必然卡死。
+func TestStopAutoCheckpointWhileSchemaLocked(t *testing.T) {
+	s := newPolicyStore(t, "t")
+
+	s.SchemaMu.Lock()
+	// 先等 ticker 醒一次：不睡的话整个用例 200ms 就结束了，根本碰不到那一轮。
+	time.Sleep(1200 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.StopAutoCheckpoint()
+	}()
+
+	// ticker 每秒一次，这里等足两轮；旧写法会一直卡在 RLock 上。
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.SchemaMu.Unlock()
+		t.Fatal("持着 schema 写锁时 StopAutoCheckpoint 卡住了 —— 后台落盘在等这把锁")
+	}
+	s.SchemaMu.Unlock()
+}

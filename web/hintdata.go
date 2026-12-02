@@ -90,6 +90,10 @@ var jsHintGlobals = []hintGlobal{
 			{Name: "Body"},
 			{Name: "BodyJSON", Sig: "()"},
 			{Name: "Int", Sig: "(name, def)"},
+			{Name: "Cookie", Sig: "(name)"},
+			{Name: "Form", Sig: ""},
+			{Name: "File", Sig: "(name)"},
+			{Name: "Files", Sig: ""},
 		},
 	},
 	{

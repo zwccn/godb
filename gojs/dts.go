@@ -52,6 +52,37 @@ interface GojsRequest {
     BodyJSON(): any;
     /** 取整数查询参数；缺失或非法时返回 def */
     Int(name: string, def?: number): number;
+    /** 表单字段（urlencoded 与 multipart 的文本部分）；没有就是空对象 */
+    readonly Form: { [name: string]: string };
+    /** 取一个 cookie；没有返回 null */
+    Cookie(name: string): string | null;
+    /** 上传的文件：字段名 → 文件对象；没有就是空对象 */
+    readonly Files: { [name: string]: GojsUpload };
+    /** 取一个上传的文件；没有返回 null */
+    File(name: string): GojsUpload | null;
+}
+
+/**
+ * 一个上传的文件（内存里，请求结束就没了）。
+ *
+ * 它**不会**自动落到公开目录：存哪儿由你调 save 决定 ——
+ * 写 wwwroot/... 才是公开的，写 files/... 是私有的。
+ */
+interface GojsUpload {
+    /** 表单字段名 */
+    readonly field: string;
+    /** 客户端给的文件名（不可信，只用来展示或拼默认名） */
+    readonly filename: string;
+    /** 字节数 */
+    readonly size: number;
+    /** multipart 里声明的类型（客户端说了算，别拿它当安全依据） */
+    readonly type: string;
+    /**
+     * 写到数据目录下的相对路径，返回可用路径：
+     * 落在 wwwroot 下给 URL（/wwwroot/uploads/a.png），否则给相对路径。
+     * 不能是绝对路径、不能带 ..、不能写 db/ 与 config.json。
+     */
+    save(relPath: string): string;
 }
 
 interface GojsResponse {

@@ -134,9 +134,16 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 		http.Error(w, "400 读取请求体失败", http.StatusBadRequest)
 		return
 	}
-	if len(body) > maxBodyBytes {
+	if int64(len(body)) > bodyLimit(r) {
 		finalStatus, finalErr = 413, "请求体太大"
 		http.Error(w, "413 请求体太大", http.StatusRequestEntityTooLarge)
+		return
+	}
+	// 上传：文件留在内存里，由脚本决定存哪儿（不自动进 wwwroot）
+	files, fileTooBig := parseUploads(r, body)
+	if fileTooBig {
+		finalStatus, finalErr = 413, "单个文件太大"
+		http.Error(w, "413 单个文件太大（上限 16MB）", http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -201,7 +208,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	})
 
 	resp := newJSResponse()
-	in.Globals().Set("Request", buildRequest(r, body, params))
+	in.Globals().Set("Request", buildRequest(r, body, params, files, s.dataRoot()))
 	in.Globals().Set("Response", buildResponse(resp, r, s))
 	dbObj, finishTx := s.buildDBObject(d, sess, in)
 	in.Globals().Set("db", dbObj)

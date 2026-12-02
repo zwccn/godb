@@ -387,6 +387,8 @@ const handlers = { ok, fail };           // 一组函数当"命名空间"
 | `Body` | 字符串 | 原始请求体 |
 | `BodyJSON()` | 函数 | 解析 JSON，失败返回 `null` |
 | `Int(name, def)` | 函数 | 取整数参数（先查 `Query` 再查 `Form`），缺失或非法返回 `def` |
+| `Files` | 对象 | 上传的文件：字段名 → 文件对象，没有就是空对象 |
+| `File(name)` | 函数 | 取一个上传的文件，没有返回 `null` |
 
 ```js
 const page = Request.Int("page", 1);
@@ -396,6 +398,41 @@ if (body === null) {
     return;
 }
 ```
+
+#### 4.1.1 上传文件
+
+`multipart/form-data` 里带文件名的部分进 `Request.Files`，其余文本照旧进 `Form`：
+
+```js
+const f = Request.File("doc");        // 没有就是 null
+if (f === null) {
+    Response.Fail(400, "没选文件");
+    return;
+}
+
+const priv = f.save("files/receipts/" + f.filename);   // → "files/receipts/a.pdf"
+const pub  = f.save("wwwroot/uploads/" + f.filename);  // → "/wwwroot/uploads/a.pdf"（公开）
+
+Response.Ok({ name: f.filename, size: f.size, type: f.type, path: priv });
+```
+
+**它不会自动公开** —— 这条路是刻意选的：传上来的东西不一定该被访问，写进
+`wwwroot/` 等于立刻给一个公开 URL（传个 `.html` 上去就是存储型 XSS）。
+存哪儿由你调 `save(路径)` 决定，路径**相对于数据目录**：
+
+| 写哪 | 结果 |
+|---|---|
+| `wwwroot/uploads/a.png` | 公开，返回 `/wwwroot/uploads/a.png` |
+| `files/a.png` | 私有（任何 URL 都访问不到），返回相对路径 |
+| `../x`、`/abs/x`、`db/x`、`config.json` | 拒绝：跑出数据目录 / 动了数据库的地盘 |
+
+其他几条：
+
+- 单个文件上限 **16MB**，整包也是 16MB（普通 JSON 请求仍是 4MB）；超了直接 413。
+- `f.type` 是客户端声明的 MIME，**不能当安全依据**；要校验就自己看扩展名/内容。
+- 同名文件直接覆盖；要保留旧的，自己加时间戳前缀。
+- 同名字段只保留第一个文件（要一次传多个，用不同字段名）。
+- `f.size` 是字节数；文件内容在内存里，请求结束就没了 —— 要留下必须 `save`。
 
 ### 4.2 `Response`
 

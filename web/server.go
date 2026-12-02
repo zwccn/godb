@@ -174,6 +174,13 @@ func (s *Server) siteRoutes() *http.ServeMux {
 	mux.HandleFunc("/wwwroot/", s.handleStatic)
 	mux.HandleFunc("/wwwroot", s.handleStatic)
 	mux.HandleFunc("/", s.handleSiteHome)
+	// 登录页与登录接口：远程访问副站点时 withAuth 会跳到 /login，
+	// 不挂这两条就是死路（用户只能跑去主站点登录，还得知道主站点的端口）。
+	// 暴露登录页本身没有额外风险 —— 它只认密码，不含任何配置。
+	mux.HandleFunc("/login", s.handleLogin)
+	mux.HandleFunc("/logout", s.handleLogout)
+	mux.HandleFunc("/api/login", s.handleAPILogin)
+	mux.HandleFunc("/api/logout", s.handleLogout)
 	return mux
 }
 
@@ -223,6 +230,29 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
+// cookieName 给基础名加上站点后缀（主站点保持原样）。
+//
+// 为什么必须这么做：浏览器的 cookie **不区分端口** —— localhost:8080 和
+// localhost:8081 共用同一份。两个站点都用 godb_sid / godb_db 的话，
+// "在 A 站点切了库，B 站点跟着变"，会话（事务上下文）也会串。
+//
+// 主站点保留原名有两个理由：老 cookie 继续有效，现有测试与文档不用跟着改。
+func (s *Server) cookieName(r *http.Request, base string) string {
+	site := s.currentSite(r)
+	if site == "" || strings.EqualFold(site, s.mainSiteName()) {
+		return base
+	}
+	return base + "_" + site
+}
+
+// cookieDBName 读「当前库」cookie 的值（按站点分名）。没有就返回空串。
+func (s *Server) cookieDBName(r *http.Request) string {
+	if c, err := r.Cookie(s.cookieName(r, "godb_db")); err == nil {
+		return strings.TrimSpace(c.Value)
+	}
+	return ""
+}
+
 // currentDB 选本次请求要操作的库：cookie godb_db 优先，取不到就用默认库。
 //
 // 用 cookie 而不是每个接口都加 ?db= 参数：前端切库只写一次 cookie，
@@ -232,7 +262,7 @@ func (s *Server) currentDB(r *http.Request) *db.DB {
 		return s.DB
 	}
 	name := ""
-	if c, err := r.Cookie("godb_db"); err == nil {
+	if c, err := r.Cookie(s.cookieName(r, "godb_db")); err == nil {
 		name = c.Value
 	}
 	if name == "" {
@@ -252,8 +282,9 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) *txn.Session {
 // sessionOf 在指定库上取会话。会话表是每库独立的，所以同一个浏览器
 // 在两个库里各有一个事务上下文，切库不会串。
 func (s *Server) sessionOf(w http.ResponseWriter, r *http.Request, d *db.DB) *txn.Session {
+	sidName := s.cookieName(r, "godb_sid")
 	id := ""
-	if c, err := r.Cookie("godb_sid"); err == nil {
+	if c, err := r.Cookie(sidName); err == nil {
 		id = c.Value
 	}
 	if id == "" {
@@ -262,7 +293,7 @@ func (s *Server) sessionOf(w http.ResponseWriter, r *http.Request, d *db.DB) *tx
 		// 给它塞 cookie 既没用，又会让"跨域预检为什么会种 cookie"变成一个问题。
 		if r.Method != http.MethodOptions {
 			http.SetCookie(w, &http.Cookie{
-				Name:     "godb_sid",
+				Name:     sidName,
 				Value:    id,
 				Path:     "/",
 				HttpOnly: true,
@@ -345,7 +376,8 @@ func (s *Server) postDBs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name: "godb_db", Value: d.Name, Path: "/", SameSite: http.SameSiteLaxMode,
+			Name: s.cookieName(r, "godb_db"), Value: d.Name, Path: "/",
+			SameSite: http.SameSiteLaxMode,
 		})
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "current": d.Name})
 	case "create":

@@ -2,7 +2,10 @@ package web
 
 import (
 	"net/http"
+	"path/filepath"
 	"strings"
+
+	"godb/gojs"
 )
 
 // ---- 站点列表与启停（只在主站点的控制台里可用）----
@@ -15,12 +18,16 @@ import (
 // 分开之后，"临时停一下看看"和"以后都不要了"是两件明确的事。
 
 type siteView struct {
-	Name    string `json:"name"`
-	Addr    string `json:"addr"`
-	Running bool   `json:"running"`
-	Enabled bool   `json:"enabled"`
-	Main    bool   `json:"main"`
-	Error   string `json:"error,omitempty"`
+	Name      string   `json:"name"`
+	Addr      string   `json:"addr"`
+	Port      int      `json:"port"`
+	DBs       []string `json:"dbs"`
+	DefaultDB string   `json:"defaultDB,omitempty"`
+	Remote    bool     `json:"remote"`
+	Running   bool     `json:"running"`
+	Enabled   bool     `json:"enabled"`
+	Main      bool     `json:"main"`
+	Error     string   `json:"error,omitempty"`
 }
 
 func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
@@ -101,11 +108,15 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 	for _, site := range conf.Sites {
 		key := strings.ToLower(site.Name)
 		v := siteView{
-			Name:    site.Name,
-			Addr:    site.Addr(),
-			Enabled: site.EnabledOn(),
-			Main:    strings.EqualFold(site.Name, conf.MainSite),
-			Error:   errs[key],
+			Name:      site.Name,
+			Addr:      site.Addr(),
+			Port:      site.Port,
+			DBs:       site.DBs,
+			DefaultDB: site.DefaultDB,
+			Remote:    site.Remote,
+			Enabled:   site.EnabledOn(),
+			Main:      strings.EqualFold(site.Name, conf.MainSite),
+			Error:     errs[key],
 		}
 		if addr, ok := running[key]; ok {
 			v.Running = true
@@ -117,4 +128,60 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 		"mainSite": conf.MainSite,
 		"sites":    out,
 	})
+}
+
+// siteStatesView 是给设置页用的运行状态（不能碰 s.Net 的锁之外的东西）。
+func (s *Server) siteStatesView() []siteView {
+	if s.Config == nil || s.Net == nil {
+		return nil
+	}
+	conf := s.Config.Get()
+	running := map[string]string{}
+	errs := map[string]string{}
+	for _, st := range s.Net.Sites() {
+		if st.Running {
+			running[strings.ToLower(st.Name)] = st.Addr
+		}
+		if st.Error != "" {
+			errs[strings.ToLower(st.Name)] = st.Error
+		}
+	}
+	out := make([]siteView, 0, len(conf.Sites))
+	for _, site := range conf.Sites {
+		key := strings.ToLower(site.Name)
+		// 配置侧的字段也一并填上：只报 running 的话，前端拿到的
+		// enabled=false / main=false 是假的（默认值），容易误读。
+		v := siteView{
+			Name:      site.Name,
+			Addr:      site.Addr(),
+			Port:      site.Port,
+			DBs:       site.DBs,
+			DefaultDB: site.DefaultDB,
+			Remote:    site.Remote,
+			Enabled:   site.EnabledOn(),
+			Main:      strings.EqualFold(site.Name, conf.MainSite),
+			Error:     errs[key],
+		}
+		if addr, ok := running[key]; ok {
+			v.Running = true
+			v.Addr = addr
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// ensureSiteDirs 建好站点目录（脚本 + 静态）。已存在的目录不受影响。
+//
+// 为什么在保存配置时做：配了站点却没建目录，访问 /app/* 一律 404，
+// 而 404 是"脚本不存在"和"站点目录不存在"共用的一句 —— 最难查的一类。
+func (s *Server) ensureSiteDirs(name string) error {
+	root := s.siteRootOf(name)
+	if root == "" {
+		return nil
+	}
+	if err := gojs.EnsureSiteWorkspace(root); err != nil {
+		return err
+	}
+	return EnsureSiteAt(filepath.Join(root, "wwwroot"))
 }

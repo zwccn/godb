@@ -326,21 +326,28 @@ func (s *Server) dbForRequest(r *http.Request) (*db.DB, error) {
 			return d, nil
 		}
 	}
-	// 站点自己指定了默认库就用它 —— 副站点通常只服务一个库，
+	// 其次看 cookie 里记住的「当前库」。cookie 名按站点分开，所以不会串站；
+	// 但白名单仍然要过一遍 —— 站点配置可能后来收窄了，那时该明确报错，
+	// 而不是默默把人带到别的库上。
+	if s.DBs != nil {
+		if name := s.cookieDBName(r); name != "" {
+			if !s.siteAllowsDB(r, name) {
+				return nil, fmt.Errorf("站点 %s 不能访问库 %s（允许：%s）",
+					s.currentSite(r), name, s.siteDBList(r))
+			}
+			if d, err := s.DBs.Get(name); err == nil {
+				return d, nil
+			}
+		}
+	}
+	// 再其次用站点自己配的默认库 —— 副站点通常只服务一个库，
 	// 不该让脚本每次都在 URL 上带 ?db=。
 	if name := s.siteDefaultDB(r); name != "" && s.DBs != nil {
 		if d, err := s.DBs.Get(name); err == nil {
 			return d, nil
 		}
 	}
-	// 兜底：cookie / 全局默认库。cookie 是**跨端口共享**的（浏览器不区分端口），
-	// 所以这里必须再过一遍白名单 —— 否则在 A 站点切到 shop，B 站点的请求会跟着去 shop。
-	d := s.currentDB(r)
-	if d != nil && !s.siteAllowsDB(r, d.Name) {
-		return nil, fmt.Errorf("站点 %s 不能访问库 %s（允许：%s）",
-			s.currentSite(r), d.Name, s.siteDBList(r))
-	}
-	return d, nil
+	return s.currentDB(r), nil
 }
 
 // scriptError 把脚本错误转成（状态码, 响应体）。

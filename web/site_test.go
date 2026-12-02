@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -177,5 +178,135 @@ func TestEnsureSiteLayoutFresh(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "web")); !os.IsNotExist(err) {
 		t.Errorf("不该凭空建 web/")
+	}
+}
+
+// 设置页保存站点表：整份替换、目录顺手建好、主站点端口跟 network 走。
+func TestConfigSaveSites(t *testing.T) {
+	s, cfg, dataDir := newConfigServer(t)
+	_, cur := do(t, s, http.MethodGet, "127.0.0.1:5000", "")
+	cur["sites"] = []map[string]interface{}{
+		{"name": "default", "port": 9099, "dbs": []string{"*"}},
+		{"name": "shop", "port": 9098, "dbs": []string{"shop"}, "defaultDB": "shop"},
+	}
+	cur["mainSite"] = "default"
+	body, err := json.Marshal(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, out := do(t, s, http.MethodPost, "127.0.0.1:5000", string(body))
+	if rec.Code != 200 {
+		t.Fatalf("保存站点 = %d %s", rec.Code, rec.Body.String())
+	}
+
+	got := cfg.Get()
+	if len(got.Sites) != 2 {
+		t.Fatalf("应当存下 2 个站点：%+v", got.Sites)
+	}
+	// 主站点的端口以 network 为真身 —— 传 9099 只当它是 network.httpPort 的镜像
+	main, _ := got.SiteByName("default")
+	wantPort := int(cur["network"].(map[string]interface{})["httpPort"].(float64))
+	if main.Port != wantPort {
+		t.Errorf("主站点端口应当跟 network 走，得到 %d", main.Port)
+	}
+	shop, ok := got.SiteByName("shop")
+	if !ok || shop.Port != 9098 || shop.DefaultDB != "shop" {
+		t.Errorf("shop 站点不对：%+v", shop)
+	}
+
+	// 新站点的目录要顺手建好：否则配了站点、访问 /app/* 一律 404
+	if _, err := os.Stat(filepath.Join(gojs.SiteRoot(s.dataRoot(), "shop"), "index.js")); err != nil {
+		t.Errorf("应当自动建好 shop 的脚本目录：%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(gojs.SiteRoot(s.dataRoot(), "shop"), "wwwroot")); err != nil {
+		t.Errorf("应当自动建好 shop 的静态目录：%v", err)
+	}
+	_ = dataDir
+
+	// 端口重复：整次保存被拒（这是配置错误，不该部分成功）。
+	// 不能拿主站点撞 —— 它的端口永远跟着 network.httpPort。
+	cur["sites"] = []map[string]interface{}{
+		{"name": "default", "port": 8080},
+		{"name": "shop", "port": 9098},
+		{"name": "blog", "port": 9098},
+	}
+	body, _ = json.Marshal(cur)
+	rec, out = do(t, s, http.MethodPost, "127.0.0.1:5000", string(body))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("端口重复应当 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if msg, _ := out["error"].(string); !strings.Contains(msg, "同一个端口") {
+		t.Errorf("报错没说清原因：%q", msg)
+	}
+	if len(cfg.Get().Sites) != 2 || cfg.Get().Sites[1].Port != 9098 {
+		t.Error("被拒的保存不该改动已存盘的站点")
+	}
+}
+
+// 老前端（不传 sites）保存其他设置时，站点表必须原样留着。
+func TestConfigSaveKeepsSitesWhenOmitted(t *testing.T) {
+	s, cfg, _ := newConfigServer(t)
+	_, cur := do(t, s, http.MethodGet, "127.0.0.1:5000", "")
+	cur["sites"] = []map[string]interface{}{
+		{"name": "default", "port": 8080},
+		{"name": "blog", "port": 8081, "dbs": []string{"*"}},
+	}
+	body, _ := json.Marshal(cur)
+	if rec, _ := do(t, s, http.MethodPost, "127.0.0.1:5000", string(body)); rec.Code != 200 {
+		t.Fatalf("第一次保存失败：%d %s", rec.Code, rec.Body.String())
+	}
+	if n := len(cfg.Get().Sites); n != 2 {
+		t.Fatalf("应该有 2 个站点，得到 %d", n)
+	}
+
+	// 再存一次，这次不带 sites 字段
+	body2 := `{"storage":{"checkpointCommits":5},"network":{"httpPort":8080},
+		"auth":{"user":"godb"},"jsapp":{},"timeouts":{},"performance":{}}`
+	rec, out := do(t, s, http.MethodPost, "127.0.0.1:5000", body2)
+	if rec.Code != 200 {
+		t.Fatalf("不带 sites 的保存 = %d %s", rec.Code, rec.Body.String())
+	}
+	_ = out
+	if n := len(cfg.Get().Sites); n != 2 {
+		t.Errorf("不带 sites 时应当保留原站点，得到 %d 个", n)
+	}
+}
+
+// cookie 按站点分名：浏览器的 cookie 不区分端口，两个站点共用 godb_sid 会串会话。
+func TestSiteCookieNames(t *testing.T) {
+	s, _ := siteServer(t)
+
+	mainRR := serveSite(s, "default", "GET", "/app/api/who")
+	blogRR := serveSite(s, "blog", "GET", "/app/api/who")
+
+	hasCookie := func(rr *httptest.ResponseRecorder, name string) bool {
+		for _, c := range rr.Header().Values("Set-Cookie") {
+			if strings.HasPrefix(c, name+"=") {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCookie(mainRR, "godb_sid") {
+		t.Errorf("主站点应当用原名 godb_sid：%v", mainRR.Header().Values("Set-Cookie"))
+	}
+	if !hasCookie(blogRR, "godb_sid_blog") {
+		t.Errorf("blog 站点应当用 godb_sid_blog：%v", blogRR.Header().Values("Set-Cookie"))
+	}
+	if hasCookie(blogRR, "godb_sid") {
+		t.Error("blog 站点不该再用共用的 godb_sid")
+	}
+}
+
+// 副站点带上别的站点的「当前库」cookie（跨端口共享的），也要过白名单。
+func TestSiteDBAllowListOnCookie(t *testing.T) {
+	s, _ := siteServer(t)
+	req := httptest.NewRequest("GET", "/app/api/who", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	req.AddCookie(&http.Cookie{Name: "godb_db_blog", Value: "godb"}) // blog 不允许 godb 库
+	rr := httptest.NewRecorder()
+	s.HandlerForSite("blog").ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("cookie 里指向不允许的库应当 403，实际 %d %q", rr.Code, rr.Body.String())
 	}
 }

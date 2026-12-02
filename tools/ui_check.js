@@ -2405,10 +2405,55 @@ class CDP {
         panes: [...document.querySelectorAll('.set-pane')].filter(p => !p.classList.contains('hidden')).map(p => p.dataset.pane),
       };
     })()`);
-    check('设置页分成五组：连接/安全/性能/外观/数据',
-      setTabs.names.join('/') === '连接/安全/性能/外观/数据', setTabs.names.join('/'));
+    check('设置页分成六组：连接/站点/安全/性能/外观/数据',
+      setTabs.names.join('/') === '连接/站点/安全/性能/外观/数据', setTabs.names.join('/'));
     check('设置页默认停在「连接」，一屏只显示一组',
       setTabs.active === '连接' && setTabs.panes.join() === 'conn', setTabs.active + ' / ' + setTabs.panes.join());
+
+    /* 站点分组：列表要能看出「配置」和「在跑」的区别。
+       这里只验只读的那几件事（卡片内容、主站点没有停止按钮、能加能删）；
+       真的点停止会把 blog 站点关掉，那是有副作用的操作，放在接口层验。 */
+    const siteUi = await cdp.eval(`(() => {
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();
+      const pane = document.querySelector('.set-pane[data-pane="site"]');
+      const cards = [...pane.querySelectorAll('.set-site')];
+      const main = cards.find(c => c.dataset.name === 'default');
+      const blog = cards.find(c => c.dataset.name === 'blog');
+      const out = {
+        cards: cards.length,
+        blogText: blog ? blog.textContent.replace(/\\s+/g, ' ').trim() : '',
+        blogPort: blog ? (blog.querySelector('[data-f="port"]') || {}).value : '',
+        blogRunning: !!(blog && blog.querySelector('.set-site-badge.ok')),
+        mainHasStop: main ? [...main.querySelectorAll('button')].some(b => b.textContent.trim() === '停止') : true,
+        mainPortRO: main ? !main.querySelector('[data-f="port"]') : false,
+      };
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
+      return out;
+    })()`);
+    check('站点页：每个站点一张卡片（default + blog）', siteUi.cards === 2, siteUi.cards + ' 张');
+    check('站点页：blog 的端口可改、状态显示「运行中」',
+      siteUi.blogPort === '8081' && siteUi.blogRunning,
+      `端口 ${siteUi.blogPort} · 运行中 ${siteUi.blogRunning} · ${siteUi.blogText.slice(0, 60)}`);
+    check('站点页：主站点的端口只读、也没有「停止」按钮（控制台在它上面）',
+      siteUi.mainPortRO && !siteUi.mainHasStop,
+      `端口只读 ${siteUi.mainPortRO} · 有停止按钮 ${siteUi.mainHasStop}`);
+
+    const siteAdd = await cdp.eval(`(() => {
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();
+      const pane = document.querySelector('.set-pane[data-pane="site"]');
+      const btn = [...pane.querySelectorAll('button')].find(b => /新增站点/.test(b.textContent));
+      btn.click();
+      const afterAdd = pane.querySelectorAll('.set-site').length;
+      const dirty = document.getElementById('settingsDirty').textContent;
+      const last = [...pane.querySelectorAll('.set-site')].pop();
+      [...last.querySelectorAll('button')].find(b => /删除/.test(b.textContent)).click();
+      const afterDel = pane.querySelectorAll('.set-site').length;
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
+      return { afterAdd: afterAdd, afterDel: afterDel, dirty: dirty };
+    })()`);
+    check('站点页：「新增站点」加一行、删除后回到原样',
+      siteAdd.afterAdd === 3 && siteAdd.afterDel === 2,
+      `加后 ${siteAdd.afterAdd} 行，删后 ${siteAdd.afterDel} 行（${siteAdd.dirty}）`);
 
     /* 正文是 max-width 860 居中，tab 条和标题如果只留 12px 就会贴着面板最左边 ——
        1440 上差 300px，看起来像两套排版拼在一起。四条左边界必须落在同一条线上。 */

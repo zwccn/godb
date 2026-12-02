@@ -7615,6 +7615,7 @@ function checkInput(id, checked) {
    否则在「连接」里改了一半再去看「性能」，回来改动就丢了。 */
 const SET_PANES = [
   { id: 'conn', name: '连接', render: renderConnPane },
+  { id: 'site', name: '站点', render: renderSitePane },
   { id: 'sec', name: '安全', render: renderSecPane },
   { id: 'perf', name: '性能', render: renderPerfPane },
   { id: 'look', name: '外观', render: renderLookPane },
@@ -7767,6 +7768,300 @@ function renderConnPane(box, d, rt) {
     pgPort.disabled = !pgEnabled.checked;
     refreshDirty();
   });
+}
+
+
+/* ---- 站点：一个端口一套脚本 ----
+   两件事分得很清，页面上也必须分开写：
+   - 「启用」是存盘的（重启后还这样），走保存按钮；
+   - 「停止 / 启动」只改本次进程的监听，不写配置 —— 临时停一下看看用这个。
+   所以这里的启停按钮是直接打 /api/sites，不碰未保存的其他改动。 */
+
+// siteRuntimes 记住每个站点的实际运行状态（名字 → {running, addr, error}）。
+// 单独存一份是因为「配置」和「在跑」不是一回事：enabled 写了 true，
+// 端口被占时照样起不来，那种情况必须显示出来。
+let siteRuntimes = {};
+
+function renderSitePane(box, d, rt) {
+  box.appendChild(el('div', 'set-lead',
+    '每个站点一个端口、一套脚本（web/<站点名>/）和一套静态资源。控制台只在主站点上，' +
+    '其余站点只有 /app/* 与 /wwwroot/*。'));
+
+  const sites = (d.sites && d.sites.length) ? d.sites
+    : [{ name: 'default', port: d.network.httpPort, remote: d.network.httpRemote, dbs: ['*'] }];
+
+  // 运行状态可能和这份 data 是同一批拿的（configView 里带过来了）
+  siteRuntimes = {};
+  for (const st of (d.siteStates || [])) siteRuntimes[st.name.toLowerCase()] = st;
+
+  const list = el('div', 'set-sites');
+  for (const site of sites) list.appendChild(siteCard(site, d, rt));
+  box.appendChild(list);
+
+  const add = el('button', 'btn btn-sm', '+ 新增站点');
+  add.type = 'button';
+  add.addEventListener('click', () => {
+    const card = siteCard({ name: '', port: '', dbs: [], enabled: true, isNew: true }, d, rt);
+    list.appendChild(card);
+    // 新行的初值也要记下来，否则「几处未保存」数不准
+    for (const n of card.querySelectorAll('input')) {
+      n.dataset.init = n.type === 'checkbox' ? String(n.checked) : n.value;
+    }
+    card.querySelector('[data-f="name"]').focus();
+    refreshDirty();
+  });
+  box.appendChild(add);
+
+  box.appendChild(el('div', 'set-hint',
+    '站点名同时是目录名：web/<站点名>/。名称只能用 [a-z0-9_]，建好之后不能再改（要改名就新建一个、把脚本搬过去）。' +
+    '「可访问的库」留空或填 * 表示不限。'));
+  box.appendChild(el('div', 'set-warn',
+    '浏览器的 cookie 不区分端口：两个站点之间会话与「当前库」按站点分开记，但同一个站点内的切换会互相影响。' +
+    '站点不是安全边界 —— PG 端口仍然是一个端口服务所有库。'));
+}
+
+// siteCard 画一个站点。主站点的端口与远程开关是只读的（它们跟「连接」「安全」两页走）。
+function siteCard(site, d, rt) {
+  const main = String(site.name).toLowerCase() === String(d.mainSite || 'default').toLowerCase();
+  const isNew = !!site.isNew;
+  const card = el('div', 'set-site');
+  if (!isNew) card.dataset.name = site.name;
+
+  const head = el('div', 'set-site-head');
+  if (isNew) {
+    const ni = document.createElement('input');
+    ni.type = 'text';
+    ni.placeholder = '站点名，比如 blog';
+    ni.dataset.f = 'name';
+    ni.className = 'set-site-name';
+    head.appendChild(ni);
+  } else {
+    const nm = el('span', 'set-site-name', site.name);
+    head.appendChild(nm);
+    if (main) head.appendChild(el('span', 'set-badge ok', '主站点 · 控制台'));
+  }
+
+  // 状态徽标：没起来要说清楚为什么
+  const runtime = siteRuntimes[String(site.name).toLowerCase()];
+  const badge = el('span', 'set-badge set-site-badge');
+  if (isNew) {
+    badge.textContent = '未保存';
+    badge.className = 'set-badge set-site-badge';
+  } else if (runtime && runtime.running) {
+    badge.textContent = '运行中 ' + runtime.addr;
+    badge.className = 'set-badge set-site-badge ok';
+  } else if (runtime && runtime.error) {
+    badge.textContent = '未启动：' + runtime.error;
+    badge.className = 'set-badge set-site-badge err';
+    badge.title = runtime.error;
+  } else {
+    badge.textContent = '未运行';
+    badge.className = 'set-badge set-site-badge';
+  }
+  head.appendChild(badge);
+
+  const ops = el('div', 'set-site-ops');
+  if (!isNew && runtime) {
+    const running = !!runtime.running;
+    if (main) {
+      // 主站点停了就再也起不回来（控制台在它上面），后端也会拒，这里干脆不给按钮
+      const s = el('span', 'set-hint', '主站点常驻');
+      ops.appendChild(s);
+    } else {
+      const b = el('button', 'btn btn-sm', running ? '停止' : '启动');
+      b.type = 'button';
+      b.title = '只改本次进程的监听，不写配置文件（重启后按「启用」走）';
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          const res = await fetch('/api/sites?action=' + (running ? 'stop' : 'start') +
+            '&name=' + encodeURIComponent(site.name), { method: 'POST' });
+          const data = await res.json().catch(() => ({}));
+          if (data.error) {
+            setHint(data.error, 'err');
+          } else {
+            setHint('');
+            toast('站点 ' + site.name + (running ? ' 已停止' : ' 已启动'));
+          }
+        } catch (e) {
+          setHint('操作失败：' + e.message, 'err');
+        }
+        await refreshSiteRuntimes();
+        b.disabled = false;
+      });
+      ops.appendChild(b);
+    }
+    if (!main) {
+      const del = el('button', 'set-linkbtn', '删除');
+      del.type = 'button';
+      del.title = '从配置里移除这个站点（保存后生效；目录不会删）';
+      del.addEventListener('click', () => {
+        card.remove();
+        refreshDirty();
+      });
+      ops.appendChild(del);
+    }
+  } else if (isNew) {
+    const del = el('button', 'set-linkbtn', '删除');
+    del.type = 'button';
+    del.addEventListener('click', () => { card.remove(); refreshDirty(); });
+    ops.appendChild(del);
+  }
+  head.appendChild(ops);
+  card.appendChild(head);
+
+  const grid = el('div', 'set-site-grid');
+
+  // 端口
+  const portWrap = el('label', 'set-site-field');
+  portWrap.appendChild(el('span', '', '端口'));
+  if (main) {
+    // 只读：真正的主人还是「连接」页的控制台端口（-http 也改它）
+    const t = el('span', 'set-site-ro', String(d.network.httpPort) + '（跟「连接」页的控制台端口走）');
+    portWrap.appendChild(t);
+  } else {
+    const pi = document.createElement('input');
+    pi.type = 'number';
+    pi.min = '1';
+    pi.max = '65535';
+    pi.value = site.port ? String(site.port) : '';
+    pi.placeholder = '8081';
+    pi.dataset.f = 'port';
+    portWrap.appendChild(pi);
+  }
+  grid.appendChild(portWrap);
+
+  // 可访问的库
+  const dbWrap = el('label', 'set-site-field');
+  dbWrap.appendChild(el('span', '', '可访问的库'));
+  const di = document.createElement('input');
+  di.type = 'text';
+  di.dataset.f = 'dbs';
+  di.value = (site.dbs && site.dbs.length) ? site.dbs.join(', ') : '*';
+  di.placeholder = '* 或 blog, shop';
+  dbWrap.appendChild(di);
+  grid.appendChild(dbWrap);
+
+  // 默认库
+  const defWrap = el('label', 'set-site-field');
+  defWrap.appendChild(el('span', '', '默认库'));
+  const dfi = document.createElement('input');
+  dfi.type = 'text';
+  dfi.dataset.f = 'defdb';
+  dfi.value = site.defaultDB || '';
+  dfi.placeholder = '留空 = 全局默认库';
+  defWrap.appendChild(dfi);
+  grid.appendChild(defWrap);
+
+  // 远程 / 启用
+  const swWrap = el('label', 'set-site-field');
+  swWrap.appendChild(el('span', '', '远程 / 启用'));
+  const sw = el('span', 'set-site-switches');
+  const rWrap = el('label', 'set-site-check');
+  const remote = document.createElement('input');
+  remote.type = 'checkbox';
+  remote.dataset.f = 'remote';
+  remote.checked = !!site.remote;
+  if (main) {
+    // 主站点的监听范围由「安全」页决定
+    remote.disabled = true;
+    remote.checked = !!d.network.httpRemote;
+    remote.title = '主站点是否对外监听跟「安全」页走';
+  }
+  rWrap.appendChild(remote);
+  rWrap.appendChild(el('span', '', '对外'));
+  sw.appendChild(rWrap);
+
+  const eWrap = el('label', 'set-site-check');
+  const enabled = document.createElement('input');
+  enabled.type = 'checkbox';
+  enabled.dataset.f = 'enabled';
+  enabled.checked = site.enabled !== false;
+  if (main) {
+    enabled.disabled = true;
+    enabled.checked = true;
+    enabled.title = '主站点不能停用（控制台在它上面）';
+  }
+  eWrap.appendChild(enabled);
+  eWrap.appendChild(el('span', '', '启用'));
+  sw.appendChild(eWrap);
+  swWrap.appendChild(sw);
+  grid.appendChild(swWrap);
+
+  card.appendChild(grid);
+  return card;
+}
+
+// collectSites 从 DOM 读回整份站点表（整体替换，不是增量）。
+function collectSites() {
+  const out = [];
+  for (const card of settingsBody.querySelectorAll('.set-site')) {
+    const nameEl = card.querySelector('[data-f="name"]');
+    const name = String(card.dataset.name || (nameEl ? nameEl.value : '')).trim().toLowerCase();
+    const portEl = card.querySelector('[data-f="port"]');
+    const dbsEl = card.querySelector('[data-f="dbs"]');
+    const defEl = card.querySelector('[data-f="defdb"]');
+    const remoteEl = card.querySelector('[data-f="remote"]');
+    const enabledEl = card.querySelector('[data-f="enabled"]');
+    const site = {
+      name: name,
+      port: portEl ? Number(portEl.value) || 0 : 0,
+      dbs: (dbsEl ? dbsEl.value : '').split(/[,，\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean),
+      defaultDB: (defEl ? defEl.value : '').trim().toLowerCase(),
+      remote: !!(remoteEl && remoteEl.checked),
+      enabled: !(enabledEl && !enabledEl.checked),
+    };
+    if (!site.dbs.length) site.dbs = ['*'];
+    out.push(site);
+  }
+  // 主站点的端口与监听范围以 network 为真身：这里如实带上，后端也会以 network 覆盖。
+  const mainName = String((settingsData && settingsData.mainSite) || 'default').toLowerCase();
+  for (const site of out) {
+    if (site.name === mainName) {
+      site.port = Number(document.getElementById('setHTTPPort').value) || 0;
+      site.remote = document.getElementById('setHTTPRemote').checked;
+      site.enabled = true;
+    }
+  }
+  return out;
+}
+
+// refreshSiteRuntimes 只刷新状态徽标与启停按钮，不重建输入框
+// （重建会把用户没保存的改动顺手抹掉）。
+async function refreshSiteRuntimes() {
+  let data;
+  try {
+    data = await api('/api/sites');
+  } catch (e) {
+    return;
+  }
+  if (!data || data.error || !data.sites) return;
+  siteRuntimes = {};
+  for (const st of data.sites) siteRuntimes[st.name.toLowerCase()] = st;
+  const mainName = String((settingsData && settingsData.mainSite) || 'default').toLowerCase();
+  for (const card of settingsBody.querySelectorAll('.set-site')) {
+    const name = card.dataset.name;
+    if (!name) continue;
+    const st = siteRuntimes[name.toLowerCase()];
+    if (!st) continue;
+    const badge = card.querySelector('.set-site-badge');
+    if (!badge) continue;
+    if (st.running) {
+      badge.textContent = '运行中 ' + st.addr;
+      badge.className = 'set-badge set-site-badge ok';
+      badge.title = '';
+    } else if (st.error) {
+      badge.textContent = '未启动：' + st.error;
+      badge.className = 'set-badge set-site-badge err';
+      badge.title = st.error;
+    } else {
+      badge.textContent = '未运行';
+      badge.className = 'set-badge set-site-badge';
+      badge.title = '';
+    }
+    const btn = card.querySelector('.set-site-ops button.btn');
+    if (btn) btn.textContent = st.running ? '停止' : '启动';
+  }
 }
 
 /* ---- 安全：暴露面都放这一组 ---- */
@@ -8197,6 +8492,9 @@ async function saveSettings() {
         timeoutMs: val('setJSFetchTimeout'),
       },
     },
+    // 站点：整份带回去（后端也是整体替换）。漏了这一段，保存一次就把所有站点删光。
+    sites: collectSites(),
+    mainSite: (settingsData && settingsData.mainSite) || 'default',
     // 超时开关不在这页改（在「监控」面板），但后端是按整体替换的，
     // 不原样带回去就会把用户已开的超时清成 0。
     timeouts: settingsData.timeouts || {},
@@ -8224,6 +8522,9 @@ async function saveSettings() {
       const tm = res.timer || {};
       if (tm.enabled && !tm.active) {
         toast('设置已保存；高精度计时正在标定，约 2 秒后生效');
+      } else if (res.siteWarning) {
+        // 配置存下来了，但有站点没起来（端口被占之类）：这不算保存失败，但必须说
+        toast('设置已保存；' + res.siteWarning, false, 9000);
       } else {
         toast('设置已保存并生效');
       }

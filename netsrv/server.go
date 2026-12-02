@@ -31,6 +31,17 @@ type State struct {
 	PGEnabled bool   `json:"pgEnabled"`
 }
 
+// PartialError 表示「配置已经生效，但有站点没起来」。
+//
+// 单独一个类型是因为调用方要区别对待：站点端口被占不该让整次配置保存失败
+// （控制台还得能用），但要如实告诉用户哪个站点没起来。PG 端口那种失败
+// 仍然返回普通 error —— 它只有一个端口，失败就是全失败。
+type PartialError struct {
+	Msgs []string
+}
+
+func (e *PartialError) Error() string { return strings.Join(e.Msgs, "；") }
+
 // SiteState 是一个站点的运行状态（给设置页显示"到底跑没跑起来"）。
 type SiteState struct {
 	Name    string `json:"name"`
@@ -209,7 +220,7 @@ func (m *Manager) applySitesLocked(c config.Config) error {
 	}
 	m.httpAddr = m.mainAddrLocked()
 	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "；"))
+		return &PartialError{Msgs: errs}
 	}
 	return nil
 }

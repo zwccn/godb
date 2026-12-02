@@ -159,7 +159,7 @@ func (s *Server) handleMonitorKill(w http.ResponseWriter, r *http.Request) {
 	// "self" = 当前浏览器自己的会话。会话 id 存在 HttpOnly 的 godb_sid 里，
 	// 前端本来就看不到，也不该为了「停止」按钮把它暴露出去 —— 这里读 cookie 换算。
 	if id == "self" {
-		if c, err := r.Cookie("godb_sid"); err == nil {
+		if c, err := r.Cookie(s.cookieName(r, "godb_sid")); err == nil {
 			id = c.Value
 		}
 		if id == "" || id == "self" {

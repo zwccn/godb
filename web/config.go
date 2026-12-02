@@ -2,7 +2,9 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -75,6 +77,14 @@ type configResp struct {
 	// 平台不支持、CPU 没有恒定 TSC、标定还没跑完，都是「开但没生效」。
 	// 设置页要如实显示，否则用户以为开了就变准了。
 	Timer hrtime.Status `json:"timer"`
+	// Sites 是站点配置（存盘的那份），MainSite 是控制台所在的站点。
+	Sites    []config.Site `json:"sites"`
+	MainSite string        `json:"mainSite"`
+	// SiteStates 是每个站点"实际在不在跑"，和 Sites 按名字对应。
+	// 配置里 enabled=true 不代表起来了（端口可能被占），设置页要如实显示。
+	SiteStates []siteView `json:"siteStates"`
+	// SiteWarning 是"配置存下来了，但有的站点没起来"的说明（空表示都正常）。
+	SiteWarning string `json:"siteWarning,omitempty"`
 }
 
 // configReq 是保存请求。密码单独用明文传入（不回显），
@@ -91,6 +101,10 @@ type configReq struct {
 		Password        string `json:"password"`
 		ClearPassword   bool   `json:"clearPassword"`
 	} `json:"auth"`
+	// Sites 是整份站点表（整体替换，不是增量）。缺省（nil）表示"这次不改站点"，
+	// 因为老版本前端根本不知道这个字段 —— 传空数组才是"把站点删光"。
+	Sites    []config.Site `json:"sites"`
+	MainSite string        `json:"mainSite"`
 }
 
 // handleConfig 提供设置页的读写接口。
@@ -131,6 +145,13 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 
 	cur := s.Config.Get()
 	next := cur
+	// 站点：整份替换。nil（老前端没这个字段）表示不动，空数组才是"删光"。
+	if req.Sites != nil {
+		next.Sites = req.Sites
+	}
+	if m := strings.TrimSpace(req.MainSite); m != "" {
+		next.MainSite = m
+	}
 	next.Storage = req.Storage
 	next.Network = req.Network
 	next.Performance = req.Performance
@@ -175,6 +196,9 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		next.Auth.ScramVerifier = sv
 	}
+	// 先归一化再校验：新站点的 dbs/enabled 缺省值、主站点的端口都在这步补齐。
+	// 顺序反了会拿"还没填默认值的站点"去过校验（主站点端口是 0 就会被拒）。
+	next.Normalize()
 	if err := next.Validate(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -187,14 +211,31 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 监听是唯一可能失败的一步（端口被占、权限不足），失败要整体回滚。
+	//
+	// 但"某个副站点没起来"不算整次失败：控制台还在主站点上，为了一个 8081
+	// 被占就把 8080 的改动一起回滚，只会让人更懵。那种情况按部分成功返回，
+	// 把失败原因放进 warning 里让页面显示。
+	warn := ""
 	if s.Net != nil {
 		if err := s.Net.Apply(saved.Network); err != nil {
-			if _, err2 := s.Config.Save(cur); err2 != nil {
-				s.lastRollbackErr = err2.Error()
+			var pe *netsrv.PartialError
+			if errors.As(err, &pe) {
+				warn = pe.Error()
+			} else {
+				if _, err2 := s.Config.Save(cur); err2 != nil {
+					s.lastRollbackErr = err2.Error()
+				}
+				_ = s.Net.Apply(cur.Network)
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
 			}
-			_ = s.Net.Apply(cur.Network)
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
+		}
+	}
+	// 新站点的目录顺手建好：配了站点却因为"没有 web/<名字>/"而 404 是最容易
+	// 让人以为功能坏掉的一种空目录。已存在的目录什么都不做。
+	for _, site := range saved.Sites {
+		if err := s.ensureSiteDirs(site.Name); err != nil {
+			log.Printf("准备站点 %s 的目录失败: %v", site.Name, err)
 		}
 	}
 
@@ -211,7 +252,9 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 		LockWaitSec:   saved.Timeouts.LockWaitSec,
 		QueueWaitSec:  saved.Timeouts.QueueWaitSec,
 	})
-	writeJSON(w, http.StatusOK, s.configView(r))
+	resp := s.configView(r)
+	resp.SiteWarning = warn
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // configView 组装「配置 + 实际运行状态」。
@@ -238,6 +281,12 @@ func (s *Server) configView(r *http.Request) configResp {
 		st = s.Net.State()
 	}
 	resp.Timer = hrtime.StatusOf()
+	// 站点：配置 + 实际运行状态（enabled 写了 true 也可能因为端口被占没起来）
+	resp.Sites = c.Sites
+	resp.MainSite = c.MainSite
+	if s.Net != nil {
+		resp.SiteStates = s.siteStatesView()
+	}
 	resp.Runtime = runtimeView{
 		HTTPAddr:  st.HTTPAddr,
 		PGAddr:    st.PGAddr,

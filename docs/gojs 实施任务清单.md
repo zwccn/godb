@@ -316,12 +316,20 @@ if (rows.length === 0) {
 
 | 想法 | 文档 | 为什么现在不做 |
 |---|---|---|
-| 链式查询（`db.from("t").where(u => u.age > 100)`）、lambda 条件、LEFT JOIN | [gojs 链式查询设计（远期）](./gojs%20链式查询设计（远期）.md) | 约 1650 行（两表版），属 ORM 范畴；边界一旦放开就是 `groupBy`/子查询；与「学过 C 的人半天上手」的定位有张力 |
+| 链式查询的**进阶形态**（`db.from("t").where(u => u.age > 100)` 这种 lambda 条件）、LEFT JOIN | [gojs 链式查询设计（远期）](./gojs%20链式查询设计（远期）.md) | 约 1650 行（两表版），属 ORM 范畴；边界一旦放开就是 `groupBy`/子查询；与「学过 C 的人半天上手」的定位有张力 |
 | 多表 JOIN 超过两张 | 同上 | 字段怎么对应，看 SQL 比数 lambda 参数清楚 |
-| 在线编辑器 | — | 控制台只做只读的「JS 应用」页，编辑在外部编辑器 |
+| 在线编辑器 | — | 控制台已内置脚本编辑器（高亮/补全/悬停/试运行），不再另做 |
 
-链式查询里**已经落地的那一半**是「对象式增删改」（M1-34）：它不需要 AST 翻译，
-只做「对象键 → 列名」的映射，解决了拼 SQL 时列名与值错位的问题，实现成本约 150 行。
+链式查询里**已经落地的部分**：
+
+- **单表链式 `db.from`**：`select/where/whereIf/orWhere/orderBy/limit/offset` +
+  `all/one/count/exists/page/update/delete/sql`，条件对象带
+  `gt/gte/lt/lte/ne/in/notIn/like/is/between`。不需要 lambda 与 AST 翻译，
+  条件一律字符串片段或对象，约 600 行（`web/jsapp_query.go`）。见手册 §4.3.1。
+- **对象式增删改**（M1-34）：只做「对象键 → 列名」的映射，解决拼 SQL 时列名与值错位，
+  约 150 行。
+
+没做、也**不打算做**的是 lambda / JOIN —— 那部分才需要翻译 AST，量级和边界都不可控。
 
 ## 九、建议的推进顺序
 

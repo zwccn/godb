@@ -545,6 +545,9 @@ db.update("emp", { active: false }, { salary: { gte: 9500 } });
 **它不是 ORM**：不做 join、不做关联、不做延迟加载，也不替你写 DDL。复杂的查询
 照样写 SQL —— `db.query` 一直都在。
 
+完整可跑的对照示例见 `docs/gojs 示例工程/api/topics-page.js` —— 和同目录
+`topics.js` 是同一个列表接口，一个用链式、一个手拼 where，注释写了两边的差别。
+
 ### 4.4 对象式增删改
 
 字段多了之后，拼 SQL 容易把列名和值的顺序写错 —— 而且**它不报错**，只是把值写进了错的列。

@@ -149,3 +149,78 @@ lambda 只是第三种入参形态。不替换、不破坏现有脚本。
 - **编辑器没跟上就等于没做**：lambda 里 `e.` 不出列名的话，用户写错列名要到运行期才知道，
   比字符串版还差。所以 P0 不是可选项。
 - **测试量大于代码量**：翻译器的正确性只能靠对照测试（与字符串版逐条对齐）。
+
+---
+
+## 十、定稿（2026-12-02）
+
+### 10.1 五条决策
+
+| # | 问题 | 决定 | 影响 |
+|---|---|---|---|
+| 1 | P3 两表 leftJoin + toList | **做** | 多 ~440 行代码 / 250 行测试；引擎已支持（见 10.2） |
+| 2 | 闭包变量 | **支持任意表达式** | 多导出 `(*Interp).EvalIn`，翻译器遇到非列标识符就求值 |
+| 3 | 空值语义 | **按 SQL 三值逻辑** | 文档写死：`&&`/`\|\|` 就是 `and`/`or`，不模拟 JS falsy |
+| 4 | `select` 投影 | **现在做** | 与 P2 合并进 P1 之后立即做 |
+| 5 | 字符串形态 | **保留** | lambda 是第三种入参形态；现有脚本与示例零改动 |
+
+### 10.2 可行性已在真实库上验过
+
+`LEFT JOIN` 引擎本来就支持（`sql.JoinLeft`，执行侧有 hash join 与 index join 两条路），
+表别名、列别名、空行返回 `null` 都成立。实测（临时表，验完已删）：
+
+```sql
+select t.id as t__id, t.title as t__title, c.id as c__id, c.name as c__name
+  from jp_topic t left join jp_cat c on t.category_id = c.id order by t.id
+```
+
+| t__id | t__title | c__id | c__name |
+|---|---|---|---|
+| 1 | 有分类 | 1 | 技术 |
+| 2 | 没分类 | null | null |  ← `category_id` 为 null |
+| 3 | 指向不存在 | null | null |  ← 外键悬空 |
+
+所以 P3 只剩「翻译 + 分组」这一层，SQL 能力不缺。
+
+### 10.3 文件级改动清单
+
+**新增**
+
+| 文件 | 内容 | 行 |
+|---|---|---|
+| `gojs/eval_export.go` | `func (in *Interp) EvalIn(sc *Scope, e Expr) (Value, error)` —— 在函数定义时的作用域里求值；超时/取消沿用 `interp.tick` | 45 |
+| `web/jsapp_lambda.go` | 翻译器：`translateCond(fn *gojs.Function, alias string, tbl *qbTable) (string, error)`；`translateOrderBy` / `translateProjection` / `translateJoin` | 700 |
+| `web/jsapp_lambda_test.go` | 对照测试（lambda 结果 `===` 字符串版结果） | 750 |
+
+**修改**
+
+| 文件 | 改什么 |
+|---|---|
+| `web/jsapp_db.go` | `buildDBObject(d, sess)` → `buildDBObject(d, sess, in *gojs.Interp)`；`hintdata_test.go` 里的签名断言同步 |
+| `web/jsapp_query.go` | `where/whereIf/orWhere/orderBy/select` 增加 `args[0].Kind() == gojs.KindFunction` 分支；`qb` 增加 `joins []qbJoin` 与 `alias`；`selectSQL/whereSQL` 支持列前缀；新增 `leftJoin` 与 `toList` 方法 |
+| `gojs/dts.go` | `GojsQuery<T>` 泛型；`from<K extends keyof GojsSchema>(t: K): GojsQuery<GojsSchema[K]>`；两表版 `GojsJoinQuery<A, B>`；`toList(): GojsJoined[]` |
+| `web/assets/gojs-hint.js` | `shapeOf` 增加"lambda 参数名 → 表"的映射：`.where((e) => e.` 时把 `e` 认成 `from` 那张表 |
+| `docs/gojs 语法与操作手册.md` | §4.3.2 新增「lambda 条件」；§4.3.1 表格标注三种入参 |
+| `docs/gojs 示例工程/` | `api/topics-lambda.js`（单表 + 投影）、`api/topics-join.js`（两表 + toList） |
+
+### 10.4 报错口径（原文写进实现，测试逐条断言）
+
+| 情况 | 报错 |
+|---|---|
+| 传了普通函数（脚本里定义的、带语句体） | `where 的条件要写成一个表达式：(e) => e.age > 100；回调体里不要写语句` |
+| 拼错列名 | `表 employees 没有列 "salry"（可用的列：id, name, salary, ...）；是不是想写 salary？` |
+| 两表时列名有歧义 | `列 "id" 在 topic 和 category 里都有，请写成 t.id 或 c.id` |
+| 引用了不存在的表别名 | `条件里用了 c，但 from 里只声明了 topic、category（别名：t、c）` |
+| 白名单外的调用 | `条件里不支持调用 "toUpperCase"，只支持 includes / startsWith / endsWith 和比较运算` |
+| 三元表达式 | `条件里不要写三元，拆成两段 whereIf(...)` |
+| 闭包求值失败 | `条件里的 "min * 2" 求值失败：...`（带上子表达式原文） |
+| 两表 lambda 参数个数不对 | `leftJoin 的条件要接收两个参数：(t, c) => t.categoryId === c.id` |
+
+### 10.5 开工顺序
+
+1. **S1**：`EvalIn` + 翻译器（比较/逻辑/一元/字面量/闭包/列解析）+ 接入 `where/orWhere/whereIf`
+2. **S2**：`orderBy` / `select` 投影 + `includes/startsWith/endsWith`
+3. **S3**：`leftJoin` + `toList`（分组按左表主键，右表全列为空 → `null`）
+4. **S4**：`d.ts` 泛型 + 编辑器 lambda 补全 + 手册/示例
+
+每步都要过：`go test ./...` 全绿 + 与字符串版结果对照。

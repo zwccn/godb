@@ -322,7 +322,7 @@ if (rows.length === 0) {
 
 链式查询里**已经落地的部分**：
 
-- **单表链式 `db.from`**：`select/where/whereIf/orWhere/orderBy/limit/offset` +
+- **单表链式 `db.from`**：`select/where/orWhere/orderBy/limit/offset`（没有 `whereIf`，用 `if` 选链条） +
   `all/one/count/exists/page/update/delete/sql`，条件对象带
   `gt/gte/lt/lte/ne/in/notIn/like/is/between`。不需要 lambda 与 AST 翻译，
   条件一律字符串片段或对象，约 600 行（`web/jsapp_query.go`）。见手册 §4.3.1。

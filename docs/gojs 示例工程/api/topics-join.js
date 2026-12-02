@@ -10,11 +10,12 @@
 
 const only = Request.Int("only", 0) === 1;
 
-const list = db.from("topics", "categories")
-    .leftJoin((t, c) => t.categoryId === c.id)
-    .whereIf(only, (t, c) => c.id !== null)
-    .orderBy((t) => t.id, "desc")
-    .toList();
+let q = db.from("topics", "categories")
+    .leftJoin((t, c) => t.categoryId === c.id);
+if (only) {
+    q = q.where((t, c) => c.id !== null);
+}
+const list = q.orderBy((t) => t.id, "desc").toList();
 
 Response.Ok({ count: list.length, rows: list });
 

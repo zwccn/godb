@@ -184,8 +184,6 @@ interface GojsQuery<T = GojsRow> {
      *   where((e) => e.deptId === 1) 箭头函数（列名由表结构核对）
      */
     where(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
-    /** 条件为假时整段跳过 —— 动态筛选的常用形状 */
-    whereIf(cond: boolean, frag: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
     /** 和前面的条件用 OR 连接；连续几个 orWhere 会整组括起来 */
     orWhere(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
     orderBy(col: (string | ((row: T) => any)), dir?: "asc" | "desc"): GojsQuery<T>;
@@ -220,7 +218,6 @@ interface GojsJoinQuery<A = GojsRow, B = GojsRow> {
     leftJoin(on: ((a: A, b: B) => boolean)): GojsJoinQuery<A, B>;
     /** 条件可以只写一个参数（第一张表），也可以写两个 */
     where(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
-    whereIf(cond: boolean, frag: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
     orWhere(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
     orderBy(col: string | ((a: A, b: B) => any) | ((a: A) => any), dir?: "asc" | "desc"): GojsJoinQuery<A, B>;
     limit(n: number): GojsJoinQuery<A, B>;

@@ -92,16 +92,23 @@ Response.Ok({ n: rows.length, first: rows[0].name, second: rows[1].name, cols: O
 	}
 }
 
-// whereIf：条件为假时整段跳过（不拼 "1=1" 也不报错）。
-func TestQueryChainWhereIf(t *testing.T) {
+// 动态筛选：用 if 在 JS 里选链条（没有 whereIf 这个 API）。
+//
+// 这么写的两个好处：条件为假时 SQL 里根本没有那段（不拼 1=1），
+// 索引该用得上还是用得上 —— 恒真条件会把计划退化成全表扫。
+func TestQueryChainConditionalBranches(t *testing.T) {
 	s, root := qbServer(t)
 
 	got := runJSON(t, s, root, "q2.js", `
 const dept = Request.Int("dept", 0);
 const kw = Request.Query.kw ?? "";
-const q = db.from("emp")
-    .whereIf(dept > 0, "dept_id = ?", dept)
-    .whereIf(kw !== "", "name like ?", "%" + kw + "%");
+let q = db.from("emp");
+if (dept > 0) {
+    q = q.where("dept_id = ?", dept);
+}
+if (kw !== "") {
+    q = q.where("name like ?", "%" + kw + "%");
+}
 Response.Ok({ all: q.count(), sql: q.sql() });
 `)
 	if got["all"].(float64) != 5 {

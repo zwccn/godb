@@ -15,10 +15,12 @@ const size = Math.min(50, Math.max(1, Request.Int("size", 10)));
 const kw = (Request.Query.q ?? "").trim();
 const onlyWithBody = Request.Int("body", 0) === 1;
 
-const q = db.from("topics")
+let q = db.from("topics")
     .select("id", "title", "created_at")
-    .whereIf(onlyWithBody, "body is not null")
     .orderBy("id", "desc");
+if (onlyWithBody) {
+    q = q.where("body is not null");
+}
 
 // 没有关键字就整段跳过，所以不用写 `let where = ""` 再判空
 const withSearch = kw === ""

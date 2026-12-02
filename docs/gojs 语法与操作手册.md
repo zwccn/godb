@@ -483,7 +483,7 @@ if (err !== null) {
 const q = db.from("employees")
     .select("id", "name", "salary")
     .where("dept_id = ?", 1)
-    .whereIf(kw !== "", "name like ?", "%" + kw + "%")
+    .where("name like ?", "%" + kw + "%")
     .orderBy("salary", "desc");
 
 const page = q.page(2, 20);   // { rows, total, page, size, pages }
@@ -497,7 +497,6 @@ where 忘了改 count），结果是页码对不上。
 | `select(...列)` | 只取这些列（不调就是 `*`）。只认列名，`count(*)` 这类表达式请用 `db.query` |
 | `where(片段, ...参数)` | 条件片段，`?` 绑定，规则和 `db.query` 完全一样 |
 | `where({...})` | 对象条件，列名忽略大小写和下划线：`{categoryId: 5}` |
-| `whereIf(条件, ...)` | 条件为假时整段跳过 —— 动态筛选就靠它，不用再拼 `let where = ""` |
 | `orWhere(...)` | 和前面的条件用 OR 连接。连续几个 `orWhere` 会**整组括起来**，所以后面再接 `where` 时是「(A 或 B) 且 C」，不会变成 `A 或 (B 且 C)` |
 | `orderBy(列, "asc"/"desc")` | 列名会核对，排序方向只认这两个词 |
 | `limit(n)` / `offset(n)` | 取多少行 / 跳过多少行 |
@@ -565,17 +564,35 @@ const p = db.from("employees")
 | 对象 | `.where({ deptId: 1, salary: { gte: 3000 } })` | 等值 / IN / 区间这类结构化条件，键名自动归一 |
 | **lambda** | `.where((e) => e.deptId === 1)` | 条件里要引用外部变量、要写 `&&` `\|\|`、想让编辑器补列名 |
 
-**动态筛选照旧**，`whereIf` 第一个参数仍是普通 JS 条件，第二个换成 lambda：
+**动态筛选：在 JS 里选链条**（没有 `whereIf` 这种 API）。构造器不可变，所以
+"这一支要不要"就是一次重新赋值：
 
 ```js
 const dept = Request.Int("dept", 0);
 const kw = (Request.Query.q ?? "").trim();
 
-db.from("employees")
-    .whereIf(dept > 0, (e) => e.deptId === dept)
-    .whereIf(kw !== "", (e) => e.name.includes(kw))
-    .page(1, 20);
+let q = db.from("employees");
+if (dept > 0) {
+    q = q.where((e) => e.deptId === dept);
+}
+if (kw !== "") {
+    q = q.where((e) => e.name.includes(kw));
+}
+const p = q.page(1, 20);
 ```
+
+条件为假时那段 SQL **根本不存在**，不用拼 `1 = 1`。
+
+也可以写成「恒真条件」：`.where((e) => dept === 0 || e.deptId === dept)`。结果一样，
+但**执行计划不一样**（实测）：
+
+```
+where dept_id = 1                         → Index Scan
+where (false) or (dept_id = 1)            → Seq Scan     ← 传了参数也退化
+```
+
+优化器不折叠那个恒假分支，所以索引扫变成全表扫。**只在"真的要么 A 要么 B"时用 `||`**，
+"没传参数就不筛"用上面的 `if`。
 
 `orWhere` 同样，连着写会整组括起来（规则和 §4.3.1 一样）：
 
@@ -668,7 +685,7 @@ db.from("employees")
 | 拼错列名 | `表 employees 没有列 "salry"（可用的列：id, name, salary, …）；是不是想写 salary？` |
 | 调了不支持的方法 | `条件里不支持调用 "toUpperCase"；先在 lambda 外面用 const 算好再引用` |
 | 列参与运算 | `这里要写一列（比如 e.age）或一个值；条件里不做运算，先在 lambda 外面用 const 算好` |
-| 写了三元 | `条件里不要写三元（a ? b : c），拆成两段 whereIf(...)` |
+| 写了三元 | `条件里不要写三元（a ? b : c）；按条件分两段写，在 JS 里用 if 选链条` |
 | 整行当条件 | `要写具体的一列，比如 e.id；整行不能直接当条件` |
 | 裸列名（漏了 `e.`） | `"id" 既不是外部变量，也不是「参数.列名」（比如 e.id）—— 列名要带参数前缀` |
 | 单表写了两个参数 | `where 的条件只接收一个参数（这一行）：(e) => e.id === 1；现在写了 2 个` |
@@ -685,12 +702,15 @@ const size = Math.min(50, Math.max(1, Request.Int("size", 20)));
 const dept = Request.Int("dept", 0);
 const kw = (Request.Query.q ?? "").trim();
 
-const p = db.from("employees")
-    .select((e) => ({ id: e.id, name: e.name, salary: e.salary }))
-    .whereIf(dept > 0, (e) => e.deptId === dept)
-    .whereIf(kw !== "", (e) => e.name.includes(kw))
-    .orderBy((e) => e.id)
-    .page(page, size);
+let q = db.from("employees")
+    .select((e) => ({ id: e.id, name: e.name, salary: e.salary }));
+if (dept > 0) {
+    q = q.where((e) => e.deptId === dept);
+}
+if (kw !== "") {
+    q = q.where((e) => e.name.includes(kw));
+}
+const p = q.orderBy((e) => e.id).page(page, size);
 
 Response.Ok(p);   // { rows, total, page, size, pages }
 ```
@@ -700,8 +720,9 @@ Response.Ok(p);   // { rows, total, page, size, pages }
 箭头函数参数表 —— 所以 `const q = db.from("t"); q.where((e) => e.` 这种跨变量的补不出来
 （不猜）。写错列名则是运行期报错，带「是不是想写 xxx？」。
 
-**和 FreeSQL 比，这里只抄查询构建**：`Where / WhereIf / WhereOr / OrderBy / Skip / Take /
-Count / Any / First / Select / LeftJoin / ToList` 有；`GroupBy / Having / 子查询 / Union /
+**和 FreeSQL 比，这里只抄查询构建**：`Where / WhereOr / OrderBy / Skip / Take /
+Count / Any / First / Select / LeftJoin / ToList` 有（没有 `WhereIf`，用 `if` 选链条）；
+`GroupBy / Having / 子查询 / Union /
 Include 导航属性 / 仓储 / 分表 / 读写分离` 都没有 —— 那些写 SQL 更清楚。
 增删改继续用 §4.4 的对象式，不另做链式。
 
@@ -1318,8 +1339,10 @@ const dept = Request.Int("dept", 0);
 
 const q = db.from("employees")
     .select("id", "name", "title", "salary", "active")
-    .whereIf(dept > 0, "dept_id = ?", dept)
     .orderBy("id");
+if (dept > 0) {
+    q = q.where("dept_id = ?", dept);
+}
 
 const p = q.page(page, size);   // { rows, total, page, size, pages }
 
@@ -1562,7 +1585,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
-| v1.15 | 2026-12-02 | §4.3.2 lambda 条件**已实现**：`where/whereIf/orWhere/orderBy/select` 收箭头函数、外部变量支持任意表达式、两表 `leftJoin` + `toList`、编辑器按 `db.from` 补列名；报错口径与实现对齐 |
+| v1.15 | 2026-12-02 | §4.3.2 lambda 条件**已实现**：`where/orWhere/orderBy/select` 收箭头函数、外部变量支持任意表达式、两表 `leftJoin` + `toList`、编辑器按 `db.from` 补列名；报错口径与实现对齐 |
 | v1.14 | 2026-12-02 | §4.3.1 链式查询（`db.from`）入手册；先出 §4.3.2 设计稿定写法与报错口径 |
 | v1.13 | 2026-12-01 | 新增 §4.12：`type()` 声明类型、`as()` 标注并校验（不匹配返回 null） |
 | v1.12 | 2026-11-30 | §4.9.1 列名补全改为「优先从 SQL 推断」，注解只在推不出来时用；注解里可补全表名 |

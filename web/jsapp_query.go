@@ -267,24 +267,15 @@ func (q *qb) object() *gojs.Object {
 		return nil
 	})
 
-	// whereIf(cond, ...)：条件为假时整段跳过。
+	// 为什么没有 whereIf：动态筛选用「JS 里选链条」表达就够，而构造器是不可变的，
+	// 天然支持这种写法：
 	//
-	// 这是「动态筛选」最常用的形状：`whereIf(dept > 0, "dept_id = ?", dept)`。
-	// 没有它就得先 `let where = ""` 再判空拼串，而那正是这个构造器要消灭的写法。
-	step("whereIf", func(n *qb, args []gojs.Value) error {
-		if len(args) == 0 {
-			return fmt.Errorf("whereIf 的第一个参数是条件（真/假），后面才是条件片段")
-		}
-		if !args[0].Truthy() {
-			return nil
-		}
-		sqlText, err := n.fragSQL("whereIf", args[1:])
-		if err != nil {
-			return err
-		}
-		n.frags = append(n.frags, qbFrag{sql: sqlText})
-		return nil
-	})
+	//	let q = db.from("emp");
+	//	if (dept > 0) { q = q.where((e) => e.deptId === dept); }
+	//
+	// 曾经有过 whereIf(cond, ...)，但它等价于上面的 if，却多出一个 API；而
+	// 「恒真条件」（where((e) => dept === 0 || e.deptId === dept)）虽然也能写，
+	// 代价是流水线里多一层 OR —— 实测会把索引扫退化成全表扫（手册 §4.3.2）。
 
 	step("orderBy", func(n *qb, args []gojs.Value) error {
 		if len(args) == 0 {
@@ -579,12 +570,13 @@ func (q *qb) whereSQL() string {
 	return b.String()
 }
 
-// fragSQL 把 where/whereIf 的实参变成一段 SQL。
+// fragSQL 把 where/orWhere 的实参变成一段 SQL。
 //
-// 两种写法：
+// 三种写法：
 //
 //	where("dept_id = ? and salary > ?", 1, 3000)   片段 + 参数
 //	where({dept_id: 1, salary: {gt: 3000}})        对象 + 操作符
+//	where((e) => e.deptId === 1)                   箭头函数（见 jsapp_lambda.go）
 func (q *qb) fragSQL(name string, args []gojs.Value) (string, error) {
 	if len(args) == 0 {
 		return "", fmt.Errorf("%s 需要条件：片段加参数（%s(\"dept_id = ?\", 1)）、对象（%s({id: 1})），或者箭头函数（%s((e) => e.id === 1)）", name, name, name, name)

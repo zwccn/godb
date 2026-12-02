@@ -132,7 +132,7 @@ func (c *lambdaCtx) cond(e gojs.Expr) (string, error) {
 		return "(" + lit + ")", nil
 
 	case *gojs.Cond:
-		return "", c.errAt(x, "条件里不要写三元（a ? b : c），拆成两段 whereIf(...)")
+		return "", c.errAt(x, "条件里不要写三元（a ? b : c）；按条件分两段写，在 JS 里用 if 选链条")
 
 	case *gojs.Index:
 		return "", c.errAt(x, "条件里不支持下标取值；数组判断请写 [1, 2].includes(e.id)")

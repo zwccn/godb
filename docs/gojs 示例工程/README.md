@@ -24,7 +24,7 @@ api/topic-create.js    新增（含事务）       POST /app/api/topic-create
 | 条件写在哪 | 字符串拼接，`let where = ""` 再往后加 | 一串联式调用，条件攒在构造器里 |
 | count 与取数 | 两段 SQL 各写一遍 where，容易改了一处忘另一处 | `page()` 内部用**同一份**条件先数后取 |
 | 参数 | `...args` 展开两次 | 跟着 `?` 就地给 |
-| 需要拼 `and` 时 | 判断"前面有没有条件"再决定加不加 | `whereIf(条件, ...)` 自动跳过 |
+| 条件要不要拼 | 判断"前面有没有条件"再决定加不加 | 在 JS 里 `if` 选链条（构造器不可变） |
 | 「A 或 B」再 且 C | 手动加括号，少一层就错 | `where(A).orWhere(B).where(C)`，or 组自动括起来 |
 
 值仍然走 `?` 绑定，两种写法的注入面一样。挑顺手的即可 —— 简单查询 `db.query`
@@ -116,7 +116,7 @@ web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === 
 | `// @cors https://a.com` | 任意脚本顶部 | 只给这一个接口开跨域：一行注释，脚本里零代码 |
 | `Response.Cors(...)` | 任意脚本 | 名单要运行时才算得出来时用它；预检自动收场，不用 if/return |
 | `db.from(...).page(p, size)` | topics-page.js | 计数和取数用同一份条件，页码不会和总条数对不上 |
-| `whereIf(条件, ...)` | topics-page.js | 动态筛选不用再拼 `let where = ""`，条件为假整段跳过 |
+| `if (cond) { q = q.where(...) }` | topics-page.js | 动态筛选：条件为假时那段 SQL 根本不存在，索引照用 |
 | `orWhere(...)` | topics-page.js | 「标题命中 或 正文命中」—— 连着写的 or 会整组括起来，前面的过滤条件不被吃掉 |
 | `.where((e) => e.deptId === dept)` | employees-lambda.js | 条件写成表达式：列名核对、外部变量直接用、编辑器有补全 |
 | `.select((e) => ({ id: e.id }))` | employees-lambda.js | 投影：键就是输出列名，拼错列名立刻报 |

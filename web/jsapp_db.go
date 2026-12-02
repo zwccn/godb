@@ -179,7 +179,12 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp) (*g
 	// godb 是**表级 2PL**：BEGIN 就把涉及的表锁住，所以事务能持续多久直接等于
 	// "别人要等多久"。这里靠脚本总超时（默认 5 秒）兜底；超时后会话被打断、
 	// 事务被回滚，锁跟着释放。
-	obj.Set("begin", gojs.NewNative("begin", func(args []gojs.Value) (gojs.Value, error) {
+	// beginTx 起一个事务并返回句柄。db.begin() 与 db.tx() 共用它。
+	var beginTx func() (gojs.Value, error)
+	var commitTx func() error
+	var rollbackTx func() error
+
+	beginTx = func() (gojs.Value, error) {
 		if tx.open {
 			return gojs.Null, fmt.Errorf("已经在事务里了 —— gojs 不支持嵌套事务，先 commit 或 rollback")
 		}
@@ -195,30 +200,73 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp) (*g
 			handle.Set(name, obj.Get(name))
 		}
 		handle.Set("commit", gojs.NewNative("commit", func(args []gojs.Value) (gojs.Value, error) {
-			if !tx.open {
-				return gojs.Null, fmt.Errorf("没有进行中的事务（已经 commit 或 rollback 过了）")
-			}
-			// 事务中间有一条语句失败过 → 这个事务在数据库那边已经作废，
-			// COMMIT 只会被当成 ROLLBACK。这里如实说出来，不能让人以为存进去了。
-			if tx.aborted {
-				tx.open = false
-				_, _ = run("ROLLBACK")
-				return gojs.Null, fmt.Errorf("事务里有语句失败了，整个事务已作废并回滚 —— 前面的写入没有生效，请修正后重开事务")
-			}
-			tx.open = false
-			_, err := run("COMMIT")
-			return gojs.Null, err
+			return gojs.Null, commitTx()
 		}))
 		handle.Set("rollback", gojs.NewNative("rollback", func(args []gojs.Value) (gojs.Value, error) {
-			if !tx.open {
-				return gojs.Null, fmt.Errorf("没有进行中的事务（已经 commit 或 rollback 过了）")
-			}
-			tx.open = false
-			tx.aborted = false
-			_, err := run("ROLLBACK")
-			return gojs.Null, err
+			return gojs.Null, rollbackTx()
 		}))
 		return handle, nil
+	}
+
+	commitTx = func() error {
+		if !tx.open {
+			return fmt.Errorf("没有进行中的事务（已经 commit 或 rollback 过了）")
+		}
+		// 事务中间有一条语句失败过 → 这个事务在数据库那边已经作废，
+		// COMMIT 只会被当成 ROLLBACK。这里如实说出来，不能让人以为存进去了。
+		if tx.aborted {
+			tx.open = false
+			_, _ = run("ROLLBACK")
+			return fmt.Errorf("事务里有语句失败了，整个事务已作废并回滚 —— 前面的写入没有生效，请修正后重开事务")
+		}
+		tx.open = false
+		_, err := run("COMMIT")
+		return err
+	}
+
+	rollbackTx = func() error {
+		if !tx.open {
+			return fmt.Errorf("没有进行中的事务（已经 commit 或 rollback 过了）")
+		}
+		tx.open = false
+		tx.aborted = false
+		_, err := run("ROLLBACK")
+		return err
+	}
+
+	obj.Set("begin", gojs.NewNative("begin", func(args []gojs.Value) (gojs.Value, error) {
+		return beginTx()
+	}))
+
+	// tx(fn)：把一段代码包进事务 —— 正常返回就提交，抛错就回滚。
+	//
+	// 和 db.begin() 的分工：begin 是"手动挡"（忘 commit 会被收尾逻辑抓出来并回滚，
+	// 但那种错要到脚本结束才暴露）；tx 是"自动挡"，作用域一眼看得出边界，
+	// 也不会漏 commit。两者共用同一套状态，所以不能嵌套。
+	obj.Set("tx", gojs.NewNative("tx", func(args []gojs.Value) (gojs.Value, error) {
+		fn := argValueAt(args, 0)
+		if fn == nil || fn.Kind() != gojs.KindFunction {
+			return gojs.Null, fmt.Errorf("tx(fn) 要传一个函数：(t) => { ... }")
+		}
+		handle, err := beginTx()
+		if err != nil {
+			return gojs.Null, err
+		}
+		v, callErr := in.CallFn(fn, []gojs.Value{handle})
+		if callErr != nil {
+			// 回调里抛错：回滚，然后把**原始错误**往上抛（不要拿回滚结果覆盖它，
+			// 否则真正的 bug 会变成一条"回滚失败"）
+			_ = rollbackTx()
+			return gojs.Null, callErr
+		}
+		if tx.aborted {
+			_ = rollbackTx()
+			return gojs.Null, fmt.Errorf("事务里有语句失败了，整个事务已作废并回滚 —— 前面的写入没有生效")
+		}
+		if err := commitTx(); err != nil {
+			return gojs.Null, err
+		}
+		return v, nil
 	}))
 
 	// finish 在脚本结束时收尾：还有没关的事务就回滚。

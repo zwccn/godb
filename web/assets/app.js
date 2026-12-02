@@ -8367,11 +8367,14 @@ function hoverInfo(cm, pos) {
   // db.query / fmt.money —— 成员
   m = /([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(head);
   if (m) {
-    return asInfo(window.GojsHint.describe(m[1], word));
+    // e.salary —— lambda 参数后面跟的成员；describe 不认识 e，就交给 lambdaInfo
+    return asInfo(window.GojsHint.describe(m[1], word)
+      || window.GojsHint.lambdaInfo(cm, pos, m[1], word));
   }
 
-  // 全局（db / Response / …）或被注解过的行数组变量
-  return asInfo(window.GojsHint.describe(word, ''));
+  // 全局（db / Response / …）或被注解过的行数组变量；都没有就看看是不是 lambda 参数
+  return asInfo(window.GojsHint.describe(word, '')
+    || (window.GojsHint.lambdaInfo ? window.GojsHint.lambdaInfo(cm, pos, word, '') : null));
 }
 
 function showHoverAt(cm, ev) {

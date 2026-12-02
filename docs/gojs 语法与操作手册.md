@@ -716,9 +716,17 @@ Response.Ok(p);   // { rows, total, page, size, pages }
 ```
 
 **编辑器里**：写 `.where((e) => e.` 就把前面最近的 `db.from("…")` 那张表的列列出来
-（带类型、是否可空）。依据只有两条，都在源码里：最近的 `db.from`，和它后面最近的
-箭头函数参数表 —— 所以 `const q = db.from("t"); q.where((e) => e.` 这种跨变量的补不出来
-（不猜）。写错列名则是运行期报错，带「是不是想写 xxx？」。
+（带类型、是否可空），悬停 `e` 显示「lambda 参数 · 表 employees（N 列）」，
+悬停 `e.salary` 显示列类型。
+
+判定依据只有两条，都在源码里：**往前 20 行内最近的 `db.from`**，和它之后最近的
+箭头函数参数表。所以：
+
+- `const q = db.from("employees")` 与 `q.where((e) => e.` 离得近 → 能补
+- 中间隔了二十几行，或者中间又出现别的 `db.from` → 就不补了（宁缺勿错）
+
+写错列名是运行期报错，带「是不是想写 xxx？」。补全与悬停的逻辑有
+`tools/hint_check.js` 这份 node 回归（`node tools/hint_check.js`）。
 
 **和 FreeSQL 比，这里只抄查询构建**：`Where / WhereOr / OrderBy / Skip / Take /
 Count / Any / First / Select / LeftJoin / ToList` 有（没有 `WhereIf`，用 `if` 选链条）；
@@ -867,6 +875,21 @@ api.internal
 
 ### 4.8 事务
 
+**自动挡**（推荐）：`db.tx(fn)` 把一段代码包进事务 —— 正常返回就提交，抛错就回滚。
+
+```js
+const id = db.tx((t) => {
+    const newId = t.insert("topics", { title: title });
+    t.insert("topic_tags", { topic_id: newId, tag: tag });
+    return newId;                 // 回调的返回值会原样返回
+});
+```
+
+边界一眼看得出，也不会漏 `commit`。事务里有语句失败（哪怕用 `tx.try` 吞掉了错误）
+同样会回滚并报错 —— 那时的写入在数据库那边已经作废，不能静默提交。
+
+**手动挡**：需要"中途根据结果决定提交还是回滚"时用 `db.begin()`。
+
 ```js
 const tx = db.begin();          // 开事务（不支持嵌套）
 
@@ -882,7 +905,10 @@ tx.commit();                    // 提交，写入才真的生效
 ```
 
 事务句柄上有和 `db` 一样的查询方法（`query` / `one` / `exec` / `try` /
-`insert` / `insertMany` / `update` / `delete`），另外加 `commit()` 和 `rollback()`。
+`insert` / `insertMany` / `update` / `delete` / `from`），另外加 `commit()` 和 `rollback()`。
+
+`db.tx` 和 `db.begin` 共用同一份事务状态，**不能嵌套**：`tx` 回调里再 `db.begin()`
+或再 `db.tx()` 都会直接报错。
 
 **三条必须知道的规矩**：
 

@@ -162,8 +162,16 @@ interface GojsDB {
     from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
     from<A extends keyof GojsSchema, B extends keyof GojsSchema>(a: A, b: B): GojsJoinQuery<GojsSchema[A], GojsSchema[B]>;
     from(table: string): GojsQuery;
-    /** 开事务（不支持嵌套） */
+    /** 开事务（不支持嵌套）；记得 commit/rollback，忘了会在脚本结束时自动回滚并报错 */
     begin(): GojsTx;
+    /**
+     * 把一段代码包进事务：正常返回就提交，抛错就回滚。
+     *
+     *     const id = db.tx((t) => t.insert("topic", { title: "x" }));
+     *
+     * 回调的返回值会原样返回；和 begin() 不能嵌套（同一份事务状态）。
+     */
+    tx<T>(fn: (t: GojsTx) => T): T;
 }
 
 /**

@@ -120,7 +120,9 @@
   // 以及它后面最近的箭头函数参数表。按位置对应 —— 第一个参数是第一张表，
   // 第二个是第二张表。不做跨变量追踪（不认 `const q = db.from(...)` 之后再 `q.where`），
   // 那种情况补不出来就不补，宁缺勿错。
-  function lambdaColumns(cm, cur, owner) {
+  // lambdaTableOf 回答"这个名字是哪个 lambda 的参数、它绑到哪张表"。
+  // 依据只有两条，都在源码里：最近的 db.from("…")，和它后面最近的箭头函数参数表。
+  function lambdaTableOf(cm, cur, owner) {
     if (!owner) return null;
     const text = cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur);
     const at = text.lastIndexOf('db.from(');
@@ -137,9 +139,33 @@
     const params = [last[1], last[2]].filter(Boolean);
     const idx = params.indexOf(owner);
     if (idx < 0) return null;
-    const cols = state.schemas[tables[idx] || tables[0]];
+    const table = tables[idx] || tables[0];
+    const cols = state.schemas[table];
     if (!cols || !cols.length) return null;
-    return cols.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
+    return { table: table, columns: cols };
+  }
+
+  function lambdaColumns(cm, cur, owner) {
+    const hit = lambdaTableOf(cm, cur, owner);
+    if (!hit) return null;
+    return hit.columns.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
+  }
+
+  // lambdaInfo 给悬停用：e 本身说明它是哪个参数；e.salary 说明是哪张表的哪一列。
+  function lambdaInfo(cm, cur, owner, member) {
+    const hit = lambdaTableOf(cm, cur, owner);
+    if (!hit) return null;
+    if (!member) {
+      return {
+        name: owner,
+        sig: '',
+        note: 'lambda 参数 · 表 ' + hit.table + '（' + hit.columns.length + ' 列）',
+      };
+    }
+    const want = String(member).toLowerCase();
+    const c = hit.columns.find((x) => x.name.toLowerCase() === want);
+    if (!c) return null;
+    return { name: c.name, sig: c.type, note: '列 · 表 ' + hit.table + (c.notNull ? '' : ' · 可空') };
   }
 
   // ownerOfDot 认出 `obj.` 或 `obj.pre` 里的 obj
@@ -306,5 +332,6 @@
     complete: complete,
     describe: describe,
     lookupColumn: lookupColumn,
+    lambdaInfo: lambdaInfo,
   };
 })();

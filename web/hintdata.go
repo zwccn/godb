@@ -39,6 +39,7 @@ var jsHintGlobals = []hintGlobal{
 			{Name: "delete", Sig: "(table, cond)"},
 			{Name: "from", Sig: "(table)"},
 			{Name: "begin", Sig: "()"},
+			{Name: "tx", Sig: "(fn)"},
 		},
 	},
 	{

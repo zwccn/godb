@@ -25,3 +25,15 @@ func (in *Interp) EvalIn(sc *Scope, e Expr) (Value, error) {
 
 // errfStatic 造一个没有位置信息的错误（用于宿主侧的参数检查）。
 func errfStatic(msg string) error { return &RuntimeError{Msg: msg} }
+
+// CallFn 在解释器里调用一个脚本函数，并返回它的返回值。
+//
+// 为什么需要它：`db.tx((t) => { ... })` 是宿主发起的一次调用 —— 回调在脚本里，
+// 但"什么时候调、调完干什么"由宿主决定。调用仍然只走 interp.call，
+// 所以超时、取消、递归深度、调用栈补帧这些一个都不少。
+func (in *Interp) CallFn(fn Value, args []Value) (Value, error) {
+	if fn == nil || fn.Kind() != KindFunction {
+		return Null, errfStatic("要传一个函数")
+	}
+	return in.call(fn, args, Pos{})
+}

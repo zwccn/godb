@@ -51,7 +51,14 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 	// 取绝对路径：ResolveScript 内部会把 root 转成绝对路径再拼，如果这里留着
 	// 相对路径（-data 参数原样给的就是相对的），后面 filepath.Rel 会因为
 	// 「一个相对一个绝对」直接失败，脚本名就退化成整条绝对路径。
-	webRoot := gojs.WebRoot(s.DB.Dir())
+	// 脚本根和数据目录走，**不跟库走**：和编辑器（/api/jsapp/file）、静态文件
+	// （<数据目录>/wwwroot）保持同一个口径。
+	//
+	// 之前这里用的是 s.DB.Dir()：默认库恰好等于数据目录，看着没问题；但多库时
+	// 编辑器列出的是 <数据目录>/web 的脚本，执行却去 <数据目录>/db/shop/web 找，
+	// 同一个功能里两套根 —— 表现是「编辑器里能看见、访问 404」。
+	// 一套接口服务多个库（?db=shop 只切库、不切代码）也才是更常见的用法。
+	webRoot := gojs.WebRoot(s.dataRoot())
 	if abs, err := filepath.Abs(webRoot); err == nil {
 		webRoot = abs
 	}

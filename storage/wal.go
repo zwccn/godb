@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"godb/hrtime"
 	"godb/types"
@@ -95,6 +96,10 @@ type Wal struct {
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
 func walPath(dir string) string { return filepath.Join(dir, walFile) }
+
+// testSyncDelay 是测试钩子：fsync 前人为延时，用来稳定复现"多个提交合并成一次刷盘"。
+// 生产路径永远是 0（不设就没有任何影响）。
+var testSyncDelay time.Duration
 
 // openWAL 打开（不存在则创建）WAL 文件，追加写。
 // gen 是"下一次写入使用的代次号"。已有内容不会被清空——清空由 Rotate 负责，
@@ -192,6 +197,11 @@ func (w *Wal) SyncTo(seq int64) error {
 	for {
 		target := w.written
 		w.mu.Unlock()
+		// 只有测试会把它设成非零：给 fsync 前加一段延时，让并发的提交有时间
+		// 排到同一批里。组提交是竞态，靠"多跑几轮碰运气"验证很不可靠。
+		if testSyncDelay > 0 {
+			time.Sleep(testSyncDelay)
+		}
 		t0 := hrtime.Now()
 		err := w.f.Sync()
 		took := hrtime.Since(t0)

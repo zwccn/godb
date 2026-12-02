@@ -513,3 +513,22 @@ func keysOf[V any](m map[string]V) []string {
 	}
 	return out
 }
+
+// chainTables：变量 → 表名，只认一眼看得出的两种赋值。
+func TestChainTables(t *testing.T) {
+	got := chainTables(`
+const a = db.table.employees;
+let b = db.from("topics");
+const c = db.from(tblName);      // 表名是变量：不推
+const d = 1;
+`)
+	if got["a"] != "employees" || got["b"] != "topics" {
+		t.Errorf("应当认出 a→employees、b→topics，实际 %v", got)
+	}
+	if _, ok := got["c"]; ok {
+		t.Errorf("表名是变量的不该猜：%v", got)
+	}
+	if len(got) != 2 {
+		t.Errorf("只应当有两条：%v", got)
+	}
+}

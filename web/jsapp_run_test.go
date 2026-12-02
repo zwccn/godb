@@ -1176,3 +1176,26 @@ Response.Json({
 		t.Errorf("纯文本正文：ct=%v raw=%v", got["ct"], got["raw"])
 	}
 }
+
+// 脚本全库共用：?db=shop 只切库，不切代码。
+//
+// 这一条踩过坑：执行用 <库目录>/web、编辑器看 <数据目录>/web，多库时
+// "编辑器里能看见、访问 404"。现在两边都走数据目录。
+func TestScriptsSharedAcrossDBs(t *testing.T) {
+	s, mgr, dir := newDBServer(t)
+	if err := gojs.EnsureWorkspace(dir); err != nil {
+		t.Fatalf("准备脚本目录: %v", err)
+	}
+	root := gojs.WebRoot(dir)
+	if _, err := mgr.Create("shop"); err != nil {
+		t.Fatalf("建库: %v", err)
+	}
+	writeScript(t, root, "shared.js", `Response.Ok({ hit: 1 });`)
+
+	for _, q := range []string{"", "?db=shop"} {
+		rr := runApp(t, s, "GET", "/app/shared"+q, "", nil)
+		if rr.Code != 200 {
+			t.Errorf("GET /app/shared%s → %d %q（脚本应当全库共用）", q, rr.Code, rr.Body.String())
+		}
+	}
+}

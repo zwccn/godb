@@ -21,6 +21,7 @@
     vars: {},           // 变量名 → {table, source, columns:[{name,type,notNull}]}
     tables: [],         // 本库所有表名（注解里补全用）
     schemas: {},        // 表名 → 列（lambda 参数补全用）
+    chains: {},         // 变量名 → 表名（const q = db.table.emp / db.from("emp")）
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -40,6 +41,7 @@
     state.vars = (view && view.vars) || {};
     state.tables = (view && view.tables) || [];
     state.schemas = (view && view.schemas) || {};
+    state.chains = (view && view.chains) || {};
   }
 
   // shapeOf 返回"这个变量装的是哪张表的哪些列"。
@@ -125,6 +127,28 @@
   function lambdaTableOf(cm, cur, owner) {
     if (!owner) return null;
     const text = cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur);
+
+    // 先看链式根是不是变量：`const q = db.table.emp; q.where((e) => e.`
+    // 这种情况下光标附近没有 db.table/db.from，只能靠后端给的"变量 → 表"。
+    const chainRoot = /([A-Za-z_$][\w$]*)\.(?:where|orWhere|select|orderBy|leftJoin|page|all|one|count|exists)\s*\([^()]*$/.exec(text);
+    if (chainRoot && state.chains[chainRoot[1]]) {
+      const hitTable = state.chains[chainRoot[1]];
+      const segStart = chainRoot.index + chainRoot[0].length;
+      const cols0 = state.schemas[hitTable];
+      if (cols0 && cols0.length) {
+        const seg0 = text.slice(segStart);
+        const re0 = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)\s*=>/g;
+        let m0;
+        let last0 = null;
+        while ((m0 = re0.exec(seg0))) last0 = m0;
+        if (last0) {
+          const params0 = [last0[1], last0[2]].filter(Boolean);
+          if (params0.indexOf(owner) >= 0) {
+            return { table: hitTable, columns: cols0 };
+          }
+        }
+      }
+    }
 
     // 表的来源有两种，取**离光标更近**的那个：
     //   db.table.employees.where((e) => e.…)   ← 表名就在源码里，最可靠

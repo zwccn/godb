@@ -3516,6 +3516,43 @@ class CDP {
       !!hintAnno && /employees/.test(annoText),
       hintAnno ? `${hintAnno.n} 项 · ${annoText.slice(0, 80)}` : '没弹出来');
 
+    // db.table. —— 表名当属性，打完点就该列表名（不用记字符串）
+    await cdp.eval(`(() => { jsfileCM.setValue('db.table.'); jsfileCM.setCursor({ line: 0, ch: 9 }); jsfileCM.focus(); return true; })()`);
+    await sleep(120);
+    await cdp.send('Input.insertText', { text: 'e' });
+    const hintTable = await waitFor(cdp, `(() => {
+      const box = document.querySelector('.CodeMirror-hints');
+      if (!box) return null;
+      const items = [...box.querySelectorAll('li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim());
+      return items.length ? { n: items.length, items: items } : null;
+    })()`, { label: 'db.table. 的表名', timeout: 2500 });
+    const tableText = hintTable ? hintTable.items.join(' | ') : '';
+    check('JS 编辑器：db.table. 之后列表名（employees 在里面）',
+      !!hintTable && /employees/.test(tableText),
+      hintTable ? `${hintTable.n} 项 · ${tableText.slice(0, 80)}` : '没弹出来');
+
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+
+    // 两表写法：表名就在源码里，lambda 参数 e 应当直接给这一表的列
+    await cdp.eval(`(() => {
+      jsfileCM.setValue('db.table.employees.where((e) => e.');
+      const p = jsfileCM.posFromIndex(jsfileCM.getValue().length);
+      jsfileCM.setCursor(p); jsfileCM.focus(); return true;
+    })()`);
+    await sleep(120);
+    await cdp.send('Input.insertText', { text: 's' });
+    const hintLambda = await waitFor(cdp, `(() => {
+      const box = document.querySelector('.CodeMirror-hints');
+      if (!box) return null;
+      const items = [...box.querySelectorAll('li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim());
+      return items.length ? { n: items.length, items: items } : null;
+    })()`, { label: 'lambda 参数的列', timeout: 2500 });
+    const lambdaText = hintLambda ? hintLambda.items.join(' | ') : '';
+    check('JS 编辑器：db.table.X.where((e) => e. 直接出这一表的列（含 salary）',
+      !!hintLambda && /salary/.test(lambdaText) && !/title/.test(lambdaText),
+      hintLambda ? `${hintLambda.n} 项 · ${lambdaText.slice(0, 80)}` : '没弹出来');
+
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await sleep(150);

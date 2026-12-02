@@ -54,8 +54,7 @@ function check(name, got, want) {
   }
 }
 
-Hint.configure({ globals: [], keywords: [] });
-Hint.setFile({
+const baseFile = {
   symbols: { decls: [] },
   modules: [],
   vars: {},
@@ -76,7 +75,10 @@ Hint.setFile({
       { name: 'name', type: 'text', notNull: false },
     ],
   },
-});
+};
+
+Hint.configure({ globals: [], keywords: [] });
+Hint.setFile(baseFile);
 
 // 1. 单表 lambda：`e.` 出 employees 的列
 {
@@ -115,6 +117,20 @@ Hint.setFile({
   const out = Hint.complete(cm);
   check('db.table. 列表名', (out ? out.list.map((i) => i.text) : null),
     ['employees', 'categories', 'topics']);
+}
+
+// 2.7 变量后再链式：const q = db.table.emp; q.where((e) => e.
+{
+  Hint.setFile(Object.assign({}, baseFile, {
+    tables: ['employees'],
+    schemas: { employees: baseFile.schemas.employees },
+    chains: { q: 'employees' },
+  }));
+  const t = 'const q = db.table.employees;\nq.where((e) => e.';
+  const cm = fakeCM(t, 1, 'q.where((e) => e.'.length);
+  check('变量后再链式也能补', (Hint.complete(cm) || { list: [] }).list.map((i) => i.text),
+    ['id', 'name', 'salary']);
+  Hint.setFile(baseFile);
 }
 
 // 3. 没有 db.from：不猜

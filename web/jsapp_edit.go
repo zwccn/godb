@@ -130,6 +130,7 @@ func (s *Server) handleJSAppSave(w http.ResponseWriter, r *http.Request) {
 		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords},
 	}
 	view.Vars, view.Tables, view.Schemas = s.buildVars(view.Path, view.Content)
+	view.Chains = chainTables(view.Content)
 	if syms, perr := gojs.ExtractSymbols(view.Path, view.Content); perr == nil {
 		view.Symbols = syms
 		view.Modules = resolveRequires(root, view.Path, syms.Requires)

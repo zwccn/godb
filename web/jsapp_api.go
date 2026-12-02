@@ -195,6 +195,11 @@ type jsappFileView struct {
 	// 补全用：写 `.where((e) => e.` 时要知道 e 是哪张表、有哪些列 —— 这份数据
 	// 从源码里的表名现查，不猜。只带文件里出现的表，不整库下发。
 	Schemas map[string][]jsappColumn `json:"schemas,omitempty"`
+	// Chains 是"变量 → 表名"：`const q = db.table.employees` 或 `= db.from("x")`。
+	//
+	// 补全用：脚本常把构造器先赋给变量再链式（`q.where((e) => e.`），
+	// 这时源码里最近的位置没有 db.table/db.from，只能靠这张表把变量认回来。
+	Chains map[string]string `json:"chains,omitempty"`
 	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
 	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
 	Hint *jsHintView `json:"hint,omitempty"`
@@ -281,6 +286,7 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 	// 注解在语法错误时也要解析：用户常常先写注解和声明、再补函数体，
 	// 这时候没有列名补全等于没法往下写。
 	view.Vars, view.Tables, view.Schemas = s.buildVars(view.Path, view.Content)
+	view.Chains = chainTables(view.Content)
 
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
 	if perr != nil {
@@ -441,14 +447,16 @@ func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string,
 		out = nil
 	}
 
-	// db.from("表") 提到的表，把列一并带上：写 `.where((e) => e.` 时，
-	// 前端要立刻知道 e 是哪张表、有哪些列 —— 这一条是 lambda 写法好不好用的关键，
-	// 写错列名能在编辑期发现，而不是等运行期报"没有列"。
+	// 表结构随文件一起下发：写 `db.table.employees.where((e) => e.` 时，前端要立刻
+	// 知道这张表有哪些列 —— 这是 lambda 写法好不好用的关键（写错列名在编辑期就能发现）。
+	//
+	// 为什么发**全库**而不是"文件里出现过的表"：补全发生在打字过程中，那时文本还没
+	// 保存，服务端手里的旧内容自然不含刚写的表名。少发就等于"刚写的补不出来"。
+	// 上限 200 张表兜底：真到那个量级，一次全发会明显拖慢打开文件。
 	schemas := map[string][]jsappColumn{}
-	for _, name := range fromTables(content) {
-		t, ok := byName[strings.ToLower(name)]
-		if !ok {
-			continue
+	for _, t := range infos {
+		if len(schemas) >= 200 {
+			break
 		}
 		schemas[t.Name] = colsOf(t, nil)
 	}
@@ -458,25 +466,28 @@ func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string,
 	return out, names, schemas
 }
 
-// fromTables 找出源码里 `db.from("x")` / `db.from("x", "y")` 提到的表名。
+// chainTables 找出"变量 → 表名"：`const q = db.table.emp`、`let q = db.from("emp")`。
 //
-// 正则够用：表名只能是标识符（checkIdent 卡过），不存在嵌套引号之类的情况。
-// 故意不解析语法树 —— 这里只需要"这个文件可能碰哪些表"，宁可多带，不要漏。
-func fromTables(content string) []string {
-	re := regexp.MustCompile(`db\s*\.\s*from\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*(?:,\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*)?`)
-	seen := map[string]bool{}
-	var out []string
+// 只认这两种一眼看得出的赋值。`q = db.from(tblName)` 这种表名是变量的情况不推 ——
+// 猜错了补全会给别的表的列，比不补更糟。
+func chainTables(content string) map[string]string {
+	re := regexp.MustCompile(`(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:db\s*\.\s*table\s*\.\s*([A-Za-z_][\w]*)|db\s*\.\s*from\s*\(\s*"([A-Za-z_][\w]*)"\s*\))`)
+	out := map[string]string{}
 	for _, m := range re.FindAllStringSubmatch(content, -1) {
-		for _, name := range m[1:] {
-			if name == "" || seen[strings.ToLower(name)] {
-				continue
-			}
-			seen[strings.ToLower(name)] = true
-			out = append(out, name)
+		table := m[2]
+		if table == "" {
+			table = m[3]
 		}
+		if table != "" {
+			out[m[1]] = table
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
+
 
 // resolveRequires 把每个 require 落到具体文件，并带出它的导出名。
 //

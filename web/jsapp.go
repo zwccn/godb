@@ -203,7 +203,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	resp := newJSResponse()
 	in.Globals().Set("Request", buildRequest(r, body, params))
 	in.Globals().Set("Response", buildResponse(resp, r, s))
-	dbObj, finishTx := s.buildDBObject(d, sess)
+	dbObj, finishTx := s.buildDBObject(d, sess, in)
 	in.Globals().Set("db", dbObj)
 	// type() / as()：类型当值。as 失败返回 null，按约定不抛错，
 	// 但要留一条日志 —— 否则"为什么这里是 null"会变成最难查的问题。

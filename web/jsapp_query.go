@@ -30,9 +30,16 @@ type qbFrag struct {
 
 // qb 是一个链式构造器。
 type qb struct {
-	run     func(string) (*exec.Result, error)
-	table   string
-	selects []string
+	run    func(string) (*exec.Result, error)
+	interp *gojs.Interp // 翻译 lambda 条件时要用它求闭包变量（见 jsapp_lambda.go）
+	table  string
+	second string // 第二张表（db.from("a", "b")），空表示单表
+	// 两表时 lambda 参数的别名（t、c）与 on 条件。只有调过 leftJoin 才有 ——
+	// 没别名就没法把 `e.xxx` 翻成 SQL 列，所以两表必须先 leftJoin 再 where。
+	aliases  []string
+	joinCond string
+	joinCols [][]string // 两张表的列（leftJoin 时查一次，后面翻译与拼列都用它）
+	selects  []string
 	frags   []qbFrag
 	orders  []string
 	limitN  int // -1 表示没设
@@ -46,9 +53,16 @@ type qb struct {
 	colsGot bool
 }
 
-// newQuery 造一个指向某张表的构造器。
-func newQuery(run func(string) (*exec.Result, error), table string) *qb {
-	return &qb{run: run, table: table, limitN: -1}
+// newQuery 造一个指向某张表的构造器。tables 最多两张（两表 = 一次 leftJoin）。
+func newQuery(run func(string) (*exec.Result, error), tables []string, in *gojs.Interp) *qb {
+	q := &qb{run: run, interp: in, limitN: -1}
+	if len(tables) > 0 {
+		q.table = tables[0]
+	}
+	if len(tables) > 1 {
+		q.second = tables[1]
+	}
+	return q
 }
 
 // clone 复制一份，供链上下一步修改。
@@ -89,7 +103,81 @@ func resolveColIn(table string, cols []string, name string) (string, error) {
 			return c, nil
 		}
 	}
-	return "", fmt.Errorf("表 %s 没有列 %q（可用的列：%s）", table, name, strings.Join(cols, ", "))
+	// 拼错是这类写法最常见的错（lambda 里尤其）：给个"是不是想写"比列一堆列名有用
+	hint := ""
+	if guess := suggestCol(cols, name); guess != "" {
+		hint = "；是不是想写 " + guess + "？"
+	}
+	return "", fmt.Errorf("表 %s 没有列 %q（可用的列：%s）%s", table, name, strings.Join(cols, ", "), hint)
+}
+
+// suggestCol 找最接近的列名：先看前缀/包含，再看编辑距离 ≤ 2。
+// 找不到就返回空串 —— 猜不出来时不要硬给一个"最像的"，那比不提示更误导。
+func suggestCol(cols []string, name string) string {
+	want := normalizeCol(name)
+	best := ""
+	bestDist := 3
+	for _, c := range cols {
+		got := normalizeCol(c)
+		if got == want {
+			return c
+		}
+		if strings.HasPrefix(got, want) || strings.HasPrefix(want, got) {
+			if d := abs(len(got) - len(want)); d < bestDist {
+				best, bestDist = c, d
+			}
+			continue
+		}
+		if d := editDistance(got, want); d < bestDist {
+			best, bestDist = c, d
+		}
+	}
+	return best
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// editDistance 是标准的 Levenshtein 距离（两行滚动）。
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	prev := make([]int, len(rb)+1)
+	cur := make([]int, len(rb)+1)
+	for j := 0; j <= len(rb); j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min3(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(rb)]
+}
+
+func min3(a, b, c int) int {
+	if b < a {
+		a = b
+	}
+	if c < a {
+		a = c
+	}
+	return a
 }
 
 // object 把构造器包成脚本能用的对象。方法都返回**新的**对象（不可变）。
@@ -114,6 +202,19 @@ func (q *qb) object() *gojs.Object {
 	// ---- 拼装 ----
 
 	step("select", func(n *qb, args []gojs.Value) error {
+		// 投影：select((e) => ({ id: e.id, dept: e.deptId }))
+		if _, ok := args[0].(*gojs.Function); ok {
+			c, err := n.lambdaCtxFor(args, "select")
+			if err != nil {
+				return err
+			}
+			cols, err := c.translateProjection()
+			if err != nil {
+				return err
+			}
+			n.selects = append(n.selects, cols...)
+			return nil
+		}
 		names := expandStringArgs(args)
 		if len(names) == 0 {
 			return fmt.Errorf("select 需要列名，比如 select(\"id\", \"name\")；要全部列就别调 select")
@@ -187,11 +288,7 @@ func (q *qb) object() *gojs.Object {
 
 	step("orderBy", func(n *qb, args []gojs.Value) error {
 		if len(args) == 0 {
-			return fmt.Errorf("orderBy 需要列名，比如 orderBy(\"id\", \"desc\")")
-		}
-		col, err := n.resolveCol(argText(args, 0))
-		if err != nil {
-			return err
+			return fmt.Errorf("orderBy 需要列名，比如 orderBy(\"id\", \"desc\") 或 orderBy((e) => e.id, \"desc\")")
 		}
 		dir := "asc"
 		if len(args) > 1 && args[1].Kind() == gojs.KindString {
@@ -203,6 +300,23 @@ func (q *qb) object() *gojs.Object {
 			default:
 				return fmt.Errorf("orderBy 的方向只有 \"asc\" 和 \"desc\"，收到 %q", args[1].String())
 			}
+		}
+		// 排序也可以写 lambda：orderBy((e) => e.salary, "desc")
+		if _, ok := args[0].(*gojs.Function); ok {
+			c, err := n.lambdaCtxFor(args, "orderBy")
+			if err != nil {
+				return err
+			}
+			one, err := c.translateOrderBy(dir)
+			if err != nil {
+				return err
+			}
+			n.orders = append(n.orders, one)
+			return nil
+		}
+		col, err := n.resolveCol(argText(args, 0))
+		if err != nil {
+			return err
 		}
 		n.orders = append(n.orders, col+" "+dir)
 		return nil
@@ -306,7 +420,18 @@ func (q *qb) object() *gojs.Object {
 		return out, nil
 	})
 
+	step("leftJoin", func(n *qb, args []gojs.Value) error {
+		return n.leftJoinStep(args)
+	})
+
+	terminal("toList", func(args []gojs.Value) (gojs.Value, error) {
+		return q.toListStep()
+	})
+
 	terminal("update", func(args []gojs.Value) (gojs.Value, error) {
+		if q.second != "" {
+			return gojs.Null, fmt.Errorf("两表查询不能 update：条件跨两张表时改哪一张都是猜的；用 db.exec 写明确的 SQL")
+		}
 		if len(q.frags) == 0 {
 			return gojs.Null, fmt.Errorf("没有条件就不改全表：先用 where(...) 限定，整表更新请写明确的 SQL（db.exec）")
 		}
@@ -341,6 +466,9 @@ func (q *qb) object() *gojs.Object {
 	})
 
 	terminal("delete", func(args []gojs.Value) (gojs.Value, error) {
+		if q.second != "" {
+			return gojs.Null, fmt.Errorf("两表查询不能 delete：条件跨两张表时删哪一张都是猜的；用 db.exec 写明确的 SQL")
+		}
 		if len(q.frags) == 0 {
 			return gojs.Null, fmt.Errorf("没有条件就不删全表：先用 where(...) 限定，整表删除请写明确的 SQL（db.exec）")
 		}
@@ -368,7 +496,7 @@ func (q *qb) all(limit, offset int) (gojs.Value, error) {
 
 // count 只数行数，忽略 order by / limit / offset。
 func (q *qb) count() (gojs.Value, error) {
-	res, err := q.run("select count(*) as n from " + q.table + q.whereSQL())
+	res, err := q.run("select count(*) as n from " + q.fromSQL() + q.whereSQL())
 	if err != nil {
 		return gojs.Null, err
 	}
@@ -383,12 +511,14 @@ func (q *qb) selectSQL(limit, offset int) string {
 	cols := "*"
 	if len(q.selects) > 0 {
 		cols = strings.Join(q.selects, ", ")
+	} else if q.second != "" {
+		cols = q.joinSelects()
 	}
 	var b strings.Builder
 	b.WriteString("select ")
 	b.WriteString(cols)
 	b.WriteString(" from ")
-	b.WriteString(q.table)
+	b.WriteString(q.fromSQL())
 	b.WriteString(q.whereSQL())
 	if len(q.orders) > 0 {
 		b.WriteString(" order by ")
@@ -457,7 +587,15 @@ func (q *qb) whereSQL() string {
 //	where({dept_id: 1, salary: {gt: 3000}})        对象 + 操作符
 func (q *qb) fragSQL(name string, args []gojs.Value) (string, error) {
 	if len(args) == 0 {
-		return "", fmt.Errorf("%s 需要条件：片段加参数（%s(\"dept_id = ?\", 1)）或对象（%s({id: 1})）", name, name, name)
+		return "", fmt.Errorf("%s 需要条件：片段加参数（%s(\"dept_id = ?\", 1)）、对象（%s({id: 1})），或者箭头函数（%s((e) => e.id === 1)）", name, name, name, name)
+	}
+	// lambda：条件写成一个箭头函数，读 AST 翻译成 SQL（见 jsapp_lambda.go）
+	if _, ok := args[0].(*gojs.Function); ok {
+		c, err := q.lambdaCtxFor(args, name)
+		if err != nil {
+			return "", err
+		}
+		return c.cond(c.fn.ExprBody)
 	}
 	if obj, ok := args[0].(*gojs.Object); ok && len(args) == 1 {
 		return q.condSQL(obj)

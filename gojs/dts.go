@@ -155,7 +155,12 @@ interface GojsDB {
     update(table: string, values: object, cond: object): number;
     /** 按条件删除，返回影响行数（条件不能是空对象） */
     delete(table: string, cond: object): number;
-    /** 链式查询：db.from("表").where(...).orderBy(...).page(1, 20) */
+    /**
+     * 链式查询。表名给得出来，行类型就自动带上（写 e. 就有列名补全）；
+     * 两张表时返回 GojsJoinQuery，配 leftJoin + toList 用。
+     */
+    from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
+    from<A extends keyof GojsSchema, B extends keyof GojsSchema>(a: A, b: B): GojsJoinQuery<GojsSchema[A], GojsSchema[B]>;
     from(table: string): GojsQuery;
     /** 开事务（不支持嵌套） */
     begin(): GojsTx;
@@ -167,28 +172,35 @@ interface GojsDB {
  * 每个方法都返回**新的**构造器（不可变），所以 q.count() 之后还能用同一个
  * q 去 q.all()，不会互相影响。
  */
-interface GojsQuery {
+interface GojsQuery<T = GojsRow> {
     /** 只取这些列（不调就是 *）。只接受列名，表达式请用 db.query */
-    select(...cols: (string | string[])[]): GojsQuery;
-    /** 条件：片段加参数 where("dept_id = ?", 1)，或对象 where({id: 1}) */
-    where(cond: string | object, ...params: any[]): GojsQuery;
+    select(...cols: (string | string[])[]): GojsQuery<T>;
+    /** 投影：返回对象的键是输出列名，值必须是一列 —— select((e) => ({ id: e.id })) */
+    select(fn: (row: T) => object): GojsQuery<GojsRow>;
+    /**
+     * 条件，三种写法都行：
+     *   where("dept_id = ?", 1)      片段 + 参数
+     *   where({ deptId: 1 })         条件对象（键名忽略大小写和下划线）
+     *   where((e) => e.deptId === 1) 箭头函数（列名由表结构核对）
+     */
+    where(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
     /** 条件为假时整段跳过 —— 动态筛选的常用形状 */
-    whereIf(cond: boolean, frag: string | object, ...params: any[]): GojsQuery;
-    /** 和前面的条件用 OR 连接 */
-    orWhere(cond: string | object, ...params: any[]): GojsQuery;
-    orderBy(col: string, dir?: "asc" | "desc"): GojsQuery;
-    limit(n: number): GojsQuery;
-    offset(n: number): GojsQuery;
+    whereIf(cond: boolean, frag: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
+    /** 和前面的条件用 OR 连接；连续几个 orWhere 会整组括起来 */
+    orWhere(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
+    orderBy(col: (string | ((row: T) => any)), dir?: "asc" | "desc"): GojsQuery<T>;
+    limit(n: number): GojsQuery<T>;
+    offset(n: number): GojsQuery<T>;
     /** 查全部（受 limit/offset 影响） */
-    all(): GojsRow[];
+    all(): T[];
     /** 只要第一行；查不到返回 null */
-    one(): GojsRow | null;
+    one(): T | null;
     /** 行数（忽略 order by / limit） */
     count(): number;
     /** 有没有行 */
     exists(): boolean;
     /** 一页：rows + total + pages，两段 SQL 用同一份条件 */
-    page(page?: number, size?: number): GojsPage;
+    page(page?: number, size?: number): GojsPage<T>;
     /** 按当前条件更新，返回影响行数（没有条件会报错） */
     update(values: object): number;
     /** 按当前条件删除，返回影响行数（没有条件会报错） */
@@ -197,8 +209,38 @@ interface GojsQuery {
     sql(): string;
 }
 
-interface GojsPage {
-    rows: GojsRow[];
+/**
+ * 两表构造器（db.from("a", "b") 的返回值）。
+ *
+ * 只支持两张表 + 一次 left join；条件里的列必须带参数前缀（t.id），
+ * 因为裸列名归哪张表只能猜。
+ */
+interface GojsJoinQuery<A = GojsRow, B = GojsRow> {
+    /** 两张表怎么对上：leftJoin((t, c) => t.categoryId === c.id) */
+    leftJoin(on: ((a: A, b: B) => boolean)): GojsJoinQuery<A, B>;
+    /** 条件可以只写一个参数（第一张表），也可以写两个 */
+    where(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
+    whereIf(cond: boolean, frag: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
+    orWhere(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
+    orderBy(col: string | ((a: A, b: B) => any) | ((a: A) => any), dir?: "asc" | "desc"): GojsJoinQuery<A, B>;
+    limit(n: number): GojsJoinQuery<A, B>;
+    offset(n: number): GojsJoinQuery<A, B>;
+    /** 平铺结果：列名是「别名__列」（t__id） */
+    all(): GojsRow[];
+    one(): GojsRow | null;
+    count(): number;
+    exists(): boolean;
+    /** 按表名分组：[{ topic: {...}, category: {...}|null }] */
+    toList(): GojsJoined[];
+    sql(): string;
+}
+
+interface GojsJoined {
+    [table: string]: any;
+}
+
+interface GojsPage<T = GojsRow> {
+    rows: T[];
     total: number;
     page: number;
     size: number;

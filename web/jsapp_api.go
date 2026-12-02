@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"path/filepath"
 	"sort"
@@ -190,6 +191,10 @@ type jsappFileView struct {
 	Vars map[string]jsappVar `json:"vars,omitempty"`
 	// Tables 是本库所有表名，供"注解里补全表名"用。
 	Tables []string `json:"tables,omitempty"`
+	// Schemas 是这个文件里 `db.from("表")` 提到的那几张表的列。
+	// 补全用：写 `.where((e) => e.` 时要知道 e 是哪张表、有哪些列 —— 这份数据
+	// 从源码里的表名现查，不猜。只带文件里出现的表，不整库下发。
+	Schemas map[string][]jsappColumn `json:"schemas,omitempty"`
 	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
 	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
 	Hint *jsHintView `json:"hint,omitempty"`
@@ -275,7 +280,7 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 
 	// 注解在语法错误时也要解析：用户常常先写注解和声明、再补函数体，
 	// 这时候没有列名补全等于没法往下写。
-	view.Vars, view.Tables = s.buildVars(view.Path, view.Content)
+	view.Vars, view.Tables, view.Schemas = s.buildVars(view.Path, view.Content)
 
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
 	if perr != nil {
@@ -354,9 +359,9 @@ type jsappVar struct {
 // buildVars 汇总"变量 → 行形状"：先放注解，再补 SQL 推断出来的空缺。
 //
 // 注解优先：用户写了注解就是明说了，不该被我们的推断覆盖（哪怕推断看起来更细）。
-func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string) {
+func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string, map[string][]jsappColumn) {
 	if s.DB == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	infos := s.DB.Tables()
 	byName := make(map[string]db.TableInfo, len(infos))
@@ -435,7 +440,42 @@ func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string)
 	if len(out) == 0 {
 		out = nil
 	}
-	return out, names
+
+	// db.from("表") 提到的表，把列一并带上：写 `.where((e) => e.` 时，
+	// 前端要立刻知道 e 是哪张表、有哪些列 —— 这一条是 lambda 写法好不好用的关键，
+	// 写错列名能在编辑期发现，而不是等运行期报"没有列"。
+	schemas := map[string][]jsappColumn{}
+	for _, name := range fromTables(content) {
+		t, ok := byName[strings.ToLower(name)]
+		if !ok {
+			continue
+		}
+		schemas[t.Name] = colsOf(t, nil)
+	}
+	if len(schemas) == 0 {
+		schemas = nil
+	}
+	return out, names, schemas
+}
+
+// fromTables 找出源码里 `db.from("x")` / `db.from("x", "y")` 提到的表名。
+//
+// 正则够用：表名只能是标识符（checkIdent 卡过），不存在嵌套引号之类的情况。
+// 故意不解析语法树 —— 这里只需要"这个文件可能碰哪些表"，宁可多带，不要漏。
+func fromTables(content string) []string {
+	re := regexp.MustCompile(`db\s*\.\s*from\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*(?:,\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*)?`)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(content, -1) {
+		for _, name := range m[1:] {
+			if name == "" || seen[strings.ToLower(name)] {
+				continue
+			}
+			seen[strings.ToLower(name)] = true
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // resolveRequires 把每个 require 落到具体文件，并带出它的导出名。

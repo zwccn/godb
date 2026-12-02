@@ -21,7 +21,7 @@ import (
 //
 // 对象版存在的理由很实在：字段一多，手写 `insert into t (a,b,c) values (?,?,?)`
 // 很容易把列名和值的顺序写错，而数据库**不会报错**，只会把值写进错的列。
-func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) (*gojs.Object, func() (bool, error)) {
+func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp) (*gojs.Object, func() (bool, error)) {
 	obj := gojs.NewObject()
 	tx := &dbTx{}
 
@@ -153,11 +153,21 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session) (*gojs.Object, func(
 	// 存在的理由不是"看起来像 ORM"，而是**动态条件**：没有它就得拼 where 字符串、
 	// 再把参数展开进 db.query，count 那条还要把同一段条件再抄一遍。
 	obj.Set("from", gojs.NewNative("from", func(args []gojs.Value) (gojs.Value, error) {
-		table := argText(args, 0)
-		if err := checkIdent(table); err != nil {
-			return gojs.Null, err
+		if len(args) == 0 {
+			return gojs.Null, fmt.Errorf("from 需要表名：from(\"employees\")，两表写 from(\"topic\", \"category\")")
 		}
-		return newQuery(run, table).object(), nil
+		if len(args) > 2 {
+			return gojs.Null, fmt.Errorf("最多两张表：三表以上请写 SQL（db.query）")
+		}
+		tables := make([]string, 0, len(args))
+		for i := 0; i < len(args); i++ {
+			t := argText(args, i)
+			if err := checkIdent(t); err != nil {
+				return gojs.Null, err
+			}
+			tables = append(tables, t)
+		}
+		return newQuery(run, tables, in).object(), nil
 	}))
 
 	// ---- 事务（M3-02）----

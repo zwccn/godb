@@ -20,6 +20,7 @@
     modules: [],        // require 解析结果
     vars: {},           // 变量名 → {table, source, columns:[{name,type,notNull}]}
     tables: [],         // 本库所有表名（注解里补全用）
+    schemas: {},        // 表名 → 列（lambda 参数补全用）
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -38,6 +39,7 @@
     state.modules = (view && view.modules) || [];
     state.vars = (view && view.vars) || {};
     state.tables = (view && view.tables) || [];
+    state.schemas = (view && view.schemas) || {};
   }
 
   // shapeOf 返回"这个变量装的是哪张表的哪些列"。
@@ -110,6 +112,34 @@
     const before = line.slice(0, cur.ch);
     const m = /[A-Za-z_$][\w$]*$/.exec(before);
     return m ? m[0] : '';
+  }
+
+  // lambdaColumns 处理 `.where((e) => e.` 这种：e 是哪张表？
+  //
+  // 依据只有两条，都在源码里写着：前面最近的 `db.from("表"[, "表2"])`，
+  // 以及它后面最近的箭头函数参数表。按位置对应 —— 第一个参数是第一张表，
+  // 第二个是第二张表。不做跨变量追踪（不认 `const q = db.from(...)` 之后再 `q.where`），
+  // 那种情况补不出来就不补，宁缺勿错。
+  function lambdaColumns(cm, cur, owner) {
+    if (!owner) return null;
+    const text = cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur);
+    const at = text.lastIndexOf('db.from(');
+    if (at < 0) return null;
+    const seg = text.slice(at);
+    const fm = /db\.from\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(seg);
+    if (!fm) return null;
+    const tables = [fm[1], fm[2]].filter(Boolean);
+    const re = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)\s*=>/g;
+    let m;
+    let last = null;
+    while ((m = re.exec(seg))) last = m;
+    if (!last) return null;
+    const params = [last[1], last[2]].filter(Boolean);
+    const idx = params.indexOf(owner);
+    if (idx < 0) return null;
+    const cols = state.schemas[tables[idx] || tables[0]];
+    if (!cols || !cols.length) return null;
+    return cols.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
   }
 
   // ownerOfDot 认出 `obj.` 或 `obj.pre` 里的 obj
@@ -260,6 +290,9 @@
     if (owner) {
       const members = memberItems(owner);
       if (members) return build(members, word, from, cur);
+      // lambda 参数：`.where((e) => e.` —— e 是哪张表由前面最近的 db.from 决定
+      const lambda = lambdaColumns(cm, cur, owner);
+      if (lambda) return build(lambda, word, from, cur);
       // 不认识的 owner：不猜。给一串全局名字只会插错地方
       return null;
     }

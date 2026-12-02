@@ -9,6 +9,8 @@ cors.json              路由级跨域规则（脚本零改动，见下）
 lib/reply.js           统一响应：ok / fail / fromDBError
 api/topics.js          列表 + 分页 + 搜索   GET  /app/api/topics
 api/topics-page.js     同上，改用 db.from   GET  /app/api/topics-page
+api/employees-lambda.js  列表（lambda 条件 + 投影）  GET /app/api/employees-lambda
+api/topics-join.js     两表 leftJoin + toList      GET /app/api/topics-join
 api/topic.js           详情                 GET  /app/api/topic?id=3
 api/topic-create.js    新增（含事务）       POST /app/api/topic-create
 ```
@@ -37,6 +39,8 @@ api/topic-create.js    新增（含事务）       POST /app/api/topic-create
    <data>/web/lib/reply.js
    <data>/web/api/topics.js
    <data>/web/api/topics-page.js
+   <data>/web/api/employees-lambda.js
+   <data>/web/api/topics-join.js
    <data>/web/api/topic.js
    <data>/web/api/topic-create.js
    ```
@@ -114,6 +118,9 @@ web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === 
 | `db.from(...).page(p, size)` | topics-page.js | 计数和取数用同一份条件，页码不会和总条数对不上 |
 | `whereIf(条件, ...)` | topics-page.js | 动态筛选不用再拼 `let where = ""`，条件为假整段跳过 |
 | `orWhere(...)` | topics-page.js | 「标题命中 或 正文命中」—— 连着写的 or 会整组括起来，前面的过滤条件不被吃掉 |
+| `.where((e) => e.deptId === dept)` | employees-lambda.js | 条件写成表达式：列名核对、外部变量直接用、编辑器有补全 |
+| `.select((e) => ({ id: e.id }))` | employees-lambda.js | 投影：键就是输出列名，拼错列名立刻报 |
+| `.leftJoin((t, c) => t.categoryId === c.id)` | topics-join.js | 两表；列必须带参数前缀，toList 按表名分组、没匹配给 null |
 
 ## 别踩的坑
 

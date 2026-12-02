@@ -170,6 +170,27 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp) (*g
 		return newQuery(run, tables, in).object(), nil
 	}))
 
+	// table：把表挂成属性 —— `db.table.employees.where((e) => e.id === 1)`。
+	//
+	// 解决两件事：
+	//   1. 不用记表名字符串（编辑器在 `db.table.` 后面直接列表名）；
+	//   2. 表名就在源码里，lambda 的列补全不用再"往前找最近的 db.from"。
+	//
+	// 用惰性属性而不是一次性 Set：一个请求里脚本通常只碰一两张表，而表可能有几十张；
+	// 全量 Set 等于每个请求都建几十个构造器（每个十几条闭包）。SetLazy 让
+	// "取到才建"，补全不受影响 —— Keys() 里仍然有这些名字。
+	tbl := gojs.NewObject()
+	for _, info := range d.Tables() {
+		name := info.Name
+		if err := checkIdent(name); err != nil {
+			continue // 名字本身不合法（理论上建不出来），挂上去只会让人困惑
+		}
+		tbl.SetLazy(name, func() gojs.Value {
+			return newQuery(run, []string{name}, in).object()
+		})
+	}
+	obj.Set("table", tbl)
+
 	// ---- 事务（M3-02）----
 	//
 	// 为什么不给 db 直接加 commit/rollback：脚本里"忘了提交"和"提交了"在

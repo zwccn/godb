@@ -125,14 +125,30 @@
   function lambdaTableOf(cm, cur, owner) {
     if (!owner) return null;
     const text = cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur);
-    const at = text.lastIndexOf('db.from(');
-    if (at < 0) return null;
-    const seg = text.slice(at);
-    const fm = /db\.from\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(seg);
-    if (!fm) return null;
-    const tables = [fm[1], fm[2]].filter(Boolean);
-    const re = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)\s*=>/g;
+
+    // 表的来源有两种，取**离光标更近**的那个：
+    //   db.table.employees.where((e) => e.…)   ← 表名就在源码里，最可靠
+    //   db.from("employees").where((e) => e.…)  ← 退而求其次
+    const reTbl = /db\.table\.([A-Za-z_$][\w$]*)/g;
     let m;
+    let lastTbl = null;
+    while ((m = reTbl.exec(text))) lastTbl = m;
+    const atFrom = text.lastIndexOf('db.from(');
+
+    let tables = null;
+    let anchor = -1;
+    if (lastTbl && lastTbl.index > atFrom) {
+      tables = [lastTbl[1]];
+      anchor = lastTbl.index + lastTbl[0].length;
+    } else if (atFrom >= 0) {
+      const fm = /db\.from\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(text.slice(atFrom));
+      if (!fm) return null;
+      tables = [fm[1], fm[2]].filter(Boolean);
+      anchor = atFrom;
+    }
+    if (!tables) return null;
+    const seg = text.slice(anchor);
+    const re = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)\s*=>/g;
     let last = null;
     while ((m = re.exec(seg))) last = m;
     if (!last) return null;
@@ -311,8 +327,12 @@
       return null; // 没注解就不猜是"行"还是别的数组
     }
 
-    // `xxx.` → 只给这个对象的成员
+    // `db.table.` → 列表名（表名不用记，也不用写字符串）
     const owner = ownerOfDot(cm, cur);
+    if (owner === 'table' && /db\.table\.[A-Za-z_$]*$/.test(before) && state.tables.length) {
+      const items = state.tables.map((t) => makeItem(t, '表', 'value'));
+      return build(items, word, from, cur);
+    }
     if (owner) {
       const members = memberItems(owner);
       if (members) return build(members, word, from, cur);

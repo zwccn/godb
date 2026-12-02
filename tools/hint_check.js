@@ -100,6 +100,23 @@ Hint.setFile({
     ['id', 'name']);
 }
 
+// 2.5 db.table.<表名>：表名就在源码里，补全最可靠
+{
+  const t = 'db.table.employees.where((e) => e.';
+  const cm = fakeCM(t, 0, t.length);
+  check('db.table 的 lambda 补全', (Hint.complete(cm) || { list: [] }).list.map((i) => i.text),
+    ['id', 'name', 'salary']);
+}
+
+// 2.6 db.table. 之后列表名
+{
+  const t = 'const q = db.table.';
+  const cm = fakeCM(t, 0, t.length);
+  const out = Hint.complete(cm);
+  check('db.table. 列表名', (out ? out.list.map((i) => i.text) : null),
+    ['employees', 'categories', 'topics']);
+}
+
 // 3. 没有 db.from：不猜
 {
   const text = 'const e = 1; e.';

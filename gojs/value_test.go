@@ -2,6 +2,7 @@ package gojs
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -133,5 +134,44 @@ func TestObjectGetMissing(t *testing.T) {
 	o.Set("x", Null)
 	if !o.Has("x") {
 		t.Error("显式写入 null 的键，Has 应该返回 true")
+	}
+}
+
+// SetLazy：登记时不计算，第一次取值才算，之后缓存。
+func TestObjectSetLazy(t *testing.T) {
+	o := NewObject()
+	calls := 0
+	o.SetLazy("employees", func() Value {
+		calls++
+		return String("qb")
+	})
+	o.Set("plain", String("x"))
+
+	// 登记之后：Keys 里有它（补全要用），Has 认它，但还没计算
+	if calls != 0 {
+		t.Fatalf("登记时不该计算，calls=%d", calls)
+	}
+	if !o.Has("employees") {
+		t.Error("Has 应当认惰性键")
+	}
+	keys := strings.Join(o.Keys(), ",")
+	if keys != "employees,plain" {
+		t.Errorf("Keys = %q", keys)
+	}
+
+	if v := o.Get("employees"); v.String() != "qb" || calls != 1 {
+		t.Errorf("第一次取值 = %v，calls=%d", v, calls)
+	}
+	// 缓存：再取一次不重复计算
+	if v := o.Get("employees"); v.String() != "qb" || calls != 1 {
+		t.Errorf("第二次取值又算了：calls=%d", calls)
+	}
+
+	o.Delete("employees")
+	if o.Has("employees") {
+		t.Error("Delete 之后 Has 应当为 false")
+	}
+	if o.Get("employees") != Null {
+		t.Error("Delete 之后应当取到 Null")
 	}
 }

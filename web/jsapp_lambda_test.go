@@ -246,3 +246,31 @@ Response.Ok({ total: p.total, pages: p.pages, size: p.size, ids: [p.rows[0].id, 
 	var raw map[string]interface{}
 	_ = json.Unmarshal([]byte("{}"), &raw)
 }
+
+// db.table.<表名>：等价于 db.from("表名")，表名不用写字符串。
+func TestDBTableProperty(t *testing.T) {
+	s, root := qbServer(t)
+
+	got := runJSON(t, s, root, "tb1.js", `
+const n = db.table.emp.where((e) => e.deptId === 1).count();
+const one = db.table.emp.where("id = ?", 3).one();
+const cols = db.table.emp.select((e) => ({ id: e.id, who: e.name })).where((e) => e.id === 1).one();
+const names = Object.keys(db.table).length;
+Response.Ok({ n: n, name: one.name, who: cols.who, tables: names });
+`)
+	if n, _ := got["n"].(float64); n != 2 {
+		t.Errorf("db.table.emp 的条件查询应当 2 行，得到 %v", n)
+	}
+	if got["name"] != "王强" || got["who"] != "张伟" {
+		t.Errorf("链式方法与投影不对：%v", got)
+	}
+	if n, _ := got["tables"].(float64); n < 1 {
+		t.Errorf("db.table 上应当能列出表名，得到 %v", n)
+	}
+
+	// 表不存在：取到 null，随后调用会明确失败（而不是静默返回空结果）
+	code, body := lambdaErr(t, s, root, "tb2.js", `db.table.noSuchTable.where("id = 1").count();`)
+	if code == 200 || !strings.Contains(body, "null") {
+		t.Errorf("不存在的表应当报错：%d %q", code, body)
+	}
+}

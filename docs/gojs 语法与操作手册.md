@@ -529,6 +529,16 @@ const page = q.page(2, 20);   // { rows, total, page, size, pages }
 `page` 的 `total` 和 `rows` 用的是**同一份条件** —— 手写时最容易在这里漂（改了
 where 忘了改 count），结果是页码对不上。
 
+**表可以直接挂在 `db.table` 上**，和 `db.from("employees")` 完全等价，但表名不用写成字符串：
+
+```js
+db.table.employees.where((e) => e.deptId === 1).orderBy((e) => e.id).page(1, 20);
+```
+
+好处有两个：编辑器在 `db.table.` 后面**直接列表名**（拼错根本打不出来），
+而表名就在源码里，lambda 的列补全也不必再去"往前找最近的 `db.from`"。
+两表查询仍然写 `db.from("topic", "category")` —— 那一步要一次声明两张表。
+
 | 方法 | 说明 |
 |---|---|
 | `select(...列)` | 只取这些列（不调就是 `*`）。只认列名，`count(*)` 这类表达式请用 `db.query` |
@@ -756,9 +766,10 @@ Response.Ok(p);   // { rows, total, page, size, pages }
 （带类型、是否可空），悬停 `e` 显示「lambda 参数 · 表 employees（N 列）」，
 悬停 `e.salary` 显示列类型。
 
-判定依据只有两条，都在源码里：**往前 20 行内最近的 `db.from`**，和它之后最近的
-箭头函数参数表。所以：
+判定依据只有两条，都在源码里：**最近的表来源**（`db.table.<名>` 或往前 20 行内的
+`db.from("…")`），和它之后最近的箭头函数参数表。所以：
 
+- `db.table.employees.where((e) => e.` → 能补（表名就在旁边）
 - `const q = db.from("employees")` 与 `q.where((e) => e.` 离得近 → 能补
 - 中间隔了二十几行，或者中间又出现别的 `db.from` → 就不补了（宁缺勿错）
 

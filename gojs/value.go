@@ -181,6 +181,12 @@ func (a *Array) Set(i int, v Value) {
 type Object struct {
 	keys []string
 	vals map[string]Value
+	// lazy 是"取的时候才算"的键（宿主用：db.table.<表名> 有几百张表时，
+	// 没必要为每张表预先建一个构造器）。
+	//
+	// 它只影响取值时机，对脚本是透明的：Keys() 里有它、Has() 认它、
+	// Get() 第一次访问后就把结果缓存进 vals —— 之后和普通键没区别。
+	lazy map[string]func() Value
 }
 
 func NewObject() *Object {
@@ -201,6 +207,19 @@ func (o *Object) Get(k string) Value {
 	if v, ok := o.vals[k]; ok && v != nil {
 		return v
 	}
+	if fn, ok := o.lazy[k]; ok {
+		v := fn()
+		if v == nil {
+			v = Null
+		}
+		// 算一次就缓存：同一个对象上反复取不重复构造
+		if o.vals == nil {
+			o.vals = make(map[string]Value)
+		}
+		o.vals[k] = v
+		delete(o.lazy, k)
+		return v
+	}
 	return Null
 }
 
@@ -209,7 +228,10 @@ func (o *Object) Has(k string) bool {
 	if o == nil || o.vals == nil {
 		return false
 	}
-	_, ok := o.vals[k]
+	if _, ok := o.vals[k]; ok {
+		return true
+	}
+	_, ok := o.lazy[k]
 	return ok
 }
 
@@ -227,6 +249,24 @@ func (o *Object) Set(k string, v Value) {
 	o.vals[k] = v
 }
 
+// SetLazy 登记一个"第一次取时才计算"的键。
+//
+// 用途：db.table.<表名> 这类"数量不定、构造又不便宜"的成员。全量 Set 的话，
+// 一个请求要为每张表建一个构造器（几十个闭包 × 表数），而脚本通常只碰一张表。
+//
+// 注意：取值后会变成普通键（缓存），所以这个函数不该被用来实现"每次取都变"的东西。
+func (o *Object) SetLazy(k string, fn func() Value) {
+	if o.lazy == nil {
+		o.lazy = make(map[string]func() Value)
+	}
+	if _, ok := o.vals[k]; !ok {
+		if _, dup := o.lazy[k]; !dup {
+			o.keys = append(o.keys, k)
+		}
+	}
+	o.lazy[k] = fn
+}
+
 // Delete 删键，返回是否真的存在过。
 func (o *Object) Delete(k string) bool {
 	if o == nil || o.vals == nil {
@@ -236,6 +276,7 @@ func (o *Object) Delete(k string) bool {
 		return false
 	}
 	delete(o.vals, k)
+	delete(o.lazy, k)
 	for i, key := range o.keys {
 		if key == k {
 			o.keys = append(o.keys[:i:i], o.keys[i+1:]...)

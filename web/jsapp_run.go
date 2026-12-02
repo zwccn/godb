@@ -75,6 +75,32 @@ type jsRunReq struct {
 	Method string `json:"method"` // 默认 GET
 	Query  string `json:"query"`  // 查询串，不用带 ?
 	Body   string `json:"body"`
+	// ContentType 可省。省了按正文长相猜（见 runBodyContentType）：
+	// 编辑器里只有一个正文框，没有选类型的地方，猜错了 Request.Form 就是空的。
+	ContentType string `json:"contentType"`
+}
+
+// runBodyContentType 决定试运行正文的 Content-Type。
+//
+// 为什么要猜：请求是从控制台那个请求 clone 出来的，头上带着
+// application/json（试运行自己的请求体就是这个类型），所以"没有才补"这种写法
+// 永远不生效。结果是编辑器里填 `kw=张&dept=2` 去测表单接口，脚本里
+// Request.Form 恒为空 —— 看起来像脚本写错了，其实只是类型没对。
+//
+// 猜测顺序：显式给的 > 像 JSON（{ 或 [ 开头）> 带等号当表单 > 其余纯文本。
+// 猜错也不致命：正文原样在 Request.Body 里，脚本自己 JSON.parse 一样能用。
+func runBodyContentType(explicit, body string) string {
+	if ct := strings.TrimSpace(explicit); ct != "" {
+		return ct
+	}
+	switch t := strings.TrimLeft(body, " \t\r\n"); {
+	case strings.HasPrefix(t, "{"), strings.HasPrefix(t, "["):
+		return "application/json"
+	case strings.Contains(body, "="):
+		return "application/x-www-form-urlencoded"
+	default:
+		return "text/plain; charset=utf-8"
+	}
 }
 
 func (s *Server) handleJSAppRun(w http.ResponseWriter, r *http.Request) {
@@ -128,9 +154,8 @@ func (s *Server) handleJSAppRun(w http.ResponseWriter, r *http.Request) {
 		body := in.Body
 		req.Body = readCloserOf(body)
 		req.ContentLength = int64(len(body))
-		if req.Header.Get("Content-Type") == "" {
-			req.Header.Set("Content-Type", "application/json")
-		}
+		// 一定要 Set：clone 来的头里已经有 application/json 了
+		req.Header.Set("Content-Type", runBodyContentType(in.ContentType, body))
 	}
 
 	start := hrtime.Now()

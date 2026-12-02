@@ -415,17 +415,36 @@ func (q *qb) whereSQL() string {
 	}
 	var b strings.Builder
 	b.WriteString(" where ")
-	for i, f := range q.frags {
+	for i := 0; i < len(q.frags); {
 		if i > 0 {
-			if f.or {
-				b.WriteString(" or ")
-			} else {
-				b.WriteString(" and ")
-			}
+			b.WriteString(" and ")
 		}
-		b.WriteString("(")
-		b.WriteString(f.sql)
-		b.WriteString(")")
+		// 连续用 or 连接的那些条件算一组：`A or B or C` 整组再套一层括号。
+		//
+		// 只给每段自己套括号是不够的 —— `(A) or (B) and (C)` 里 and 结合得更紧，
+		// 实际算的是 `A or (B and C)`，后面接的 and 条件就被 or 吃掉了。
+		// 口语上 `where(A).orWhere(B).where(C)` 想说的是「A 或 B，并且 C」。
+		group := q.frags[i : i+1]
+		j := i + 1
+		for j < len(q.frags) && q.frags[j].or {
+			group = q.frags[i : j+1]
+			j++
+		}
+		if len(group) > 1 {
+			b.WriteString("(")
+		}
+		for k, f := range group {
+			if k > 0 {
+				b.WriteString(" or ")
+			}
+			b.WriteString("(")
+			b.WriteString(f.sql)
+			b.WriteString(")")
+		}
+		if len(group) > 1 {
+			b.WriteString(")")
+		}
+		i = j
 	}
 	return b.String()
 }

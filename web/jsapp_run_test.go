@@ -1109,3 +1109,70 @@ Response.Json({
 		t.Errorf("远程应当 403，实际 %d", rec.Code)
 	}
 }
+
+// 试运行的正文类型：编辑器里只有一个正文框，没有选类型的地方，
+// 所以没显式给就按正文长相猜。猜错的表现是 Request.Form 恒为空 ——
+// 那看起来像脚本写错了，其实只是头没对。
+func TestJSAppRunBodyContentType(t *testing.T) {
+	s, root := jsAppServer(t)
+	writeScript(t, root, "echo.js", `
+Response.Json({
+    ct: Request.Headers["content-type"],
+    kw: Request.Form.kw === null ? null : Request.Form.kw,
+    a: Request.BodyJSON() === null ? null : Request.BodyJSON().a,
+    raw: Request.Body
+});
+`)
+
+	run := func(payload string) map[string]interface{} {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/jsapp/run", strings.NewReader(payload))
+		req.RemoteAddr = "127.0.0.1:5000"
+		// 关键：控制台的 api() 就是这么发的。以前这个头会被 clone 进合成请求，
+		// 于是"没有才补 application/json"那句永远不生效。
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("外壳状态 %d，body=%q", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("外壳不是 JSON：%s", rec.Body.String())
+		}
+		got := map[string]interface{}{}
+		if err := json.Unmarshal([]byte(out.Body), &got); err != nil {
+			t.Fatalf("脚本响应不是 JSON：%s", out.Body)
+		}
+		return got
+	}
+
+	// 表单：没给类型也要能当表单读
+	got := run(`{"path":"echo.js","method":"POST","body":"kw=%E5%BC%A0&dept=2"}`)
+	if got["ct"] != "application/x-www-form-urlencoded" {
+		t.Errorf("表单正文的 Content-Type = %v", got["ct"])
+	}
+	if got["kw"] != "张" {
+		t.Errorf("Request.Form.kw = %v，期望 张（表单被当成 JSON 了？）", got["kw"])
+	}
+
+	// JSON：还是按 JSON 发，BodyJSON 能解
+	got = run(`{"path":"echo.js","method":"POST","body":"{\"a\":1}"}`)
+	if got["ct"] != "application/json" || got["a"] != 1.0 {
+		t.Errorf("JSON 正文：ct=%v a=%v", got["ct"], got["a"])
+	}
+
+	// 显式指定优先（以后前端要加下拉框，不用再改后端）
+	got = run(`{"path":"echo.js","method":"POST","body":"a=1","contentType":"text/plain"}`)
+	if got["ct"] != "text/plain" {
+		t.Errorf("显式 Content-Type 被忽略了：%v", got["ct"])
+	}
+
+	// 不像 JSON 也不像表单：纯文本，且不被当成表单
+	got = run(`{"path":"echo.js","method":"POST","body":"hello world"}`)
+	if got["ct"] != "text/plain; charset=utf-8" || got["raw"] != "hello world" {
+		t.Errorf("纯文本正文：ct=%v raw=%v", got["ct"], got["raw"])
+	}
+}

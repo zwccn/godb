@@ -191,6 +191,34 @@ Response.Ok({ n: q.count(), sql: q.sql() });
 	}
 }
 
+// orWhere 之后再接 where：整组 or 要被括号包住。
+//
+// 只给每段自己套括号是不够的 —— `(A) or (B) and (C)` 里 and 结合更紧，
+// 实际算 `A or (B and C)`：「1 或 3 部门」后面那个 and 条件等于白写。
+func TestQueryChainOrWhereGrouping(t *testing.T) {
+	s, root := qbServer(t)
+
+	got := runJSON(t, s, root, "q5b.js", `
+const q = db.from("emp").where("dept_id = ?", 1).orWhere("dept_id = ?", 3).where("salary > ?", 10000);
+Response.Ok({ n: q.count(), sql: q.sql() });
+`)
+	// (1 或 3 部门) 且 salary > 10000 → 只有陈静
+	if n := got["n"].(float64); n != 1 {
+		t.Errorf("(1 或 3 部门) 且 salary > 10000 应当 1 人，得到 %v（sql=%v）", n, got["sql"])
+	}
+	if sqlText, _ := got["sql"].(string); !strings.Contains(sqlText, ") and (") {
+		t.Errorf("or 组没有被括号包住：%v", sqlText)
+	}
+
+	// 后面不接 and 的那种（纯 or）结果不变
+	got = runJSON(t, s, root, "q5c.js", `
+Response.Ok({ n: db.from("emp").where("dept_id = ?", 1).orWhere("dept_id = ?", 3).count() });
+`)
+	if n := got["n"].(float64); n != 3 {
+		t.Errorf("1 或 3 部门应当 3 人，得到 %v", n)
+	}
+}
+
 // 不可变：count() 之后同一个构造器还能查全部（不会被它改掉）。
 func TestQueryChainImmutable(t *testing.T) {
 	s, root := qbServer(t)

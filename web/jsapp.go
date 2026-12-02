@@ -326,7 +326,21 @@ func (s *Server) dbForRequest(r *http.Request) (*db.DB, error) {
 			return d, nil
 		}
 	}
-	return s.currentDB(r), nil
+	// 站点自己指定了默认库就用它 —— 副站点通常只服务一个库，
+	// 不该让脚本每次都在 URL 上带 ?db=。
+	if name := s.siteDefaultDB(r); name != "" && s.DBs != nil {
+		if d, err := s.DBs.Get(name); err == nil {
+			return d, nil
+		}
+	}
+	// 兜底：cookie / 全局默认库。cookie 是**跨端口共享**的（浏览器不区分端口），
+	// 所以这里必须再过一遍白名单 —— 否则在 A 站点切到 shop，B 站点的请求会跟着去 shop。
+	d := s.currentDB(r)
+	if d != nil && !s.siteAllowsDB(r, d.Name) {
+		return nil, fmt.Errorf("站点 %s 不能访问库 %s（允许：%s）",
+			s.currentSite(r), d.Name, s.siteDBList(r))
+	}
+	return d, nil
 }
 
 // scriptError 把脚本错误转成（状态码, 响应体）。

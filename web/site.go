@@ -1,12 +1,12 @@
 package web
 
 import (
-	"context"
 	"net/http"
 	"path/filepath"
 	"strings"
 
 	"godb/gojs"
+	"godb/site"
 )
 
 // ---- 站点（见 docs/godb 多站点设计.md）----
@@ -18,24 +18,10 @@ import (
 // （单站点部署、单元测试直接调 Routes()）一律按主站点处理 —— 这样老代码和
 // 老测试不用改。
 
-type siteKey struct{}
+// withSite 给请求打上站点标记（实现在 site 包，netsrv 也要用）。
+func withSite(name string, next http.Handler) http.Handler { return site.With(name, next) }
 
-// withSite 给请求打上站点标记。
-func withSite(site string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), siteKey{}, site)))
-	})
-}
-
-func siteFrom(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	if v, ok := r.Context().Value(siteKey{}).(string); ok {
-		return v
-	}
-	return ""
-}
+func siteFrom(r *http.Request) string { return site.Of(r) }
 
 // mainSiteName 返回主站点名（控制台所在的那个）。
 func (s *Server) mainSiteName() string {
@@ -90,6 +76,19 @@ func (s *Server) siteConfig(r *http.Request) (config SiteConfig, ok bool) {
 		return SiteConfig{}, false
 	}
 	return SiteConfig{Name: site.Name, DefaultDB: site.DefaultDB, DBs: site.DBs, Allows: site.AllowsDB}, true
+}
+
+// siteDefaultDB 返回站点配置的默认库（空表示用全局默认库）。
+func (s *Server) siteDefaultDB(r *http.Request) string {
+	if s.Config == nil {
+		return ""
+	}
+	c := s.Config.Get()
+	site, ok := c.SiteByName(s.currentSite(r))
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(site.DefaultDB)
 }
 
 // siteAllowsDB 判断当前站点能否访问某个库（没有配置存储时一律允许）。

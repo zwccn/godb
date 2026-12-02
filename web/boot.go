@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"godb/site"
 )
 
 // BootGate 是一个 http.Handler：
@@ -25,6 +27,9 @@ type BootGate struct {
 	ready atomic.Bool
 	// real 是就绪后接管请求的路由（通常就是 Server.Routes()）。
 	real atomic.Value // http.Handler
+	// bySite 是"按站点选路由"的版本：多站点时每个端口该挂不同的路由表。
+	// 它和 real 二选一，bySite 优先。
+	bySite atomic.Value // func(string) http.Handler
 	// phase / detail 是当前阶段的简短描述（中文），启动页显示用。
 	phase  atomic.Value // string
 	detail atomic.Value // string
@@ -58,6 +63,21 @@ func (g *BootGate) SetReady(h http.Handler) {
 	g.ready.Store(true)
 }
 
+// SetReadyFor 交出控制权，但按站点分发：主站点拿控制台路由，副站点只拿接口与静态。
+//
+// 为什么需要它：监听是在数据库就绪**之前**就起来的（启动页），那时还不知道
+// 每个站点该挂什么；等 Server 建好后用这个函数补上，不需要重绑端口。
+func (g *BootGate) SetReadyFor(f func(site string) http.Handler) {
+	if f == nil {
+		return
+	}
+	g.bySite.Store(f)
+	g.ready.Store(true)
+}
+
+// siteOf 读请求所属站点（web 包内部用的薄封装，避免到处 import site）。
+func siteOf(r *http.Request) string { return site.Of(r) }
+
 // ServeHTTP 实现 http.Handler。
 func (g *BootGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 启动状态接口：任何时候都能查（启动页轮询用）
@@ -66,6 +86,13 @@ func (g *BootGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if g.ready.Load() {
+		// 多站点优先：按请求所属站点选路由表
+		if f, ok := g.bySite.Load().(func(string) http.Handler); ok && f != nil {
+			if h := f(siteOf(r)); h != nil {
+				h.ServeHTTP(w, r)
+				return
+			}
+		}
 		if h, ok := g.real.Load().(http.Handler); ok && h != nil {
 			h.ServeHTTP(w, r)
 			return

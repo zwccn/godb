@@ -1,9 +1,13 @@
 package netsrv
 
 import (
+	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"testing"
+
+	"godb/config"
 )
 
 // 客户端把 localhost 解析成 ::1 时，如果只监听 127.0.0.1，Windows 上要等
@@ -50,4 +54,97 @@ func TestListenLoopbackWildcardSingle(t *testing.T) {
 			t.Fatalf("%s 应该判成回环", h)
 		}
 	}
+}
+
+// 多站点：两个站点各起一个端口，互不影响；停掉一个另一个照常。
+func TestSitesStartStop(t *testing.T) {
+	dir := t.TempDir()
+	seed := config.Default()
+	// 测试不去抢 8080/8081：先要两个空闲端口，再写进配置。
+	// 注意主站点的端口以 network.httpPort 为准（设置页/-http 动的就是它），
+	// 所以这里两处都要设。
+	mainPort, blogPort := freePort(t), freePort(t)
+	seed.Network.HTTPPort = mainPort
+	seed.Sites = []config.Site{
+		{Name: "default", Port: mainPort},
+		{Name: "blog", Port: blogPort},
+	}
+	seed.MainSite = "default"
+	cfg, err := config.Load(dir, seed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	called := []string{}
+	m := New(cfg, nil, nil, func(string, ...interface{}) {}, nil)
+	m.SetHandlerFactory(func(site string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = append(called, site)
+			w.Write([]byte(site))
+		})
+	})
+	if err := m.StartHTTP(); err != nil {
+		t.Fatalf("启动站点: %v", err)
+	}
+	defer m.Close()
+
+	sites := m.Sites()
+	if len(sites) != 2 || !sites[0].Running || !sites[1].Running {
+		t.Fatalf("两个站点都该在跑：%+v", sites)
+	}
+	for _, st := range sites {
+		body := httpGet(t, "http://"+st.Addr+"/x")
+		if body != st.Name {
+			t.Errorf("%s 返回 %q，期望站点自己的名字", st.Addr, body)
+		}
+	}
+
+	// 停掉 blog：它的端口应该拒绝连接，default 不受影响
+	cur := cfg.Get()
+	blogConfig, ok := cur.SiteByName("blog")
+	if !ok {
+		t.Fatal("找不到 blog 站点配置")
+	}
+	if err := m.StopSite("blog"); err != nil {
+		t.Fatalf("停站点: %v", err)
+	}
+	// 关 listener 只拒绝**新连接**：已经建立的 keep-alive 连接会照常结束
+	// （这正是我们要的语义 —— 停站点不该掐断正在处理的请求）。
+	// 所以先清掉连接池里的空闲连接，再验证新连接被拒。
+	http.DefaultClient.CloseIdleConnections()
+	if _, err := http.Get("http://" + blogConfig.Addr() + "/x"); err == nil {
+		t.Error("停掉之后不该还能连上")
+	}
+	if body := httpGet(t, "http://"+m.Sites()[0].Addr+"/x"); body == "" {
+		t.Error("默认站点不该受影响")
+	}
+
+	// 再启动回来
+	if err := m.StartSite("blog"); err != nil {
+		t.Fatalf("重新启动: %v", err)
+	}
+	if body := httpGet(t, "http://"+blogConfig.Addr()+"/x"); body != "blog" {
+		t.Errorf("重启后 blog 返回 %q", body)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func httpGet(t *testing.T, u string) string {
+	t.Helper()
+	resp, err := http.Get(u)
+	if err != nil {
+		t.Fatalf("GET %s: %v", u, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
 }

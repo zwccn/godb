@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -244,9 +245,13 @@ func main() {
 	// 失败只警告 —— 声明文件是辅助，不该挡住启动。
 	srv.RefreshDTS()
 	mgr.SetDBs(dbs)
+	// 每个站点一个 handler：主站点带控制台，副站点只有 /app 与 /wwwroot。
+	mgr.SetHandlerFactory(func(site string) http.Handler { return srv.HandlerForSite(site) })
 	srv.WithConfig(cfg, mgr)
 	// 换上真正的控制台路由：同一个端口，启动页原地切换到正式界面。
-	gate.SetReady(srv.Handler())
+	// 按站点分发：主站点挂控制台，副站点只有 /app 与 /wwwroot。
+	// 用 SetReadyFor 而不是重新绑定端口 —— 监听早在启动页阶段就起好了。
+	gate.SetReadyFor(func(name string) http.Handler { return srv.HandlerForSite(name) })
 	if err := mgr.StartPG(); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
@@ -269,7 +274,23 @@ func main() {
 	// 日志会写「锁超时 0s」，而实际在按文件里的值跑。
 	log.Printf("并发控制: %s（等锁超时 %s / 轮询 %s / 死锁检测 %v）",
 		isolation, secLabel(conf.Timeouts.LockWaitSec), *lockRetry, *deadlockDetect)
-	log.Printf("控制台: http://%s（%s）", state.HTTPAddr, listenScope(conf.Network.HTTPRemote))
+	// 逐站点打印：只报主站点的话，第二个站点没起来用户是不知道的
+	for _, st := range mgr.Sites() {
+		scope := listenScope(conf.Network.HTTPRemote)
+		if site, ok := conf.SiteByName(st.Name); ok {
+			scope = listenScope(site.Remote)
+		}
+		switch {
+		case st.Running && st.Name == conf.MainSite:
+			log.Printf("控制台: http://%s（%s；站点 %s）", st.Addr, scope, st.Name)
+		case st.Running:
+			log.Printf("站点 %s: http://%s（%s）", st.Name, st.Addr, scope)
+		case st.Error != "":
+			log.Printf("站点 %s 未启动: %s", st.Name, st.Error)
+		default:
+			log.Printf("站点 %s 未启动（配置里 enabled=false）", st.Name)
+		}
+	}
 	if state.PGEnabled {
 		auth := "trust 认证，任意用户名、无密码"
 		if conf.Auth.RequirePassword {

@@ -21,6 +21,7 @@ import (
 	"godb/db"
 	"godb/netio"
 	"godb/pgwire"
+	"godb/site"
 )
 
 // State 是当前的监听状态（实际生效的地址，不是配置里写的期望值）。
@@ -30,19 +31,37 @@ type State struct {
 	PGEnabled bool   `json:"pgEnabled"`
 }
 
-// Manager 持有两个 listener 的生命周期。
+// SiteState 是一个站点的运行状态（给设置页显示"到底跑没跑起来"）。
+type SiteState struct {
+	Name    string `json:"name"`
+	Addr    string `json:"addr"`
+	Running bool   `json:"running"`
+	// Error 是最近一次启动失败的原因；空表示正常。
+	Error string `json:"error,omitempty"`
+}
+
+// siteListener 是一个站点正在跑的那套东西。
+type siteListener struct {
+	addr string
+	srv  *http.Server
+	lns  []net.Listener
+}
+
+// Manager 持有所有站点的 HTTP listener 与一个 PG listener 的生命周期。
 type Manager struct {
 	cfg      *config.Store
 	db       *db.DB      // 默认库（兜底）
 	dbs      *db.Manager // 多库：PG 连接按 database 参数选库
 	handler  http.Handler
+	// handlers 按站点名造 handler；为 nil 时所有站点共用 handler（单站点/测试）。
+	handlers func(site string) http.Handler
 	logf     func(format string, args ...interface{})
 	queryLog io.Writer
 
 	mu       sync.Mutex
-	httpSrv  *http.Server
-	httpLns  []net.Listener
-	httpAddr string
+	sites    map[string]*siteListener
+	siteErrs map[string]string // 站点名 → 最近一次启动失败原因
+	httpAddr string            // 主站点地址（兼容旧字段与日志）
 	pgSrv    *pgwire.Server
 	pgLns    []net.Listener
 	pgAddr   string
@@ -59,11 +78,25 @@ func New(cfg *config.Store, dbs *db.Manager, handler http.Handler,
 	if logf == nil {
 		logf = func(string, ...interface{}) {}
 	}
-	m := &Manager{cfg: cfg, dbs: dbs, handler: handler, logf: logf, queryLog: queryLog}
+	m := &Manager{
+		cfg: cfg, dbs: dbs, handler: handler, logf: logf, queryLog: queryLog,
+		sites:    map[string]*siteListener{},
+		siteErrs: map[string]string{},
+	}
 	if dbs != nil {
 		m.db = dbs.Default()
 	}
 	return m
+}
+
+// SetHandlerFactory 设置"按站点名造 handler"的工厂。
+//
+// 不放在 New 里是因为 main 要先建 Server（handler 依赖它），而 Server 又要
+// 先拿到配置；用 setter 打断这个循环，也顺便让单站点/测试不必提供工厂。
+func (m *Manager) SetHandlerFactory(f func(site string) http.Handler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.handlers = f
 }
 
 // SetDBs 在数据库就绪后注入（启动页阶段 New 时 dbs 可能是 nil）。
@@ -86,15 +119,11 @@ func (m *Manager) Start() error {
 	return m.StartPG()
 }
 
-// StartHTTP 只启动 Web 控制台监听（数据库还没就绪时先用它）。
+// StartHTTP 启动所有启用的站点（数据库还没就绪时也能先用）。
 func (m *Manager) StartHTTP() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	n := m.cfg.Get().Network
-	if err := m.rebindHTTP(n.HTTPAddr()); err != nil {
-		return fmt.Errorf("HTTP 端口 %s 无法监听: %w", n.HTTPAddr(), err)
-	}
-	return nil
+	return m.applySitesLocked(m.cfg.Get())
 }
 
 // StartPG 只启动 PostgreSQL 协议监听。需要先 SetDBs。
@@ -111,13 +140,17 @@ func (m *Manager) StartPG() error {
 	return nil
 }
 
-// Apply 把新的网络配置生效，失败时回滚到旧地址。
+// Apply 让新的网络配置生效。
+//
+// HTTP 部分按**站点**逐个体检：新的起、改过的重绑、删掉的关掉、禁用的停掉。
+// 一个站点起不来不影响其它站点（运维上更常见的是"8081 被别的程序占了"，
+// 这时控制台不该跟着起不来），但失败的站点会记在 State()/Sites() 里，
+// 调用方据此提示用户，而不是假装保存成功。
+//
+// PG 部分仍然是"失败回滚到旧地址"：它只有一个端口，回滚是确定的。
 func (m *Manager) Apply(n config.Network) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	wantHTTP, wantPG := n.HTTPAddr(), n.PGAddr()
-	oldHTTP, oldPG := m.httpAddr, m.pgAddr
 
 	// 证书变了要重绑 PG 监听（地址没变也一样），否则开关 SSL 不生效
 	cert, err := loadTLS(n)
@@ -127,18 +160,9 @@ func (m *Manager) Apply(n config.Network) error {
 	tlsChanged := (cert == nil) != (m.tlsCert == nil)
 	m.tlsCert = cert
 
-	if wantHTTP != oldHTTP {
-		if err := m.rebindHTTP(wantHTTP); err != nil {
-			// 回滚：旧地址通常还空着（刚才已经关掉了旧 listener）
-			if oldHTTP != "" {
-				if err2 := m.rebindHTTP(oldHTTP); err2 != nil {
-					m.logf("回滚 HTTP 监听到 %s 也失败了: %v", oldHTTP, err2)
-				}
-			}
-			return fmt.Errorf("HTTP 端口 %s 无法监听: %w（已回滚到 %s）", wantHTTP, err, oldHTTP)
-		}
-	}
+	siteErr := m.applySitesLocked(m.cfg.Get())
 
+	wantPG, oldPG := n.PGAddr(), m.pgAddr
 	if wantPG != oldPG || tlsChanged {
 		if err := m.rebindPG(wantPG); err != nil {
 			if oldPG != "" {
@@ -149,7 +173,150 @@ func (m *Manager) Apply(n config.Network) error {
 			return fmt.Errorf("PostgreSQL 端口 %s 无法监听: %w（已回滚到 %s）", wantPG, err, oldPG)
 		}
 	}
+	return siteErr
+}
+
+// applySitesLocked 按配置调账：起新的、重绑改过的、关掉不需要的。
+func (m *Manager) applySitesLocked(c config.Config) error {
+	want := map[string]config.Site{}
+	for _, s := range c.Sites {
+		if s.EnabledOn() {
+			want[strings.ToLower(s.Name)] = s
+		}
+	}
+	// 先关：不在"想要"列表里的（被删了或禁用）
+	for name := range m.sites {
+		if _, ok := want[name]; !ok {
+			m.stopSiteLocked(name)
+		}
+	}
+	var errs []string
+	for name, s := range want {
+		addr := s.Addr()
+		if cur, ok := m.sites[name]; ok {
+			if cur.addr == addr {
+				continue // 地址没变，什么都不用做
+			}
+			m.stopSiteLocked(name) // 端口变了：先关旧的再开新的
+		}
+		if err := m.startSiteLocked(name, addr); err != nil {
+			delete(m.sites, name)
+			m.siteErrs[name] = fmt.Sprintf("端口 %s 无法监听：%v", addr, err)
+			errs = append(errs, fmt.Sprintf("站点 %s 的%s", name, m.siteErrs[name]))
+			continue
+		}
+		delete(m.siteErrs, name)
+	}
+	m.httpAddr = m.mainAddrLocked()
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "；"))
+	}
 	return nil
+}
+
+// startSiteLocked 在 addr 上起一个站点。调用方需持有 m.mu。
+func (m *Manager) startSiteLocked(name, addr string) error {
+	lns, err := listenLoopback(addr)
+	if err != nil {
+		return err
+	}
+	h := m.handler
+	if m.handlers != nil {
+		h = m.handlers(name)
+	}
+	// 站点标记必须在**监听层**打上：启动页阶段还没有 Server，gate 只能靠
+	// 请求上下文知道自己替哪个站点服务。
+	h = site.With(name, h)
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	sl := &siteListener{addr: addr, srv: srv, lns: lns}
+	m.sites[name] = sl
+	for _, ln := range lns {
+		ln := ln
+		go func() {
+			if err := srv.Serve(ln); err != nil &&
+				!errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				m.logf("站点 %s 的 HTTP 服务结束: %v", name, err)
+			}
+		}()
+	}
+	return nil
+}
+
+// stopSiteLocked 关掉一个站点的新连接（不动正在处理的请求）。调用方需持有 m.mu。
+func (m *Manager) stopSiteLocked(name string) {
+	if sl, ok := m.sites[name]; ok {
+		closeAll(sl.lns)
+		delete(m.sites, name)
+	}
+	m.httpAddr = m.mainAddrLocked()
+}
+
+// mainAddrLocked 取主站点的地址（没有主站点就取任意一个在跑的），给日志与 State 用。
+func (m *Manager) mainAddrLocked() string {
+	c := m.cfg.Get()
+	main := strings.ToLower(c.MainSite)
+	if sl, ok := m.sites[main]; ok {
+		return sl.addr
+	}
+	for _, sl := range m.sites {
+		return sl.addr
+	}
+	return ""
+}
+
+// StartSite 在运行中启动一个站点（不写配置文件）。
+//
+// 和"把 enabled 改成 true 再保存"的区别：这个只在本次进程内生效，重启后
+// 按配置文件走 —— 面板上的"临时启动"用它，正式开关应该改配置。
+func (m *Manager) StartSite(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.cfg.Get()
+	s, ok := c.SiteByName(name)
+	if !ok {
+		return fmt.Errorf("没有站点 %q", name)
+	}
+	key := strings.ToLower(s.Name)
+	if _, running := m.sites[key]; running {
+		return nil // 已经在跑
+	}
+	if err := m.startSiteLocked(key, s.Addr()); err != nil {
+		m.siteErrs[key] = fmt.Sprintf("端口 %s 无法监听：%v", s.Addr(), err)
+		return fmt.Errorf("站点 %s 的端口 %s 无法监听: %w", s.Name, s.Addr(), err)
+	}
+	delete(m.siteErrs, key)
+	m.httpAddr = m.mainAddrLocked()
+	return nil
+}
+
+// StopSite 在运行中停掉一个站点（不写配置文件，重启后按配置恢复）。
+func (m *Manager) StopSite(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(name))
+	if _, ok := m.sites[key]; !ok {
+		return fmt.Errorf("站点 %q 没有在运行", name)
+	}
+	m.stopSiteLocked(key)
+	return nil
+}
+
+// Sites 返回所有站点的运行状态（含配置里禁用/起不来的）。
+func (m *Manager) Sites() []SiteState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.cfg.Get()
+	out := make([]SiteState, 0, len(c.Sites))
+	for _, s := range c.Sites {
+		key := strings.ToLower(s.Name)
+		st := SiteState{Name: s.Name, Addr: s.Addr(), Error: m.siteErrs[key]}
+		if sl, ok := m.sites[key]; ok {
+			st.Running = true
+			st.Addr = sl.addr
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 // State 返回实际生效的监听地址。
@@ -159,12 +326,15 @@ func (m *Manager) State() State {
 	return State{HTTPAddr: m.httpAddr, PGAddr: m.pgAddr, PGEnabled: m.pgAddr != ""}
 }
 
-// Close 关掉两个监听（进程退出时用）。
+// Close 关掉所有站点与 PG 监听（进程退出时用）。
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	closeAll(m.httpLns)
-	m.httpLns = nil
+	for name, sl := range m.sites {
+		closeAll(sl.lns)
+		delete(m.sites, name)
+	}
+	m.httpAddr = ""
 	closeAll(m.pgLns)
 	m.pgLns = nil
 }
@@ -226,36 +396,6 @@ func isLoopbackHost(host string) bool {
 		return true
 	}
 	return strings.HasPrefix(host, "127.")
-}
-
-// rebindHTTP 关闭旧 listener 并在 addr 上重建。
-//
-// 注意这里**不调用 Shutdown**：Shutdown 会掐断正在处理的请求，
-// 而配置保存这个请求本身就跑在这个 server 上。关 listener 只影响新连接，
-// 已经建立的连接会自然结束。
-func (m *Manager) rebindHTTP(addr string) error {
-	closeAll(m.httpLns)
-	m.httpLns = nil
-	m.httpAddr = ""
-	if addr == "" {
-		return nil
-	}
-	lns, err := listenLoopback(addr)
-	if err != nil {
-		return err
-	}
-	srv := &http.Server{Handler: m.handler, ReadHeaderTimeout: 10 * time.Second}
-	m.httpSrv, m.httpLns, m.httpAddr = srv, lns, addr
-	for _, ln := range lns {
-		ln := ln
-		go func() {
-			if err := srv.Serve(ln); err != nil &&
-				!errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-				m.logf("HTTP 服务结束: %v", err)
-			}
-		}()
-	}
-	return nil
 }
 
 // rebindPG 关闭旧 PG listener 并在 addr 上重建；addr 为空表示关闭 PG 协议。

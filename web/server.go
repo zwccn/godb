@@ -145,6 +145,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/jsapp/run", s.handleJSAppRun)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
+	// 站点列表与启停：GET 看状态，POST ?action=start|stop&name=xxx（只允许本机）
+	mux.HandleFunc("/api/sites", s.handleSites)
 
 	// 基准测试：跑一次要几十秒到几分钟，异步执行（start 秒回任务、status 轮询）。
 	mux.HandleFunc("/api/bench/start", s.handleBenchStart)

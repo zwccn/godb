@@ -158,14 +158,24 @@ func main() {
 		os.Exit(1)
 	}
 	defer dbs.Close()
-	// JS 应用：脚本目录在 <data>/web/。建不出来只警告不退出 —— 数据库本身照常可用，
+	// 站点布局：老版本把脚本直接放在 <data>/web/、静态放在 <data>/wwwroot/；
+	// 现在每个站点一套（<data>/web/<站点>/，静态在其下的 wwwroot/）。
+	// 这里只在第一次启动时迁移一次，失败就停 —— 半搬的状态比不搬更难查。
+	mainSite := conf.MainSite
+	if moved, err := web.EnsureSiteLayout(*dir, mainSite); err != nil {
+		fmt.Fprintf(os.Stderr, "迁移站点目录失败：%v\n", err)
+		os.Exit(1)
+	} else if len(moved) > 0 {
+		log.Printf("已把老的 web/ 与 wwwroot/ 迁进站点 %s（%s）", mainSite, web.DescribeMoved(moved))
+	}
+	siteRoot := gojs.SiteRoot(*dir, mainSite)
+	// JS 应用：脚本目录在 <data>/web/<站点>/。建不出来只警告不退出 —— 数据库照常可用，
 	// 只是 /app/* 会一直 404（用户按提示建目录即可）。
-	if err := gojs.EnsureWorkspace(*dir); err != nil {
+	if err := gojs.EnsureSiteWorkspace(siteRoot); err != nil {
 		log.Printf("注意: 准备 gojs 脚本目录失败（/app/* 将不可用）: %v", err)
 	}
-	// 静态文件目录：<data>/wwwroot/，对外是 /wwwroot/*。建不出来只警告，
-	// 控制台和接口照常可用。
-	if err := web.EnsureSite(*dir); err != nil {
+	// 静态文件目录：<站点根>/wwwroot/，对外是 /wwwroot/*。
+	if err := web.EnsureSiteAt(filepath.Join(siteRoot, "wwwroot")); err != nil {
 		log.Printf("注意: 准备静态目录失败（/wwwroot/* 将不可用）: %v", err)
 	}
 

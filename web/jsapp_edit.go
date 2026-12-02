@@ -46,12 +46,11 @@ func (s *Server) handleJSAppSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dr := s.dataRoot()
-	if dr == "" {
+	root := s.siteRoot(r)
+	if root == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"error": "这个实例没有数据目录"})
 		return
 	}
-	root := gojs.WebRoot(dr)
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
 	if rel == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 path 参数"})
@@ -98,7 +97,7 @@ func (s *Server) handleJSAppSave(w http.ResponseWriter, r *http.Request) {
 	// 写前备份。放在 <data>/.jsapp-backup/，不在 web/ 里面 ——
 	// 放进 web/ 的话它就会出现在脚本列表里、还能被 /app/xxx 当接口访问，
 	// 一个"备份"不该有 URL。
-	if err := backupScript(dr, rel, full); err != nil {
+	if err := backupScript(s.dataRoot(), s.currentSite(r), rel, full); err != nil {
 		// 备份失败就不写：宁可这次改不成，也不能在没有退路的情况下覆盖
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error": "备份当前版本失败，为安全起见没有保存：" + err.Error(),
@@ -183,7 +182,7 @@ func (s *Server) handleJSAppCheck(w http.ResponseWriter, r *http.Request) {
 //
 // 文件名把路径拍平（`api/users/[id].js` → `api__users__[id].js`）：备份目录
 // 是给人翻的，不该还需要照着目录结构找。每个脚本只留一代 —— 想要历史请用 git。
-func backupScript(dataDir, rel, full string) error {
+func backupScript(dataDir, site, rel, full string) error {
 	src, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -191,7 +190,8 @@ func backupScript(dataDir, rel, full string) error {
 		}
 		return err
 	}
-	dir := filepath.Join(dataDir, ".jsapp-backup")
+	// 备份按站点分目录：两个站点可能各有一个 api/users.js，混在一层会互相覆盖。
+	dir := filepath.Join(dataDir, ".jsapp-backup", site)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

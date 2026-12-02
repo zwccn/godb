@@ -44,7 +44,7 @@ func (s *Server) RefreshDTS() {
 	if dr == "" {
 		return
 	}
-	changed, err := gojs.WriteDTSWithSchema(gojs.WebRoot(dr), DTSTables(s.DB))
+	changed, err := gojs.WriteDTSWithSchema(gojs.SiteRoot(dr, s.mainSiteName()), DTSTables(s.DB))
 	if err != nil {
 		log.Printf("注意: 刷新 gojs.d.ts 失败（编辑器补全会用旧表结构）: %v", err)
 		return

@@ -446,10 +446,10 @@ outer();
 // ?db= 选库：脚本要能打到指定的库上（手册 §4.5）。
 func TestJSAppSelectDBByQuery(t *testing.T) {
 	s, mgr, dir := newDBServer(t)
-	if err := gojs.EnsureWorkspace(dir); err != nil {
+	if err := gojs.EnsureSiteWorkspace(gojs.SiteRoot(dir, "default")); err != nil {
 		t.Fatalf("准备脚本目录: %v", err)
 	}
-	root := gojs.WebRoot(dir)
+	root := gojs.SiteRoot(dir, "default")
 
 	if _, err := mgr.Create("shop"); err != nil {
 		t.Fatalf("建库: %v", err)
@@ -1183,10 +1183,10 @@ Response.Json({
 // "编辑器里能看见、访问 404"。现在两边都走数据目录。
 func TestScriptsSharedAcrossDBs(t *testing.T) {
 	s, mgr, dir := newDBServer(t)
-	if err := gojs.EnsureWorkspace(dir); err != nil {
+	if err := gojs.EnsureSiteWorkspace(gojs.SiteRoot(dir, "default")); err != nil {
 		t.Fatalf("准备脚本目录: %v", err)
 	}
-	root := gojs.WebRoot(dir)
+	root := gojs.SiteRoot(dir, "default")
 	if _, err := mgr.Create("shop"); err != nil {
 		t.Fatalf("建库: %v", err)
 	}

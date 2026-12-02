@@ -57,10 +57,7 @@ func (s *Server) handleJSAppStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root := ""
-	if dr := s.dataRoot(); dr != "" {
-		root = gojs.WebRoot(dr)
-	}
+	root := s.siteRoot(r)
 	view := jsappView{
 		Enabled: s.Config == nil || s.Config.Get().JS.EnabledOn(),
 		WebRoot: root,
@@ -234,12 +231,11 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	dr := s.dataRoot()
-	if dr == "" {
+	root := s.siteRoot(r)
+	if root == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"error": "这个实例没有数据目录"})
 		return
 	}
-	root := gojs.WebRoot(dr)
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
 	if rel == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 path 参数"})

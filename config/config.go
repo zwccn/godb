@@ -293,6 +293,12 @@ type Config struct {
 	Performance Performance `json:"performance"`
 	Timeouts    Timeouts    `json:"timeouts"`
 	JS          JSApp       `json:"jsapp"`
+
+	// Sites 是 HTTP 站点：每个站点一个端口、一套脚本与静态资源、一组能访问的库。
+	// 老配置里没有这一段，Normalize 会用 network 派生出单个 default 站点。
+	Sites []Site `json:"sites,omitempty"`
+	// MainSite 是控制台所在的站点（只有它挂 /api/*）。
+	MainSite string `json:"mainSite,omitempty"`
 }
 
 // Default 返回出厂默认值。
@@ -409,6 +415,9 @@ func (c *Config) Validate() error {
 	if err := checkPort("HTTP 端口", c.Network.HTTPPort); err != nil {
 		return err
 	}
+	if err := c.validateSites(); err != nil {
+		return err
+	}
 	if c.Network.PGEnabled {
 		if err := checkPort("PostgreSQL 端口", c.Network.PGPort); err != nil {
 			return err
@@ -455,6 +464,7 @@ func (c *Config) Normalize() {
 	// 为什么要把 nil 写成 true 而不是留着 nil：nil 在 /api/config 的 JSON 里
 	// 会被 omitempty 跳过，设置页拿不到这个字段，用户看配置文件也看不出
 	// /app/* 到底开没开。显式化之后「文件里写了什么 = 实际在跑什么」。
+	c.normalizeSites()
 	if c.JS.Enabled == nil {
 		c.JS.Enabled = Bool(true)
 	}

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"godb/config"
@@ -92,7 +94,13 @@ func noStoreAssets(h http.Handler) http.Handler {
 }
 
 // Routes 注册所有路由。
-func (s *Server) Routes() *http.ServeMux {
+// Routes 是**主站点**的路由（控制台 + /app + /wwwroot）。
+//
+// 保留这个名字是因为测试和单站点部署都在用它；多站点时用 HandlerForSite。
+func (s *Server) Routes() *http.ServeMux { return s.mainRoutes() }
+
+// mainRoutes 是主站点：控制台、全部 /api、/app、/wwwroot 都在这里。
+func (s *Server) mainRoutes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/", noStoreAssets(http.FileServer(http.FS(Assets()))))
 	// JS 应用：/app/* 执行数据目录 web/ 下的脚本。
@@ -152,12 +160,57 @@ func (s *Server) Routes() *http.ServeMux {
 	return mux
 }
 
-// Handler 是真正挂到监听上的入口：路由外面套一层登录检查。
+// siteRoutes 是**副站点**的路由：只有脚本、静态和站点首页。
+//
+// 为什么整段不挂 /api/*（而不是逐个判断）：/api/jsapp/run 这类接口等于
+// "让服务器执行任意脚本"，挂在副站点就是提权口子；少挂一段比逐个放行安全。
+// 404 而不是 403：不暴露"这里本来有个控制台"。
+func (s *Server) siteRoutes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app/", s.handleJSApp)
+	mux.HandleFunc("/app", s.handleJSApp)
+	mux.HandleFunc("/wwwroot/", s.handleStatic)
+	mux.HandleFunc("/wwwroot", s.handleStatic)
+	mux.HandleFunc("/", s.handleSiteHome)
+	return mux
+}
+
+// handleSiteHome 是副站点的首页：有 wwwroot/index.html 就发它，没有就 404。
+func (s *Server) handleSiteHome(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	root := s.siteStaticRoot(r)
+	if root != "" {
+		if st, err := os.Stat(filepath.Join(root, "index.html")); err == nil && !st.IsDir() {
+			s.handleStatic(w, r)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+// Handler 是主站点挂到监听上的入口：路由外面套一层登录检查，并打上站点标记。
 //
 // 单独留一个 Routes() 是给测试用的 —— 那些用例关心的是接口行为，
 // 不想每条都去伪造 cookie；登录本身在 login_test.go 里单独测。
 func (s *Server) Handler() http.Handler {
-	return s.withAuth(s.Routes())
+	return s.HandlerForSite(s.mainSiteName())
+}
+
+// HandlerForSite 返回某个站点该用的 handler（主站点带控制台，其余只有接口与静态）。
+func (s *Server) HandlerForSite(site string) http.Handler {
+	if site == "" {
+		site = s.mainSiteName()
+	}
+	var h http.Handler
+	if strings.EqualFold(site, s.mainSiteName()) {
+		h = s.withAuth(s.mainRoutes())
+	} else {
+		h = s.withAuth(s.siteRoutes())
+	}
+	return withSite(site, h)
 }
 
 func newID() string {

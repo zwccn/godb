@@ -15,10 +15,10 @@ import (
 func jsAppServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	s, _, dir := newDBServer(t)
-	if err := gojs.EnsureWorkspace(dir); err != nil {
+	if err := gojs.EnsureSiteWorkspace(gojs.SiteRoot(dir, "default")); err != nil {
 		t.Fatalf("准备脚本目录: %v", err)
 	}
-	return s, gojs.WebRoot(dir)
+	return s, gojs.SiteRoot(dir, "default")
 }
 
 func writeScript(t *testing.T, root, rel, content string) {

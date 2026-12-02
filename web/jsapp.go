@@ -58,7 +58,7 @@ func (s *Server) handleJSApp(w http.ResponseWriter, r *http.Request) {
 	// 编辑器列出的是 <数据目录>/web 的脚本，执行却去 <数据目录>/db/shop/web 找，
 	// 同一个功能里两套根 —— 表现是「编辑器里能看见、访问 404」。
 	// 一套接口服务多个库（?db=shop 只切库、不切代码）也才是更常见的用法。
-	webRoot := gojs.WebRoot(s.dataRoot())
+	webRoot := s.siteRoot(r)
 	if abs, err := filepath.Abs(webRoot); err == nil {
 		webRoot = abs
 	}
@@ -171,7 +171,13 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	}
 
 
-	d := s.dbForRequest(r)
+	d, dbErr := s.dbForRequest(r)
+	if dbErr != nil {
+		// 站点不允许访问这个库：这是配置错误，说清楚允许哪些，别让人猜
+		finalStatus, finalErr = 403, dbErr.Error()
+		http.Error(w, "403 "+dbErr.Error(), http.StatusForbidden)
+		return
+	}
 	sess := s.sessionOf(w, r, d)
 
 	// 客户端断开（关页面、点停止、网络断）时：让 SQL 停下来（会话级取消，
@@ -215,7 +221,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	})
 
 	resp := newJSResponse()
-	in.Globals().Set("Request", buildRequest(r, body, params, files, s.dataRoot()))
+	in.Globals().Set("Request", buildRequest(r, body, params, files, s.siteRoot(r)))
 	in.Globals().Set("Response", buildResponse(resp, r, s))
 	dbObj, finishTx := s.buildDBObject(d, sess, in)
 	in.Globals().Set("db", dbObj)
@@ -309,13 +315,18 @@ func (s *Server) fetchPolicy() *gojs.FetchPolicy {
 // 优先 `?db=名字`（手册 §4.5），其次 cookie `godb_db`（和控制台一致）。
 // 脚本指定了库但库不存在时不静默回落 —— 那会让脚本读到另一份数据，
 // 症状是"接口返回了不相干的行"，极难查。
-func (s *Server) dbForRequest(r *http.Request) *db.DB {
+func (s *Server) dbForRequest(r *http.Request) (*db.DB, error) {
 	if name := r.URL.Query().Get("db"); name != "" && s.DBs != nil {
+		// 站点白名单先于"库存不存在"：越权访问不该因为库名拼对就放过去
+		if !s.siteAllowsDB(r, name) {
+			return nil, fmt.Errorf("站点 %s 不能访问库 %s（允许：%s）",
+				s.currentSite(r), name, s.siteDBList(r))
+		}
 		if d, err := s.DBs.Get(name); err == nil {
-			return d
+			return d, nil
 		}
 	}
-	return s.currentDB(r)
+	return s.currentDB(r), nil
 }
 
 // scriptError 把脚本错误转成（状态码, 响应体）。

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"godb/gojs"
 )
 
 // decodeJSON 把响应体解成 map，失败就直接判死（测试里没必要容错）。
@@ -98,7 +100,7 @@ func TestUploadSave(t *testing.T) {
 	if priv != "files/uploads/a.txt" {
 		t.Errorf("私有路径 = %q", priv)
 	}
-	b, err := os.ReadFile(filepath.Join(dataDir, filepath.FromSlash(priv)))
+	b, err := os.ReadFile(filepath.Join(gojs.SiteRoot(dataDir, "default"), filepath.FromSlash(priv)))
 	if err != nil || string(b) != "hello 上传" {
 		t.Errorf("私有文件内容不对：%q %v", string(b), err)
 	}
@@ -108,7 +110,7 @@ func TestUploadSave(t *testing.T) {
 	if pub != "/wwwroot/uploads/a.txt" {
 		t.Errorf("公开路径 = %q", pub)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "wwwroot", "uploads", "a.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(gojs.SiteRoot(dataDir, "default"), "wwwroot", "uploads", "a.txt")); err != nil {
 		t.Errorf("公开文件没写出来：%v", err)
 	}
 }

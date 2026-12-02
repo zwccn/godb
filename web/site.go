@@ -1,0 +1,130 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"godb/gojs"
+)
+
+// ---- 站点（见 docs/godb 多站点设计.md）----
+//
+// 站点只有 HTTP 概念：一个站点 = 一个端口 + 一套脚本（<data>/web/<名>/）+
+// 一套静态（站点根下的 wwwroot/）+ 一组能访问的库。
+//
+// "当前是哪个站点"由监听器在分发时塞进请求上下文（withSite）；没有标记的请求
+// （单站点部署、单元测试直接调 Routes()）一律按主站点处理 —— 这样老代码和
+// 老测试不用改。
+
+type siteKey struct{}
+
+// withSite 给请求打上站点标记。
+func withSite(site string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), siteKey{}, site)))
+	})
+}
+
+func siteFrom(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if v, ok := r.Context().Value(siteKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// mainSiteName 返回主站点名（控制台所在的那个）。
+func (s *Server) mainSiteName() string {
+	if s.Config != nil {
+		if m := s.Config.Get().MainSite; m != "" {
+			return m
+		}
+	}
+	return "default"
+}
+
+// currentSite 是请求所属站点；没有标记就算主站点。
+func (s *Server) currentSite(r *http.Request) string {
+	if name := siteFrom(r); name != "" {
+		return name
+	}
+	return s.mainSiteName()
+}
+
+// siteRootOf 按站点名取根目录（测试和运维脚本也用得上）。
+func (s *Server) siteRootOf(site string) string {
+	dr := s.dataRoot()
+	if dr == "" {
+		return ""
+	}
+	return gojs.SiteRoot(dr, site)
+}
+
+// SiteStaticDir 返回某个站点的静态目录（`<站点根>/wwwroot`）。
+func (s *Server) SiteStaticDir(site string) string {
+	root := s.siteRootOf(site)
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "wwwroot")
+}
+
+// siteRoot 是站点根目录（脚本、jsconfig、d.ts 都在这下面）。
+func (s *Server) siteRoot(r *http.Request) string { return s.siteRootOf(s.currentSite(r)) }
+
+// siteStaticRoot 是站点的静态目录：<站点根>/wwwroot。
+func (s *Server) siteStaticRoot(r *http.Request) string { return s.SiteStaticDir(s.currentSite(r)) }
+
+// siteConfig 返回当前站点的配置；没有配置存储时返回 false（单站点/测试）。
+func (s *Server) siteConfig(r *http.Request) (config SiteConfig, ok bool) {
+	if s.Config == nil {
+		return SiteConfig{}, false
+	}
+	c := s.Config.Get()
+	site, found := c.SiteByName(s.currentSite(r))
+	if !found {
+		return SiteConfig{}, false
+	}
+	return SiteConfig{Name: site.Name, DefaultDB: site.DefaultDB, DBs: site.DBs, Allows: site.AllowsDB}, true
+}
+
+// siteAllowsDB 判断当前站点能否访问某个库（没有配置存储时一律允许）。
+func (s *Server) siteAllowsDB(r *http.Request, name string) bool {
+	if s.Config == nil {
+		return true
+	}
+	c := s.Config.Get()
+	site, ok := c.SiteByName(s.currentSite(r))
+	if !ok {
+		return true
+	}
+	return site.AllowsDB(name)
+}
+
+// siteDBList 把允许的库拼成给用户看的一段文字。
+func (s *Server) siteDBList(r *http.Request) string {
+	if s.Config == nil {
+		return "全部"
+	}
+	c := s.Config.Get()
+	site, ok := c.SiteByName(s.currentSite(r))
+	if !ok {
+		return "全部"
+	}
+	if site.AllDBs() {
+		return "全部"
+	}
+	return strings.Join(site.DBs, ", ")
+}
+
+// SiteConfig 是"当前站点对库的限制"的最小视图（避免 web 到处 import config 细节）。
+type SiteConfig struct {
+	Name      string
+	DefaultDB string
+	DBs       []string
+	Allows    func(string) bool
+}

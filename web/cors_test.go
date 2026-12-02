@@ -148,7 +148,7 @@ func TestCORSErrorResponse(t *testing.T) {
 // 静态文件同样要带（跨域引用字体必须有）
 func TestCORSStatic(t *testing.T) {
 	s, root := corsServer(t, config.JSCORS{Enabled: config.Bool(true)})
-	writeFile(t, StaticRoot(s.dataRoot()), "font.woff2", "xx")
+	writeFile(t, s.SiteStaticDir("default"), "font.woff2", "xx")
 	rr := corsReq(t, s, "GET", "/wwwroot/font.woff2", "http://localhost:3000", nil)
 	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Errorf("静态文件的 ACAO = %q", got)

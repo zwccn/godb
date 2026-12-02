@@ -333,3 +333,38 @@ func ResolveRoute(webRoot, urlPath string) (string, map[string]string, error) {
 	}
 	return "", nil, ErrNotFound
 }
+
+// SiteRoot 返回某个站点的脚本根：<数据目录>/web/<站点>/
+//
+// 站点只有 HTTP 概念（见 docs/godb 多站点设计.md）：每个站点一套脚本 + 一套
+// 静态资源（站点根下的 wwwroot/）。老布局（脚本直接放在 <数据目录>/web/）会在
+// 启动时被迁进 web/default/。
+func SiteRoot(dataDir, site string) string {
+	if site == "" {
+		site = "default"
+	}
+	return filepath.Join(dataDir, "web", site)
+}
+
+// EnsureSiteWorkspace 建好某个站点的目录，并按需放示例脚本与声明文件。
+//
+// 和 EnsureWorkspace 的区别只有"根在哪"：这里根是站点目录，所以 d.ts、jsconfig、
+// 示例脚本都落在站点里 —— 不同站点的脚本互不可见。
+func EnsureSiteWorkspace(siteRoot string) error {
+	if err := os.MkdirAll(siteRoot, 0o755); err != nil {
+		return err
+	}
+	if err := WriteDTS(siteRoot); err != nil {
+		return err
+	}
+	if err := WriteJSConfig(siteRoot); err != nil {
+		return err
+	}
+	index := filepath.Join(siteRoot, "index.js")
+	if _, err := os.Stat(index); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(index, []byte(sampleScript), 0o644)
+}

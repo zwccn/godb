@@ -83,10 +83,10 @@ func TestRefreshDTSKeepsUserFile(t *testing.T) {
 // jsconfig.json 也要生成 —— 没有它编辑器不会去找 gojs.d.ts
 func TestEnsureWorkspaceWritesJSConfig(t *testing.T) {
 	dir := t.TempDir()
-	if err := gojs.EnsureWorkspace(dir); err != nil {
+	if err := gojs.EnsureSiteWorkspace(gojs.SiteRoot(dir, "default")); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(gojs.WebRoot(dir), "jsconfig.json"))
+	b, err := os.ReadFile(filepath.Join(gojs.SiteRoot(dir, "default"), "jsconfig.json"))
 	if err != nil {
 		t.Fatalf("jsconfig.json 没生成: %v", err)
 	}
@@ -97,11 +97,11 @@ func TestEnsureWorkspaceWritesJSConfig(t *testing.T) {
 	}
 
 	// 用户改过的版本不覆盖
-	path := filepath.Join(gojs.WebRoot(dir), "jsconfig.json")
+	path := filepath.Join(gojs.SiteRoot(dir, "default"), "jsconfig.json")
 	if err := os.WriteFile(path, []byte(`{"compilerOptions":{}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := gojs.EnsureWorkspace(dir); err != nil {
+	if err := gojs.EnsureSiteWorkspace(gojs.SiteRoot(dir, "default")); err != nil {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(path)

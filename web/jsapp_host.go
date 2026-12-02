@@ -347,7 +347,7 @@ func buildResponse(resp *jsResponse, r *http.Request, s *Server) *gojs.Object {
 				download = v.String()
 			}
 		}
-		return gojs.Null, s.serveFile(resp, name, download)
+		return gojs.Null, s.serveFile(resp, name, download, s.siteRoot(r))
 	}))
 
 	obj.Set("Status", gojs.NewNative("Status", func(args []gojs.Value) (gojs.Value, error) {

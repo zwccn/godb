@@ -90,9 +90,8 @@ const sampleSite = `<!doctype html>
 </html>
 `
 
-// EnsureSite 建好 wwwroot/，并在里面没有 index.html 时放一个示例页。
-func EnsureSite(dataDir string) error {
-	root := StaticRoot(dataDir)
+// EnsureSiteAt 建好某个站点的 wwwroot/，并在里面没有 index.html 时放一个示例页。
+func EnsureSiteAt(root string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
@@ -125,10 +124,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if s.applyCORS(w, r) {
 		return
 	}
-	root := ""
-	if dr := s.dataRoot(); dr != "" {
-		root = StaticRoot(dr)
-	}
+	root := s.siteStaticRoot(r)
 	if root == "" {
 		http.Error(w, "404 not found", http.StatusNotFound)
 		return
@@ -274,10 +270,10 @@ func contentTypeOf(name string) string {
 // 路径判据和静态服务完全一致：越界 403（这里表现为报错）、找不到就报"找不到"，
 // 不给"读到了别处"的机会。文件本身不读进内存 —— 只记路径，发的时候交给
 // ServeContent。
-func (s *Server) serveFile(resp *jsResponse, name, download string) error {
+func (s *Server) serveFile(resp *jsResponse, name, download string, siteRoot string) error {
 	root := ""
-	if dr := s.dataRoot(); dr != "" {
-		root = StaticRoot(dr)
+	if siteRoot != "" {
+		root = filepath.Join(siteRoot, "wwwroot")
 	}
 	if root == "" {
 		return fmt.Errorf("Response.File 不可用：这个实例没有数据目录")

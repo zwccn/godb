@@ -17,8 +17,8 @@ import (
 func staticServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	s, _ := jsAppServer(t)
-	root := StaticRoot(s.dataRoot())
-	if err := EnsureSite(s.dataRoot()); err != nil {
+	root := s.SiteStaticDir("default")
+	if err := EnsureSiteAt(root); err != nil {
 		t.Fatalf("准备静态目录: %v", err)
 	}
 	return s, root
@@ -168,10 +168,11 @@ func TestStaticHead(t *testing.T) {
 // 示例页只在缺的时候写，用户改过就不再碰
 func TestEnsureSite(t *testing.T) {
 	dir := t.TempDir()
-	if err := EnsureSite(dir); err != nil {
+	staticDir := filepath.Join(gojs.SiteRoot(dir, "default"), "wwwroot")
+	if err := EnsureSiteAt(staticDir); err != nil {
 		t.Fatal(err)
 	}
-	index := filepath.Join(StaticRoot(dir), "index.html")
+	index := filepath.Join(staticDir, "index.html")
 	b, err := os.ReadFile(index)
 	if err != nil {
 		t.Fatalf("示例页没生成: %v", err)
@@ -180,8 +181,8 @@ func TestEnsureSite(t *testing.T) {
 		t.Errorf("示例页内容不对: %s", b)
 	}
 
-	writeFile(t, StaticRoot(dir), "index.html", "我自己的首页")
-	if err := EnsureSite(dir); err != nil {
+	writeFile(t, staticDir, "index.html", "我自己的首页")
+	if err := EnsureSiteAt(staticDir); err != nil {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(index)
@@ -215,7 +216,7 @@ func TestStaticSeek(t *testing.T) {
 // Response.File：把 wwwroot 里的文件发出去（带类型、支持 Range、能另存为）
 func TestResponseFile(t *testing.T) {
 	s, root := staticServer(t)
-	webRoot := gojs.WebRoot(s.dataRoot())
+	webRoot := s.siteRootOf("default")
 	writeFile(t, root, "data/report.csv", "a,b\n1,2\n")
 
 	writeScript(t, webRoot, "dl.js", `
@@ -249,7 +250,7 @@ Response.Write("后面写的应该被忽略");   // 文件响应优先
 // 越界与不存在都要说清楚
 func TestResponseFileErrors(t *testing.T) {
 	s, root := staticServer(t)
-	webRoot := gojs.WebRoot(s.dataRoot())
+	webRoot := s.siteRootOf("default")
 	writeFile(t, root, "ok.txt", "x")
 
 	writeScript(t, webRoot, "esc.js", `Response.File("../config.json");`)

@@ -67,7 +67,7 @@ func TestJSAppSave(t *testing.T) {
 		t.Errorf("磁盘内容 = %q", string(b))
 	}
 	// 备份里是旧内容
-	backup := filepath.Join(s.dataRoot(), ".jsapp-backup", "hi.js")
+	backup := filepath.Join(s.dataRoot(), ".jsapp-backup", "default", "hi.js")
 	bb, err := os.ReadFile(backup)
 	if err != nil {
 		t.Fatalf("备份没生成: %v", err)

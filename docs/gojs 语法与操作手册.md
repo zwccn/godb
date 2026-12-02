@@ -1,6 +1,7 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.13，2026-12-01）** —— 手册里写的 API 全部可运行，M0~M3 已完成。
+> **状态：已实现（v1.14，2026-12-02）** —— 除 §4.3.2（标了「设计稿」的 lambda 条件）外，
+> 手册里写的 API 全部可运行，M0~M6 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 >
@@ -17,7 +18,10 @@
 > v1.9 §4.9.1 新增「在控制台里看脚本」：点开即看、gojs 高亮、Ctrl+Space 补全（含 require 到的模块导出）。
 > v1.10 §4.9.1 改为可编辑：Ctrl+S 保存、实时语法检查、版本冲突不覆盖、写前备份；远程会话只读。
 > v1.11 §4.9.1 补「列名补全」（`@type` 注解）与「悬停」（签名 / 列类型 / 模块来源）。
-> v1.12 §4.9.1 列名补全改为「优先从 SQL 推断」，注解只在推不出来时用；注解里可补全表名。> v1.13 新增 §4.12：`type()` 声明类型、`as()` 标注并校验（不匹配返回 null）。
+> v1.12 §4.9.1 列名补全改为「优先从 SQL 推断」，注解只在推不出来时用；注解里可补全表名。
+> v1.13 新增 §4.12：`type()` 声明类型、`as()` 标注并校验（不匹配返回 null）。
+> v1.14 §4.3.1 链式查询（`db.from`）入手册；§4.3.2 是 **lambda 条件的设计稿（尚未实现）**，
+> 先定写法与报错口径，代码随后按它实现。
 
 ## 一、gojs 是什么
 
@@ -456,7 +460,7 @@ Response.Write("id,name\n1,张三\n");
 | `db.one(sql, ...params)` | 对象或 `null` | 只要第一行 |
 | `db.exec(sql, ...params)` | 数字 | 写操作，返回影响行数 |
 | `db.try(sql, ...params)` | `[结果, 错误]` | 不抛错，用返回值判断 |
-| `db.from(table)` | 构造器 | 链式查询，见 §4.3.1 |
+| `db.from(table)` | 构造器 | 链式查询，见 §4.3.1；条件也可以写成 lambda，见 §4.3.2（设计稿） |
 
 **读用 `query`，写用 `try`**：查询出错通常是 SQL 写错了（bug，该 500 暴露出来），
 写入出错通常是数据冲突（业务，该返回 409 让人重试）。
@@ -547,6 +551,168 @@ db.update("emp", { active: false }, { salary: { gte: 9500 } });
 
 完整可跑的对照示例见 `docs/gojs 示例工程/api/topics-page.js` —— 和同目录
 `topics.js` 是同一个列表接口，一个用链式、一个手拼 where，注释写了两边的差别。
+
+### 4.3.2 lambda 条件（设计稿 · 尚未实现）
+
+> ⚠️ **这一节是设计稿，当前版本还跑不了。** 现在请用 §4.3.1 的片段或对象形式。
+> 先写在这里，是为了把「写起来长什么样、报错长什么样」定下来，代码按这份稿子实现。
+> 工作量与分期见 [实施方案](./gojs%20lambda%20链式查询（实施方案）.md)。
+
+条件可以写成一个箭头函数，参数就是这一行：
+
+```js
+const p = db.from("employees")
+    .where((e) => e.deptId === 1 && e.salary >= 3000)
+    .orderBy((e) => e.salary, "desc")
+    .page(2, 20);      // { rows, total, page, size, pages }
+```
+
+`e.deptId` 会去表结构里核对（下划线、大小写都忽略），写错当场报错，
+不会等到执行才冒出来：
+
+```
+表 employees 没有列 "salry"（可用的列：id, name, title, salary, dept_id, active）；
+是不是想写 salary？
+```
+
+三种写法并存，按场景挑：
+
+| 写法 | 长这样 | 什么时候用 |
+|---|---|---|
+| 片段 | `.where("dept_id = ?", 1)` | 老代码；需要 `exists(...)`、函数、`or` 嵌套等 SQL 原样表达 |
+| 对象 | `.where({ deptId: 1, salary: { gte: 3000 } })` | 等值 / IN / 区间这类结构化条件，键名自动归一 |
+| **lambda** | `.where((e) => e.deptId === 1)` | 条件里要引用外部变量、要写 `&&` `\|\|`、想让编辑器补列名 |
+
+**动态筛选照旧**，`whereIf` 第一个参数仍是普通 JS 条件，第二个换成 lambda：
+
+```js
+const dept = Request.Int("dept", 0);
+const kw = (Request.Query.q ?? "").trim();
+
+db.from("employees")
+    .whereIf(dept > 0, (e) => e.deptId === dept)
+    .whereIf(kw !== "", (e) => e.name.includes(kw))
+    .page(1, 20);
+```
+
+`orWhere` 同样，连着写会整组括起来（规则和 §4.3.1 一样）：
+
+```js
+db.from("employees")
+    .where((e) => e.deptId === 1)
+    .orWhere((e) => e.deptId === 2)
+    .where((e) => e.salary > 4000);
+// → where ((dept_id = 1) or (dept_id = 2)) and (salary > 4000)
+```
+
+**外部变量照写**，它会在翻译时被算成值（`min * 2`、`kw.trim()` 都可以）：
+
+```js
+const min = 3000;
+const kw = "张";
+
+db.from("employees")
+    .where((e) => e.salary > min * 2 && e.name.includes(kw));
+```
+
+**字符串方法有糖**：
+
+| 写法 | SQL |
+|---|---|
+| `e.name.includes("张")` | `name like '%张%'` |
+| `e.name.startsWith("张")` | `name like '张%'` |
+| `e.name.endsWith("张")` | `name like '%张'` |
+| `[1, 2].includes(e.id)` | `id in (1, 2)` |
+
+**投影**：`select` 也收箭头函数，返回对象就是"要哪些列、叫什么名"：
+
+```js
+const rows = db.from("employees")
+    .select((e) => ({ id: e.id, name: e.name, dept: e.deptId }))
+    .where((e) => e.active === true)
+    .all();
+// → select id as id, name as name, dept_id as dept from employees where active = true
+```
+
+**两表**（只有两张，不做三张以上）：
+
+```js
+const list = db.from("topic", "category")
+    .leftJoin((t, c) => t.categoryId === c.id)
+    .where((t, c) => c.id !== null)
+    .orderBy((t) => t.id, "desc")
+    .toList();
+```
+
+`toList()` 按表名分组，没匹配到的那张表整组给 `null`：
+
+```js
+[
+  { topic: { id: 1, title: "问答" }, category: { id: 5, name: "技术" } },
+  { topic: { id: 2, title: "闲聊" }, category: null }   // ← 没匹配到
+]
+```
+
+- 别名按**位置**：`from` 的第一张表是第一个参数 `t`，第一个 `leftJoin` 是 `c`
+- 两张表都有同名列时**必须带前缀**（`t.id`），否则报「列 id 在 topic 和 category 里都有，请写成 t.id 或 c.id」
+- `toList()` **不聚合**：一对多会得到多条，不会自动合并成数组
+
+**空值按 SQL 语义**（不模拟 JS 的 falsy）：
+
+| JS 写法 | SQL | 注意 |
+|---|---|---|
+| `e.note === null` | `note is null` | |
+| `e.note !== null` | `note is not null` | |
+| `e.a && e.b` | `a and b` | NULL 时结果是 unknown，不等于 false |
+| `!e.active` | `not active` | active 为 NULL 时**不会**命中（JS 里 `!null` 是 true） |
+
+**生成了什么，`sql()` 一眼看到**（和片段版输出同一套格式）：
+
+```js
+db.from("employees")
+    .where((e) => e.deptId === 1 && e.salary > 3000)
+    .sql();
+// select * from employees where (dept_id = 1 and salary > 3000)
+```
+
+**会报错的情况**（都有原文，不用猜）：
+
+| 情况 | 报错 |
+|---|---|
+| 回调体里写了语句 | `where 的条件要写成一个表达式：(e) => e.age > 100；回调体里不要写语句` |
+| 拼错列名 | `表 employees 没有列 "salry"（可用的列：…）；是不是想写 salary？` |
+| 调了不支持的方法 | `条件里不支持调用 "toUpperCase"，只支持 includes / startsWith / endsWith 和比较运算` |
+| 写了三元 | `条件里不要写三元，拆成两段 whereIf(...)` |
+| 外部变量求值失败 | `条件里的 "min * 2" 求值失败：…` |
+| 两表条件参数个数不对 | `leftJoin 的条件要接收两个参数：(t, c) => t.categoryId === c.id` |
+
+**一个完整接口**（`web/api/employees-lambda.js`）：
+
+```js
+// 列表 + 分页 + 搜索：GET /app/api/employees-lambda?page=2&dept=1&q=张
+const page = Math.max(1, Request.Int("page", 1));
+const size = Math.min(50, Math.max(1, Request.Int("size", 20)));
+const dept = Request.Int("dept", 0);
+const kw = (Request.Query.q ?? "").trim();
+
+const p = db.from("employees")
+    .select((e) => ({ id: e.id, name: e.name, salary: e.salary }))
+    .whereIf(dept > 0, (e) => e.deptId === dept)
+    .whereIf(kw !== "", (e) => e.name.includes(kw))
+    .orderBy((e) => e.id)
+    .page(page, size);
+
+Response.Ok(p);   // { rows, total, page, size, pages }
+```
+
+**编辑器里**：写 `.where((e) => e.` 就把 `employees` 的列列出来（带类型、是否可空），
+hover `e` 显示「参数 e · employees 的列」。写错列名当场标红 —— 这条是 lambda 写法的
+主要收益，能不能补全决定了它比字符串版好用还是一样难用。
+
+**和 FreeSQL 比，这里只抄查询构建**：`Where / WhereIf / WhereOr / OrderBy / Skip / Take /
+Count / Any / First / Select / LeftJoin / ToList` 有；`GroupBy / Having / 子查询 / Union /
+Include 导航属性 / 仓储 / 分表 / 读写分离` 都没有 —— 那些写 SQL 更清楚。
+增删改继续用 §4.4 的对象式，不另做链式。
 
 ### 4.4 对象式增删改
 

@@ -2426,6 +2426,10 @@ class CDP {
         blogRunning: !!(blog && blog.querySelector('.set-site-badge.ok')),
         mainHasStop: main ? [...main.querySelectorAll('button')].some(b => b.textContent.trim() === '停止') : true,
         mainPortRO: main ? !main.querySelector('[data-f="port"]') : false,
+        // 卡片是最宽的一行东西（端口 + 库 + 默认库 + 两个开关），最容易撑破 860 的正文宽
+        cardOver: Math.max(...cards.map(c => Math.round(c.getBoundingClientRect().right))) -
+          Math.round(pane.getBoundingClientRect().right),
+        paneOver: pane.scrollWidth - pane.clientWidth,
       };
       [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
       return out;
@@ -2437,6 +2441,9 @@ class CDP {
     check('站点页：主站点的端口只读、也没有「停止」按钮（控制台在它上面）',
       siteUi.mainPortRO && !siteUi.mainHasStop,
       `端口只读 ${siteUi.mainPortRO} · 有停止按钮 ${siteUi.mainHasStop}`);
+    check('站点页：卡片不撑破正文宽度（一排放不下就换行）',
+      siteUi.cardOver <= 1 && siteUi.paneOver <= 1,
+      `卡片右边界超出 ${siteUi.cardOver}px · 横向滚动 ${siteUi.paneOver}px`);
 
     const siteAdd = await cdp.eval(`(() => {
       [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();

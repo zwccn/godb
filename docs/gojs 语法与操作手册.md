@@ -996,7 +996,7 @@ tx.commit();                    // 提交，写入才真的生效
 
 ### 4.9 编辑器补全（`gojs.d.ts`）
 
-godb 会在 `<数据目录>/web/` 下生成两份文件：
+godb 会在每个站点目录（`<数据目录>/web/<站点>/`）下生成两份文件：
 
 | 文件 | 内容 |
 |---|---|
@@ -1167,7 +1167,7 @@ const rows = db.query("select id, name from employees join departments d on d.id
 
 #### 方式一：`web/cors.json`（脚本零改动）
 
-把规则集中写在 `<数据目录>/web/cors.json`，脚本文件里一个字都不用动：
+把规则集中写在 `<数据目录>/web/<站点>/cors.json`，脚本文件里一个字都不用动：
 
 ```json
 {
@@ -1726,18 +1726,20 @@ reply.ok({ count: rows.length, rows: rows });
 
 ## 九、怎么访问
 
-脚本不需要注册、不需要重启：把 `.js` 放进 `<数据目录>/web/`，**保存即生效**。
+脚本不需要注册、不需要重启：把 `.js` 放进站点目录（`<数据目录>/web/<站点>/`），**保存即生效**。
 
 | 请求 | 跑哪个文件 |
 |---|---|
-| `GET /app` | `web/index.js` |
-| `GET /app/api/employees` | `web/api/employees.js` |
+| `GET /app` | `web/<站点>/index.js` |
+| `GET /app/api/employees` | `web/<站点>/api/employees.js` |
 | `POST /app/api/employees` | 同上（方法由脚本自己判断） |
+
+`<站点>` 是请求落在哪个端口（默认站点 `default`，见 §4.13）。
 
 回答几个常问的：
 
 - **改完要重启吗**：不用。每次请求都重新读文件、重新解析（脚本几 KB，解析是微秒级）。
-- **怎么换库**：`/app/api/x?db=shop`，或沿用控制台的 cookie `godb_db`。
+- **怎么换库**：`/app/api/x?db=shop`，或沿用控制台的 cookie（按站点记名：`godb_db_<站点>`）。
 - **日志在哪**：服务端日志，每行带脚本名和行号：`[app:1a2b3c4d] info api/x.js:7 共 12 行`。
 - **出错了看什么**：响应是 JSON，`{error, message, file, line, col, stack}`；
   服务端日志里有同一份信息。

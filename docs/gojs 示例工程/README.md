@@ -32,21 +32,22 @@ api/topic-create.js    新增（含事务）       POST /app/api/topic-create
 
 ## 怎么用
 
-1. 把本目录**里面的内容**复制到 `<数据目录>/web/`：
+1. 把本目录**里面的内容**复制到 `<数据目录>/web/default/`（主站点的脚本根；
+   副站点就换成 `web/<站点名>/`，见手册 §4.13）：
 
    ```
-   <data>/web/jsconfig.json
-   <data>/web/lib/reply.js
-   <data>/web/api/topics.js
-   <data>/web/api/topics-page.js
-   <data>/web/api/employees-lambda.js
-   <data>/web/api/topics-join.js
-   <data>/web/api/topic.js
-   <data>/web/api/topic-create.js
+   <data>/web/default/jsconfig.json
+   <data>/web/default/lib/reply.js
+   <data>/web/default/api/topics.js
+   <data>/web/default/api/topics-page.js
+   <data>/web/default/api/employees-lambda.js
+   <data>/web/default/api/topics-join.js
+   <data>/web/default/api/topic.js
+   <data>/web/default/api/topic-create.js
    ```
 
-2. `gojs.d.ts` 不用单独拷 —— godb 启动时已经写在 `<data>/web/gojs.d.ts`
-   （示例里的 `jsconfig.json` 就是指向它）。用 VS Code 打开 `web/` 目录，
+2. `gojs.d.ts` 不用单独拷 —— godb 启动时已经写在 `<data>/web/default/gojs.d.ts`
+   （示例里的 `jsconfig.json` 就是指向它）。用 VS Code 打开 `web/default/` 目录，
    `Response.`、`db.` 敲一半就有补全，参数写错会标红。
 
 3. 建表（在控制台的 SQL 编辑器里执行一次）：

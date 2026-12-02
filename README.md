@@ -129,6 +129,7 @@ go build -o godb.exe .
 godb-data/
   config.json                    全局配置（端口/密码/落盘节奏，不分库）
   catalog.json  tables/  wal.log  meta.json    ← 默认库 godb（就是原来的布局）
+  web/<站点>/                    脚本与静态，**全库共用**（见「多站点」）
   db/
     shop/     catalog.json  tables/  wal.log  meta.json
     archive/  …
@@ -1153,7 +1154,7 @@ mixed 的提升主要来自 range 查询变快（占 25%、原先单次几十毫
 代价就是表里第二行那个 267 ms —— 冷扫描的读页解码跑不掉，只是从「打开时」推迟到「第一次查时」。
 `go test ./db -bench BenchmarkScanEvicted -benchtime 5x` 可以复现这两行数字。
 
-## 设置页（连接 / 安全 / 性能 / 外观 / 数据）
+## 设置页（连接 / 站点 / 安全 / 性能 / 外观 / 数据）
 
 控制台右上角「设置」打开，或直接访问 `/#settings`。服务器配置的**唯一来源**是数据目录下的
 `config.json`（原子写：tmp + fsync + rename），改完立即生效，不需要重启。
@@ -1165,15 +1166,16 @@ mixed 的提升主要来自 range 查询变快（占 25%、原先单次几十毫
 **「保存并应用」成功后页面自动收回编辑器**，结果用底部的提示条说明（改端口这种要换地址访问的情况，
 提示条会多留几秒把新地址读完）。只有**保存失败**才留在页面上 —— 那句错误得贴着出错的输入框看。
 
-### 五个分组
+### 六个分组
 
-设置项按「你在想什么」分成五组，页面顶部一行 Tab 切换；正文限宽 860px 居中（设置项是「标签 - 控件」
+设置项按「你在想什么」分成六组，页面顶部一行 Tab 切换；正文限宽 860px 居中（设置项是「标签 - 控件」
 两列，拉满 1400px 会把两者甩到屏幕两头），内容超长由正文自己滚、底栏的保存按钮始终在位。原来是一条七段长列，找一项得滚两屏，
 而且端口在「网络」、账号密码在「安全」、缓冲池在「内存」、落盘在「落盘节奏」—— 同一件事被拆在三处。
 
 | 组 | 里面有什么 | 为什么放一起 |
 |---|---|---|
 | **连接** | 用户名、密码、控制台端口、PG 开关与端口、当前监听 | 都是「怎么连进来」 |
+| **站点** | 每个站点的端口、可访问的库、默认库、对外/启用、运行状态、临时启停 | 都是「这套代码从哪个门进来」（见「多站点」） |
 | **安全** | 必须密码、控制台远程、PG 远程、远程登录与明文传输的告警 | 都是「暴露面」，告警贴着开关放 |
 | **性能** | 最大并发数、排队上限、缓冲池页数、三条落盘阈值 | 都是吞吐 / 内存 / 延迟的旋钮 |
 | **外观** | 皮肤、字号 | 只影响这台浏览器，不进保存 |
@@ -1185,7 +1187,9 @@ mixed 的提升主要来自 range 查询变快（占 25%、原先单次几十毫
   切 Tab 纹丝不动 —— 否则高度跟着内容走，「外观」到「性能」能差 380px，点一下指针底下的按钮就跑了。
   矮组下方留白，最高的那组装不下时（字号 140% 以上、或窗口很矮）在组内滚动。
   拖过右下角的窗口保留你设的尺寸，双击标题栏复位会重新量。
-- **切组不重新渲染**：在「连接」里改了一半再去看「性能」，回来改动还在（五组 DOM 一次建好，只切显隐）。
+- **切组不重新渲染**：在「连接」里改了一半再去看「性能」，回来改动还在（六组 DOM 一次建好，只切显隐）。
+- **「站点」组里的启停按钮不写配置**：它直接打 `/api/sites`，只改本次进程的监听；
+  写盘的只有「启用」那个勾（跟保存按钮走）。所以「临时停一下」不会顺手改掉你的配置。
 - **底部会写「N 处未保存」**，点 × 或按 Esc 先问一句；保存成功才静默关闭。
 - **输入超范围立刻标红**并把保存按钮置灰（端口 1–65535、缓冲池 0–1048576），不等提交才报错。
 - **远程访问时只能查看**：输入框全部禁用（外观组例外，皮肤/字号是纯本地的），
@@ -2297,15 +2301,17 @@ gid），所以索引完全不用重建 —— 换完文件照样能走索引点
 
 ## JS 应用（`/app/*`）
 
-把 `.js` 放进 `<数据目录>/web/`，它就变成一个接口 —— 不用编译、不用重启、不用注册：
+把 `.js` 放进 `<数据目录>/web/<站点>/`，它就变成一个接口 —— 不用编译、不用重启、不用注册。
+默认站点叫 `default`（控制台就在它上面）：
 
 ```
-<data>/web/index.js          →  GET /app
-<data>/web/api/employees.js  →  GET/POST /app/api/employees
+<data>/web/default/index.js          →  GET  /app
+<data>/web/default/api/employees.js  →  GET/POST /app/api/employees
+<data>/web/blog/api/posts.js         →  8081 端口的 GET /app/api/posts（见「多站点」）
 ```
 
 ```js
-// web/api/employees.js
+// web/default/api/employees.js
 const rows = db.query("select id, name from employees where dept_id = ?", 1);
 const [id, err] = db.try("insert into log (msg) values (?)", "list");
 
@@ -2325,19 +2331,25 @@ Response.Json({ rows: rows });
 - **跨域**：设置页「允许跨域 CORS」开启后，`/app/*` 与 `/wwwroot/*` 都带 CORS 头。
   默认关；`origins` 留空 = 任意来源，带凭据时改为回显来源。预检由服务端直接答 204，
   不执行脚本；**出错响应也带头**（否则浏览器只会报"跨域被拦"，把真正的错藏起来）。
-  只想给个别接口开就不用动配置：写 `<data>/web/cors.json`（脚本零改动），
+  只想给个别接口开就不用动配置：写 `<data>/web/<站点>/cors.json`（脚本零改动），
   或脚本里一句 `Response.Cors("https://a.example.com")`（预检由它自动答完并收场）。
   另外 `Response.End()` 可以随时结束脚本，不用靠 `return` 一层层往外传。
-- **模块**：`require("./lib/util")` + `module.exports`。只能引用 `web/` 内部的相对路径
+- **模块**：`require("./lib/util")` + `module.exports`。只能引用本站点目录内部的相对路径
   （`../` 出去报"模块路径越界"，裸名字报"只支持相对路径"）；模块每次请求重新执行，
   同一请求内只执行一次，循环依赖返回半成品 exports（与 Node 一致）。
-- **宿主 API**：`Request`（Method / Path / Query / Headers / Body / BodyJSON / Int）、
-  `Response`（Json / Text / Ok / Fail / Status / Header / Write）、
-  `db`（query / one / exec / try / insert / insertMany / update / delete / begin）、`console`。
+- **宿主 API**：`Request`（Method / Path / Query / Headers / Body / BodyJSON / Int /
+  Form / Cookie / Cookies / Files / File）、
+  `Response`（Json / Text / Ok / Fail / Status / Header / Write / File / End / Cors）、
+  `db`（query / one / exec / try / insert / insertMany / update / delete / begin / tx /
+  from / table）、`console`。
+- **链式查询**：`db.table.employees.where((e) => e.deptId === 1).orderBy((e) => e.id).page(1, 20)`
+  —— 表名当属性（编辑器能列出来），条件可以是片段、对象或箭头函数；两表用
+  `db.from("topics", "categories").leftJoin((t, c) => t.categoryId === c.id).toList()`。
 - **类型**：`type("employees")` 声明库表类型、`type({...})` 声明自定义形状；
   `as(类型, 值)` 标注并检查 —— 匹配返回原值，**不匹配返回 null**（不抛错）。
   数组只看第一行，`select` 子集算兼容。`type(...)` 写错（表名/类型词）则当场报错。
-- **事务**：`const tx = db.begin()` → `tx.xxx` → `tx.commit()` / `tx.rollback()`。
+- **事务**：自动挡 `db.tx((t) => { … })`（正常返回提交、抛错回滚、返回值透传），
+  或手动挡 `const tx = db.begin()` → `tx.xxx` → `tx.commit()` / `tx.rollback()`。
   脚本结束时还没收尾的事务会**自动回滚并返回 500**（不会悄悄存一半）；
   事务里有一条语句失败就整体作废，此时 `commit()` 直接报错而不是假装成功。
   手写 `BEGIN`/`COMMIT` 会被拒绝（没有句柄就没人负责收尾，锁会漏给下一个请求）。
@@ -2353,7 +2365,7 @@ Response.Json({ rows: rows });
   表级 2PL 意味着慢脚本会占着表锁。
 - **性能**：脚本的语法树按文件 `mtime+size` 缓存，改完保存即生效；
   语法错误不缓存（改好立刻能跑）。`db.insertMany` 每 200 行发一条 insert。
-- **编辑器补全**：启动时在 `<data>/web/` 生成 `gojs.d.ts`，配一个 `jsconfig.json`
+- **编辑器补全**：启动时在每个站点目录生成 `gojs.d.ts`，配一个 `jsconfig.json`
   就有补全与类型检查；完整示例工程见 `docs/gojs 示例工程/`。
 - **看得见**：控制台「更多 → JS 应用」（或 `#jsapp`）列出所有脚本与最近 200 次请求 ——
   哪个接口在报错、哪个慢、刚才请求了什么。数据只存内存，重启清零。
@@ -2362,9 +2374,12 @@ Response.Json({ rows: rows });
   `rows[0].` 直接有列名（从 SQL 推断出来的，不用写注解；推不出来时再用
   `/** @type {GojsSchema["employees"][]} */` 补一行）+ 鼠标停一下看签名与列类型 + 停手 300ms 自动做语法检查，
   `Ctrl+S` 保存后**下次请求即生效**。改脚本只允许本机（远程可看不可改），
-  每次保存前把旧版本备份到 `<data>/.jsapp-backup/`。
-- **发文件**：`Response.File("report.csv")` 发 `wwwroot/` 里的文件（支持 Range）；
+  每次保存前把旧版本备份到 `<data>/.jsapp-backup/<站点>/`。
+- **发文件**：`Response.File("report.csv")` 发本站点 `wwwroot/` 里的文件（支持 Range）；
   `{ download: "报表.csv" }` 变成附件下载。
+- **收文件**：`Request.File("doc")` 拿到 `{ field, filename, size, type, save(路径) }`。
+  **不会自动公开**：`save("wwwroot/uploads/a.png")` 才给公开 URL，`save("files/a.pdf")`
+  是私有（任何 URL 都访问不到）。单文件 16MB。
 
 完整语法与示例见 [docs/gojs 语法与操作手册.md](docs/gojs%20语法与操作手册.md)，
 实现进度见 [docs/gojs 实施任务清单.md](docs/gojs%20实施任务清单.md)。
@@ -2375,13 +2390,12 @@ Response.Json({ rows: rows });
 
 ## 静态文件（`/wwwroot/*`）
 
-页面与资源放在 `<数据目录>/wwwroot/`，按路径直接访问，和接口互不干扰：
+页面与资源放在 `<数据目录>/web/<站点>/wwwroot/`，按路径直接访问，和接口互不干扰：
 
 ```
-<data>/wwwroot/index.html   →  GET /wwwroot/
-<data>/wwwroot/css/app.css  →  GET /wwwroot/css/app.css
-<data>/wwwroot/img/logo.png →  GET /wwwroot/img/logo.png
-<data>/wwwroot/video/a.mp4  →  GET /wwwroot/video/a.mp4
+<data>/web/default/wwwroot/index.html   →  GET /wwwroot/
+<data>/web/default/wwwroot/css/app.css  →  GET /wwwroot/css/app.css
+<data>/web/blog/wwwroot/img/logo.png    →  8081 端口的 GET /wwwroot/img/logo.png
 ```
 
 - 按扩展名给 `Content-Type`：html / css / js / json / svg / png / jpg / webp / ico /
@@ -2390,15 +2404,72 @@ Response.Json({ rows: rows });
 - 目录只找 `index.html`，**不列目录**；`..` / 反斜杠 / 符号链接逃逸一律 403
 - `Cache-Control: no-cache`：改完刷新就是新的，不用清浏览器缓存
 
-一句话分工：**`web/` 里的会被执行，`wwwroot/` 里的只被原样发出去**。
-所以接口放 `web/`，页面和资源放 `wwwroot/`。
+一句话分工：**站点目录里的 `.js` 会被执行，`wwwroot/` 里的只被原样发出去**。
+所以接口放 `<站点>/`，页面和资源放 `<站点>/wwwroot/`。
 
+
+## 多站点（一个进程，多个 HTTP 站点）
+
+一个 `godb.exe` 可以同时跑多个站点：**每个站点一个端口、一套脚本、一套静态资源、
+一组能访问的库**。控制台只在主站点上，其余站点只有 `/app/*` 与 `/wwwroot/*`。
+
+```
+godb-data/
+  config.json
+  web/
+    default/                    ← 主站点（控制台就在它上面）
+      index.js  api/  lib/  cors.json  jsconfig.json  gojs.d.ts
+      wwwroot/                  ← 这个站点的静态文件
+    blog/                       ← 第二个站点
+      api/posts.js
+      wwwroot/index.html
+```
+
+```json
+{
+  "mainSite": "default",
+  "sites": [
+    { "name": "default", "port": 8080, "dbs": ["*"] },
+    { "name": "blog",    "port": 8081, "dbs": ["blog"], "defaultDB": "blog" }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 同时是目录名（`web/<name>/`），`[a-z0-9_]`、不以数字开头；**建好之后不能改名** |
+| `port` | 该站点端口。主站点的这个值跟着 `network.httpPort`（设置页「连接」里的控制台端口） |
+| `remote` | 是否对外监听；主站点跟着 `network.httpRemote` |
+| `dbs` | 允许访问的库，空或 `["*"]` 表示全部 |
+| `defaultDB` | 没带 `?db=` 时用哪个库；空表示全局默认库 |
+| `enabled` | 默认 `true`；`false` 表示启动时不监听 |
+
+在控制台里管：**设置 → 站点**。能看每个站点的端口与运行状态、增删站点、
+**临时停止 / 启动**（只改本次进程的监听，不写配置 —— 重启后按「启用」走）。
+主站点不能停用也不能停止：控制台在它上面。
+
+四条要记住的：
+
+- **老配置不用改**：没有 `sites` 段的配置会自动派生成单个 `default` 站点，端口与监听范围不变。
+- **老目录会自动迁移**：启动时把 `<data>/web/*.js` 与 `<data>/wwwroot/` 搬进 `web/default/`
+  （复制 → 校验 → 删原件，幂等；失败拒绝启动）。手工搬过就不用管。
+- **cookie 按站点分名**：浏览器不区分端口，所以会话与「当前库」记成
+  `godb_sid_<站点>` / `godb_db_<站点>`（主站点保持原名）。否则「在 A 站点切了库，B 站点跟着变」。
+- **站点不是安全边界**：PG 端口仍然是一个端口服务所有库，`dbs` 只是「这个站点的脚本
+  能碰哪些库」，不是授权体系。
+
+某个站点端口被占时，**不会让整次保存失败**：那个站点单独标记为未启动，控制台与其它
+站点照常，设置页会提示「设置已保存；站点 blog 的端口 8081 无法监听：…」。
+
+设计记录（为什么这么切、放弃了哪些方案）见 [docs/godb 多站点设计.md](docs/godb%20多站点设计.md)，
+使用说明见手册 §4.13。
 
 ## 测试
 
 ```bash
-go test ./...            # 423 个用例
-node tools/ui_check.js   # 前端回归：210 条断言，真实点击（约 1 分钟）
+go test ./...            # 826 个用例（go test -list 数出来的测试函数）
+node tools/ui_check.js   # 前端回归：439 条断言，真实点击（约 1 分钟）
+node tools/hint_check.js # 补全/悬停的纯逻辑回归（假 CodeMirror，不开浏览器）
 go test ./db -run XXX -bench . -benchtime=300x   # 锁开销与并发吞吐
 ```
 

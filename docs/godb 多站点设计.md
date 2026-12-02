@@ -1,0 +1,134 @@
+# godb 多站点设计（待确认后实现）
+
+> 目标：**一个进程、多个站点、每个站点一个端口、各自一套脚本与静态资源、各自绑定数据库**。
+> 控制台只在主站点；PG 协议不参与站点划分（仍是一个端口服务所有库）。
+
+## 一、目录布局
+
+```
+<数据目录>/
+  config.json                 全局配置（含 sites[]）
+  catalog.json  tables/  wal.log …    默认库 godb（**保持不变**，不搬进 db/）
+  db/<库名>/                          其它库（不变）
+  web/
+    default/                  默认站点 = 主站点
+      jsconfig.json  gojs.d.ts
+      index.js  api/  lib/
+      wwwroot/                该站点的静态资源
+    blog/                     用户新建的站点（同样结构）
+      api/  wwwroot/
+```
+
+站点根 = `<数据目录>/web/<站点名>/`；静态 = `<站点根>/wwwroot/`；
+上传 `f.save("wwwroot/a.png")` / `f.save("files/a.png")` 都相对**站点根**。
+
+**一次性迁移**（启动时自动，幂等）：
+
+- 若 `<data>/web/default/` 不存在，且 `<data>/web/` 下有脚本或 `jsconfig.json`：
+  建 `default/`，把脚本、`api/`、`lib/`、`jsconfig.json`、`gojs.d.ts` 移进去；
+  再把 `<data>/wwwroot/` 整体移到 `<data>/web/default/wwwroot/`。
+- 迁移前打一行日志说明搬了什么；搬失败就**停止启动**（半搬的状态比不搬更糟）。
+- 已经是新布局则什么都不做。
+
+## 二、配置
+
+```json
+{
+  "network": { "httpPort": 8080, "httpRemote": false, "pgPort": 6432, ... },
+  "sites": [
+    { "name": "default", "port": 8080, "remote": false, "dbs": ["*"], "defaultDB": "" },
+    { "name": "blog",    "port": 8081, "remote": true,  "dbs": ["blog"], "defaultDB": "blog" }
+  ],
+  "mainSite": "default"
+}
+```
+
+| 字段 | 规则 |
+|---|---|
+| `name` | 目录名规则（小写字母/数字/下划线，首字符非数字，≤63），唯一 |
+| `port` | 1~65535，站点间唯一，且不能等于 `pgPort` |
+| `remote` | 与现有 `httpRemote` 同义：false 只监听回环，true 监听 `0.0.0.0` |
+| `dbs` | `["*"]` 表示全部库；否则是允许列表（`?db=` 只能在这里面） |
+| `defaultDB` | 空 = 默认库 `godb`；非空必须在 `dbs` 内 |
+
+**兼容**：没有 `sites` 配置时，自动派生出单站点 `default`（端口/remote 取 `network` 的老字段），
+所以旧 `config.json` 不用改也能起来。
+
+## 三、路由与控制台
+
+| 站点类型 | 挂载 |
+|---|---|
+| 主站点（`mainSite`） | 全部：控制台 SPA、`/api/*`、`/app/*`、`/wwwroot/*`、`/` |
+| 其它站点 | 只有 `/app/*`、`/wwwroot/*`、`/`（该站点 wwwroot 里的 index.html；没有就 404） |
+
+非主站点访问 `/api/*` → **404**（不是 403）：不暴露“这里本来有个控制台”。
+
+## 四、库绑定
+
+`currentDB(r)` 的取值顺序改成：
+
+1. `?db=` —— 必须在站点 `dbs` 允许列表内，否则 **400**：`站点 blog 不能访问库 shop（允许：blog）`
+2. cookie `godb_db_<站点名>` —— 只在主站点生效（副站点没有控制台，不认它）
+3. 站点 `defaultDB`
+4. 全局默认库
+
+**cookie 必须按站点改名**：浏览器 cookie 不区分端口，`godb_sid` / `godb_db`
+在两个站点之间会串。改名后主站点仍可用老名字读取（首次访问时迁移），副站点只用新名字。
+
+## 五、改动清单（文件级）
+
+| 文件 | 改什么 | 量 |
+|---|---|---|
+| `config/config.go` | 新增 `Site`、`Sites []Site`、`MainSite`；`Validate` 加端口唯一/目录名/`dbs`/`defaultDB` 校验；`Default()` 给单站点；`Normalize()` 把老 `network` 派生为单站点 | ~200 |
+| `config/sites.go`（新） | `SiteByName`、`Main()`、`AllowedDBs()`、端口冲突检查 | ~90 |
+| `web/site.go`（新） | `siteOf(r)`（从 context 取，缺省主站点）、`siteRoot(r)`、`siteStaticRoot(r)` | ~80 |
+| `web/server.go` | `Routes()` 拆成 `mainRoutes()` / `siteRoutes(site)`；`Handler()` 用主站点；`currentDB` 走站点允许列表 | ~120 |
+| `web/jsapp.go` 等 10 处 | `s.dataRoot()` → `s.siteRoot(r)`；上传/静态/脚本根全部按站点 | ~60（机械） |
+| `netsrv/server.go` | `httpSrv` → `httpSrvs map[string]*http.Server`、`httpLns map[string][]net.Listener`；`Apply` 逐站点 rebind，**部分成功要报告** | ~300 |
+| `main.go` | 启动时为每个站点建 handler；启动页与日志按站点打印端口 | ~80 |
+| `web/config.go` | 保存配置时 `sites` 一起校验；Apply 失败按站点回滚 | ~80 |
+| 前端 `app.js` / `index.html` | 设置页「站点」分组：名字/端口/remote/允许库（主站点可改，副站点无控制台） | ~350 |
+| `docs/*` | 手册新增「多站点」一节；README 目录说明 | ~120 |
+| 测试 | 配置校验、迁移、路由隔离、库越权、静态隔离、多端口启动 | ~400 |
+
+**合计**：Go ~1000 行 + 前端 ~350 + 测试 ~400。
+
+## 六、错误口径（原文进实现，测试逐条断言）
+
+| 情况 | 报错 |
+|---|---|
+| 站点目录不存在 | `站点 blog 的目录不存在：<数据目录>/web/blog（放一个 index.js 即可）` |
+| 端口重复 | `站点 a 和 b 用了同一个端口 8081` |
+| 端口被占 | `站点 blog 的端口 8081 已被占用：listen tcp 127.0.0.1:8081: bind: ...` |
+| `defaultDB` 不在 `dbs` | `站点 blog 的 defaultDB "shop" 不在允许列表 [blog] 里` |
+| 访问未授权库 | `站点 blog 不能访问库 shop（允许：blog）` |
+| 站点名非法 | `站点名只能用小写字母、数字、下划线，且不能以数字开头：Blog-1` |
+| 非主站点访问控制台 API | 404（日志记一条 `[site:blog] /api/... 403→404`） |
+
+## 七、测试矩阵
+
+| 类 | 用例 |
+|---|---|
+| 配置 | 老配置无 `sites` → 派生单站点；端口重复/等于 pgPort → 拒绝；`defaultDB` 越界 → 拒绝 |
+| 迁移 | 老布局 `web/index.js` + `wwwroot/` → 自动进 `web/default/`；再启动一次不重复搬 |
+| 路由 | 主站点 `/api/config` 200；副站点 `/api/config` **404**；副站点 `/app/x`、`/wwwroot/a.png` 正常 |
+| 隔离 | 两个站点各有 `api/x.js`，返回各自内容；静态各取各自 `wwwroot` |
+| 库 | 副站点 `?db=blog` 200；`?db=shop` 400；cookie 切库在副站点无效 |
+| 监听 | 两站点各起一个端口；B 端口被占时 A 仍可用，`State()` 里 B 标记失败 |
+| 热改 | 改 B 端口 → 旧端口关、新端口开；新端口占用 → B 回滚旧端口 |
+
+## 八、分期
+
+| 期 | 内容 | 可否独立上线 |
+|---|---|---|
+| **P1** | 目录布局 + 迁移 + 配置（含校验）+ 路由隔离 + 库绑定（单端口也能跑，先用 `sites[0]`） | 可 |
+| **P2** | `netsrv` 多监听器 + 启动/热改/部分成功 | 可（P1 之后） |
+| **P3** | 设置页「站点」分组 + 站点列表展示 | 可（纯前端） |
+
+## 九、风险
+
+1. **cookie 串站**（最高）：不区分端口 → 必须按站点改名；改名前后的兼容要想清楚。
+2. **迁移是破坏性的**：搬目录一旦中途失败，脚本就散在两处。方案：先复制到 `default/` 并校验，再删原文件；失败保留原样并拒绝启动。
+3. **部分成功**：B 站点起不来时进程仍然服务 A，但用户可能以为“保存成功了”。设置页必须显示每个站点的实际状态。
+4. **控制台攻击面**：副站点绝不能挂 `/api/*`，包括 `/api/jsapp/run`（那等于执行任意代码）。
+5. **PG 不参与**：一个 PG 端口仍能看到所有库，`?db=` 的限制只作用于 HTTP 脚本；文档要写明，否则会以为“站点=隔离”。

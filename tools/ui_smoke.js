@@ -131,8 +131,8 @@ async function segOverview(cdp) {
     ['概览', '数据库管理', '工作台', '监控', '模型图', '站点管理', '设置'].every(k => nav.items.includes(k)),
     nav.items.join(' / ').slice(0, 80));
   check('左树：监控不展开子项（避免十个节点）', !nav.items.includes('空间地图'), nav.items.join(' / ').slice(0, 80));
-  check('左树：总览时让位（满宽）', nav.shown === false && nav.pad === '0px',
-    'display=' + (nav.shown ? '可���' : '隐藏') + ' · padding=' + nav.pad);
+  check('左树：总览时也常驻', nav.shown === true && nav.pad === '196px',
+    'display=' + (nav.shown ? '可见' : '隐藏') + ' · padding=' + nav.pad);
 }
 
 async function segJsapp(cdp) {

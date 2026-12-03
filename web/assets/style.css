@@ -8363,3 +8363,8 @@ body[data-nav="off"] .mon { left: 0; }
 .home-top .home-more + .home-more { margin-left: 6px; }
 /* 第一个入口要和左边的时钟拉开，否则贴着时间像它的单位 */
 .home-top #btnHomeToWork { margin-left: 14px; }
+
+/* 总览也是 fixed 全宽，body 的 padding 推不动它 —— 树常驻之后必须自己让出
+   左边这 196px，否则内容整块压在树上（右边还会溢出被裁）。 */
+.home { left: var(--sidenav-w); }
+body[data-nav="off"] .home { left: 0; }

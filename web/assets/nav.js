@@ -96,9 +96,9 @@
 
   function sync() {
     const cur = currentId();
-    // 总览（大屏）、模型图（画布）、编辑页都要满宽：树占 196px，
-    // 模型图上屏幕就是画布，少这 196 会挤掉右侧列，坐标也全得重算。
-    const show = cur !== 'home' && cur !== 'er' && !vis('jsfilePanel');
+    // 树默认常驻（总览也显示）；只有两处让位：
+    // 模型图（屏幕就是画布，少 196 会挤掉右侧列）和编辑页（编辑器要宽度）。
+    const show = cur !== 'er' && !vis('jsfilePanel');
     const want = show ? 'on' : 'off';
     if (document.body.dataset.nav !== want) document.body.dataset.nav = want;
 

@@ -1001,17 +1001,10 @@ try {
 <!-- JS 应用：web/ 下有哪些脚本、各自被调了多少次、最近发生了什么。
      只读页 —— 脚本的编辑在外部编辑器里做，改完保存下次请求即生效。 -->
 <section id="jsappPanel" class="mon set-page hidden" aria-label="站点管理">
-  <div class="mon-head">
-    <div class="mon-title">
-      站点管理
-      <span class="mon-db" id="jsappDB">godb</span>
-      <span class="mon-updated" id="jsappRoot">脚本目录：&lt;数据目录&gt;/web/&lt;站点&gt;/</span>
-    </div>
-    <div class="mon-head-actions">
-      <button id="btnJSAppClear" class="btn btn-sm" title="清空统计（不影响脚本）">清空统计</button>
-      <button id="btnJSAppClose" class="icon-btn" title="关闭（Esc）">×</button>
-    </div>
-  </div>
+  <!-- 这里原来有一条标题栏（站点管理 / 库名 / 脚本目录 / 清空统计 / 关闭）。
+     四样里三样别处都有：左树已经是高亮的「站点管理」，库名在顶栏下拉，
+     脚本目录只有调试时才看。只留「清空统计」，挪到总览的站点表头上。 -->
+
   <!-- 概览是仪表盘：宽屏、不跟设置页的 860 限宽。脚本多了以后，
        窄的一列会把卡片挤成一条竖线，反而更难看清。 -->
   <!-- IIS 式布局：左边站点树（站点 → 文件），右边是选中站点的内容。

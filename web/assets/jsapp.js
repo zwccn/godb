@@ -153,8 +153,7 @@ async function openJSApp() {
   jsappPanel.classList.remove('hidden');
   jsfilePanel.classList.add('hidden');
   syncTopNav();
-  document.getElementById('jsappDB').textContent =
-    (document.getElementById('dbSelect') || {}).value || 'godb';
+  // 标题栏删了，这几处可能为空，别让它把整个渲染带崩
   jsappBody.innerHTML = '';
   jsappBody.appendChild(el('div', 'set-hint', '加载中…'));
   try {
@@ -560,6 +559,14 @@ function renderSitesOverview(body) {
   const title = el('div', 'jsa-scripts-title', '站点');
   title.appendChild(el('span', 'jsa-scripts-n', ' · ' + jsaSites.length + ' 个'));
   hd.appendChild(title);
+
+  // 统计的重置入口跟着统计走（原来在页面标题栏里）
+  const clear = el('button', 'btn btn-sm', '清空统计');
+  clear.type = 'button';
+  clear.title = '清空运行统计（不影响脚本）';
+  clear.addEventListener('click', () => resetJsStats());
+  hd.appendChild(clear);
+
   wrap.appendChild(hd);
 
   const list = el('div', 'jsa-scripts-body');
@@ -819,7 +826,7 @@ function renderJSApp(d) {
   // 带上「当前站点 · 地址」：脚本目录是 <数据目录>/web/<站点>/，只写路径看不出
   // 用的是哪个站点、跑在哪个端口 —— 这两件事恰恰是最常要确认的。
   const rootEl = document.getElementById('jsappRoot');
-  rootEl.textContent = '脚本目录：' + (d.webRoot || '未知');
+  if (rootEl) rootEl.textContent = '脚本目录：' + (d.webRoot || '未知');
   api('/api/sites').then(sd => {
     const sites = (sd && sd.sites) || [];
     const port = String(location.port || (location.protocol === 'https:' ? '443' : '80'));
@@ -1846,15 +1853,19 @@ function jswNodeMenu(ev, path, isDir) {
 /* ---- 按钮接线 ---- */
 
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
-document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
+// 标题栏连同关闭按钮一起去掉了（Esc 仍可关闭）。这里原来那行直接
+// getElementById(...).addEventListener，元素一删就抛错 —— 而且是文件末尾，
+// 后面的深链调用跟着一起没了，表现是 #jsapp 打开后停在上一页。
 document.getElementById('btnJSFileBack').addEventListener('click', () => {
   document.getElementById('btnJSFileClose').click();
 });
-document.getElementById('btnJSAppClear').addEventListener('click', async () => {
+// 清空统计：原来在标题栏，现在挂在「全部站点」的站点表头上
+async function resetJsStats() {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
   await jsaApi('/api/jsapp', { action: 'reset' });
   openJSApp();
-});
+}
+window.resetJsStats = resetJsStats;
 
 document.getElementById('btnJSFileClose').addEventListener('click', closeWorkspace);
 document.getElementById('btnJSFileSave').addEventListener('click', () => {

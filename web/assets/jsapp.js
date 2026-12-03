@@ -146,6 +146,9 @@ let jsappData = null;
 async function openJSApp() {
   if (window.closeHomeIfOpen) window.closeHomeIfOpen();
   toggleMonitor(false);
+  // 每次进来重画：不清的话旧的 KPI 和趋势图会留在上面，又叠一层
+  document.getElementById('jsappBody').textContent = '';
+  window.__jsaStatsNodes = null;
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsappPanel.classList.remove('hidden');
   jsfilePanel.classList.add('hidden');
@@ -549,6 +552,11 @@ function renderSiteHome(body, d) {
       if (sd && sd.sites) { jsaSites = sd.sites; jsaPaint(); }
     } catch (e) { /* 拉不到就保持现状 */ }
   };
+
+  /* 先清掉上一份：这个函数会被三条路径调用（打开页面、点左树切站点、
+     改完端口刷新），清理只写在 jsaPaint 里就会漏 —— 打开页面后再点一下
+     站点，屏幕上就并排出现两个同名站点。放这儿是幂等的，谁调都不会重复。 */
+  body.querySelectorAll('.jsa-home').forEach((n) => n.remove());
 
   const box = el('div', 'jsa-home');
 

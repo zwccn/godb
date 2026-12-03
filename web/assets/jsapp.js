@@ -1870,6 +1870,10 @@ async function jswRun(path) {
     };
     out.textContent = prettyRunBody(raw);
     jswShowRunView(isHtml ? 'preview' : 'source', form);
+    // 只有真能渲染成网页的响应才给「浏览器」这个选择；JSON / 纯文本切过去
+    // 还是同一段内容，那个按钮只会让人以为坏了。
+    // 必须放在 jswShowRunView 之后 —— 那个函数会无条件把按钮显示出来。
+    if (viewBtn) viewBtn.classList.toggle('hidden', !isHtml);
     // 切到「试运行」而不是「输出」：预览（iframe）在试运行面板里，
     // 切到输出只能看到一段文本，预览白做了。
     jswSetPanel('output');

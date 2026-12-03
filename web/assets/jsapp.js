@@ -355,6 +355,9 @@ function jsaPaint() {
      没有「blog 站点的调用次数」这种口径。所以切到别的站点时不能拿当前的数字
      冒充它 —— 那比不显示更糟。这里换成一句说明 + 它自己的脚本数。 */
   const cur = jsaSelSite();
+  // 工作台：左栏站点列表 + 右边该站点的内容；概览：全宽，不带左栏
+  const navEl = document.getElementById('jsaNav');
+  if (navEl) navEl.classList.toggle('off', !cur.name);
   const stat = body.querySelector('.jsa-stats');
   if (stat) {
     // 统计是所有站点合计的：只在「全部站点」这一层显示。
@@ -1941,6 +1944,14 @@ window.jsappSite = () => jsaSel || '';
 // 左树点「站点管理」：回到全部站点（不落在某个站点上）
 window.openJSAppOverview = async () => {
   jsaSel = '';
+  await openJSApp();
+};
+// 工作台：左栏列出所有站点，右边先给控制台那个站点（当前端口，找不到就主站点）
+window.openJSAppWork = async () => {
+  const port = String(location.port || '80');
+  const first = jsaSites.find(x => String(x.port) === port)
+    || jsaSites.find(x => x.main) || jsaSites[0];
+  jsaSel = first ? first.name : '';
   await openJSApp();
 };
 // 概览数据挂到 window 上：回归脚本要拿它核对"卡片数 = 脚本数"，

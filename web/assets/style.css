@@ -8026,8 +8026,10 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   display: flex;
 }
 .jsa-nav {
-  /* 站点列表已经搬到全局左树（连接树），这里再放一条就是两个站点列表。 */
-  display: none;
+  /* 「工作台」视图里它是左侧站点列表；「概览」时用 .off 收起来
+     （概览本身就是一张全宽的站点表，再挂一列就重复了）。 */
+  display: flex;
+  flex-direction: column;
   flex: 0 0 auto;
   width: 238px;
   min-height: 0;
@@ -8524,3 +8526,6 @@ body[data-nav="off"] .er { left: 0; }
   color: var(--accent);
   opacity: .8;
 }
+
+/* 概览视图：不要左侧站点列表（那一页自己就是站点表） */
+.jsa-nav.off { display: none; }

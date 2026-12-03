@@ -58,6 +58,11 @@
       title: '全部站点与运行统计',
       run: () => window.openJSAppOverview && window.openJSAppOverview(),
     }));
+    sub.appendChild(item('工作台', {
+      id: 'jswork',
+      title: '左边站点列表，右边该站点的内容',
+      run: () => window.openJSAppWork && window.openJSAppWork(),
+    }));
     if (!list.length) {
       sub.appendChild(item('（没有站点）', { add: true, run: () => {} }));
     }

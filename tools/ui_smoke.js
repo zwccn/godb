@@ -218,6 +218,15 @@ async function segJsapp(cdp) {
   check('站点页：不铺脚本表、头部有内容管理按钮', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
   check('站点页：不显示全局统计（避免误读成这个站点的调用数）', d2.statsHidden === true);
 
+  // 工作台：左栏站点列表 + 右边站点内容
+  const siteWk = await cdp.eval(`({
+    navShown: (() => { const n = document.getElementById('jsaNav'); return !!n && !n.classList.contains('off'); })(),
+    navSites: document.querySelectorAll('#jsaNav .jsa-site').length,
+    content: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+  })`);
+  check('站点管理工作台：左边站点列表 + 右边站点内容',
+    siteWk.navShown === true && siteWk.navSites >= 2 && /default/.test(siteWk.content), JSON.stringify(siteWk));
+
   // 点铅笔 → 编辑页
   await cdp.eval(`document.querySelector('.jsa-editbtn[aria-label="内容管理"]').click()`);
   const opened = await waitFor(cdp,

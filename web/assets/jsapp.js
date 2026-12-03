@@ -1104,15 +1104,21 @@ function jswRenderTree() {
        静态   —— 原样发给浏览器，访问 /<路径>
      混在一棵树里最容易问「为什么我改了 html 页面没变」—— 因为那压根不是脚本。
      分两段，标题就写清楚谁执行。 */
+  // 每段 = 标题 + 自己的滚动区；两段各占一半高度
   const section = (title, hint) => {
+    const group = el('div', 'jsw-group');
     const sec = el('div', 'jsw-sec');
     sec.appendChild(el('div', 'jsw-sec-title', title));
     sec.appendChild(el('div', 'jsw-sec-hint', hint));
-    box.appendChild(sec);
-    return sec;
+    group.appendChild(sec);
+    const list = el('div', 'jsw-group-list');
+    group.appendChild(list);
+    box.appendChild(group);
+    return list;
   };
 
-  const walk = (node, depth) => {
+  const walk = (node, depth, target) => {
+    const host = target || box;
     const pad = 8 + depth * 12;
     for (const kid of node.kids) {
       const row = el('div', 'jsw-node jsw-dir');
@@ -1132,8 +1138,8 @@ function jswRenderTree() {
         ev.stopPropagation();
         jswNodeMenu(ev, kid.path, true);
       });
-      box.appendChild(row);
-      if (open) walk(kid, depth + 1);
+      host.appendChild(row);
+      if (open) walk(kid, depth + 1, host);
     }
     for (const f of node.files) {
       const tab = jswTab(f.path);
@@ -1162,23 +1168,22 @@ function jswRenderTree() {
         ev.stopPropagation();
         jswNodeMenu(ev, f.path, false);
       });
-      box.appendChild(row);
+      host.appendChild(row);
     }
   };
 
-  section('脚本', '服务端执行 · 访问 /app/ 下的路径');
-  const root = buildTree(jsw.scripts, jsw.dirs);
-  walk(root, 0);
+  const scriptList = section('脚本', '服务端执行 · 访问 /app/ 下的路径');
+  walk(buildTree(jsw.scripts, jsw.dirs), 0, scriptList);
   if (!jsw.scripts.length && !jsw.dirs.length) {
-    box.appendChild(el('div', 'jsa-empty', '还没有脚本。右上角 + 新建一个。'));
+    scriptList.appendChild(el('div', 'jsa-empty', '还没有脚本。右上角 + 新建一个。'));
   }
 
   const statics = jsw.statics || [];
-  section('静态文件', '原样发给浏览器 · 访问 /wwwroot/ 下的路径（/ 默认给 index.html）');
+  const staticList = section('静态文件', '原样发给浏览器 · 访问 /wwwroot/ 下的路径（/ 默认给 index.html）');
   if (statics.length) {
-    walk(buildTree(statics, staticDirs(statics)), 0);
+    walk(buildTree(statics, staticDirs(statics)), 0, staticList);
   } else {
-    box.appendChild(el('div', 'jsa-empty', '还没有静态文件（放一个 index.html 就是站点首页）。'));
+    staticList.appendChild(el('div', 'jsa-empty', '还没有静态文件（放一个 index.html 就是站点首页）。'));
   }
   // 侧栏只有 232px：字写长了会折成两行，反而看不清
   jswEl.sideFoot.textContent = jsw.scripts.length + ' 脚本'
@@ -1354,7 +1359,9 @@ async function jswOpen(path) {
   tab.loading = false;
 
   jswActivate(tab.path);
-  if (d.error) {
+  // 只有 .js 才有"语法错误"这回事：后端对 HTML/CSS 也会尝试按 JS 解析，
+  // 报出来的 "意外的 <" 是假错，别摆到问题面板上吓人。
+  if (d.error && /\.js$/.test(tab.path)) {
     jswMarkError(tab, d.error.line);
     jswSetPanel('problems');
   }
@@ -1459,6 +1466,7 @@ function jswMarkError(tab, line) {
 async function jswCheck(path) {
   const tab = jswTab(path);
   if (!tab || !tab.cm || !tab.canEdit || tab.loading) return;
+  if (!/\.js$/.test(tab.path)) return; // 静态文件不跑脚本检查
   let r;
   try {
     r = await jsaApi('/api/jsapp/check', { path: tab.path, content: tab.cm.getValue() });

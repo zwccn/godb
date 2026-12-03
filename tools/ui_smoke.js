@@ -1,0 +1,237 @@
+// 快速冒烟：只验「这次改动的那一块」，日常用这个；提交前再跑全量 ui_check.js。
+//
+//   node tools/ui_smoke.js            # 默认跑 all（约 20 秒）
+//   node tools/ui_smoke.js jsapp      # 只跑 JS 应用段（约 6 秒）
+//   node tools/ui_smoke.js overview,settings
+//
+// 为什么不给 ui_check.js 加 --only：那个脚本是 7000 行线性流程，几百个变量
+// 跨段共用（cdp / home / results …），把某段包进函数会立刻打破作用域；
+// 靠「跳过时让原语空转」又会被大量 `const x = await cdp.eval(...)` 的返回值
+// 引爆。与其动大手术，不如单独一条短路径 —— 它的职责就是快。
+const { spawn } = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const PORT = 9477;
+const BASE = 'http://127.0.0.1:8080/?theme=steel';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function get(path) {
+  return new Promise((res, rej) => {
+    http.get({ host: '127.0.0.1', port: PORT, path }, r => {
+      let b = '';
+      r.on('data', d => (b += d));
+      r.on('end', () => res(JSON.parse(b)));
+    }).on('error', rej);
+  });
+}
+
+async function waitPort() {
+  for (let i = 0; i < 60; i++) {
+    try { return await get('/json/version'); } catch (e) { await sleep(200); }
+  }
+  throw new Error('Chrome 没起来（端口 ' + PORT + '）');
+}
+
+async function connect(wsUrl) {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0;
+    const waiters = new Map();
+    ws.onmessage = ev => {
+      const m = JSON.parse(ev.data);
+      const w = waiters.get(m.id);
+      if (!w) return;
+      waiters.delete(m.id);
+      m.error ? w.rej(new Error(m.error.message)) : w.res(m.result);
+    };
+    ws.onopen = () => {
+      const send = (method, params) => new Promise((r, j) => {
+        const i = ++id;
+        waiters.set(i, { res: r, rej: j });
+        ws.send(JSON.stringify({ id: i, method, params: params || {} }));
+      });
+      const evalJs = async expr => {
+        const r = await send('Runtime.evaluate', {
+          expression: expr, awaitPromise: true, returnByValue: true,
+        });
+        if (r.exceptionDetails) {
+          throw new Error((r.exceptionDetails.exception || {}).description || r.exceptionDetails.text || 'eval 抛错');
+        }
+        return r.result && r.result.value;
+      };
+      res({ send, eval: evalJs, close: () => ws.close() });
+    };
+    ws.onerror = () => rej(new Error('WebSocket 连接失败'));
+  });
+}
+
+let pass = 0, fail = 0;
+const fails = [];
+function check(name, cond, detail) {
+  if (cond) { pass++; console.log('  PASS  ' + name + (detail ? '  ' + detail : '')); }
+  else { fail++; fails.push(name); console.log('  FAIL  ' + name + '  ' + (detail || '')); }
+}
+
+async function waitFor(cdp, cond, label, timeout = 6000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    let v = null;
+    try { v = await cdp.eval(cond); } catch (e) { v = null; }
+    if (v) return v;
+    if (Date.now() >= deadline) { console.log('      （等不到「' + label + '」）'); return null; }
+    await sleep(50);
+  }
+}
+
+async function go(cdp, hash) {
+  // 只改 #hash 浏览器不会重新加载，页面里「按 hash 打开某视图」就不会触发 ——
+  // 加一个随机查询串，保证每次都是真加载。
+  await cdp.send('Page.navigate', { url: BASE + '&_=' + Date.now() + hash });
+  await sleep(300);
+  await waitFor(cdp, `document.readyState === 'complete'`, '页面加载');
+}
+
+/* ---------- 各段 ---------- */
+
+async function segOverview(cdp) {
+  console.log('\n[总览]');
+  await go(cdp, '');
+  await waitFor(cdp, `document.querySelectorAll('.home-chart').length >= 2`, '两张走势图');
+  const d = await cdp.eval(`(() => {
+    const charts = [...document.querySelectorAll('.home-chart')];
+    const score = document.querySelector('.home-score');
+    const gauge = score && score.querySelector('.hs-gauge');
+    return {
+      charts: charts.length,
+      inCard: !!(score && score.closest('.home-chart')),
+      gaugeW: gauge ? Math.round(gauge.getBoundingClientRect().width) : 0,
+      kpis: document.querySelectorAll('.home-kpi').length,
+      heroMid: document.querySelectorAll('.hero-mid').length,
+    };
+  })()`);
+  check('总览：两张走势图（健康分 + 请求）', d.charts === 2, d.charts + ' 张');
+  check('总览：健康球在健康分卡里（不是单独一块）', d.inCard === true);
+  check('总览：健康球 ≈140px', d.gaugeW >= 130 && d.gaugeW <= 160, d.gaugeW + 'px');
+  check('总览：三个 KPI 在', d.kpis === 3, d.kpis + ' 个');
+  check('总览：hero 中间那列已撤', d.heroMid === 0);
+}
+
+async function segJsapp(cdp) {
+  console.log('\n[JS 应用]');
+  await go(cdp, '#jsapp');
+  await waitFor(cdp, `document.querySelectorAll('#jsaNav .jsa-site').length >= 1`, '左栏站点');
+  const d = await cdp.eval(`(() => {
+    const nav = document.getElementById('jsaNav');
+    const cards = [...document.querySelectorAll('.jsa-home .jsa-card')];
+    const card = k => cards.find(c => (c.querySelector('.jsa-card-k') || {}).textContent === k) || {};
+    return {
+      sites: [...nav.querySelectorAll('.jsa-site .jsa-site-nm')].map(x => x.textContent.trim()),
+      filesInNav: nav.querySelectorAll('.jsa-file').length,
+      cards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
+      contentLink: !!card('内容').classList && card('内容').classList.contains('jsa-card-link'),
+      hasTable: !!document.querySelector('.jsa-ctable'),
+      workspaceBtn: !!document.getElementById('btnJSAppWorkspace'),
+      siteBtn: !!document.getElementById('btnJSAppSites'),
+    };
+  })()`);
+  check('JS 应用：左栏列出站点', d.sites.length >= 1, d.sites.join(' / '));
+  check('JS 应用：左栏不再挂文件', d.filesInNav === 0, d.filesInNav + ' 个');
+  check('JS 应用：功能卡齐（端口/访问范围/内容/SSL）',
+    ['端口', '访问范围', '内容', 'SSL / HTTPS'].every(k => d.cards.includes(k)), d.cards.join(' · '));
+  check('JS 应用：「内容」卡可点', d.contentLink === true);
+  check('JS 应用：主页不再直接摊脚本表', d.hasTable === false);
+  check('JS 应用：顶部没有「工作区」「站点」按钮', !d.workspaceBtn && !d.siteBtn);
+
+  // 点内容卡 → 编辑页
+  await cdp.eval(`document.querySelector('.jsa-card-link').click()`);
+  const opened = await waitFor(cdp,
+    `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
+  await waitFor(cdp, `document.getElementById('jswTree') && document.getElementById('jswTree').children.length >= 1`,
+    '文件树', 5000);
+  const ed = await cdp.eval(`(() => ({
+    tree: document.getElementById('jswTree') ? document.getElementById('jswTree').children.length : 0,
+    tabs: document.querySelectorAll('.jsw-tab').length,
+    title: (document.querySelector('#jsfilePanel .mon-title') || {}).textContent || '',
+    back: !!document.getElementById('btnJSFileBack'),
+  }))()`);
+  check('JS 应用：点「内容」进入编辑页', !!opened);
+  check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
+  check('JS 应用：编辑页标题是「编辑」且有「← 站点」', /编辑/.test(ed.title) && ed.back === true);
+  await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
+  await sleep(200);
+}
+
+async function segMonitor(cdp) {
+  console.log('\n[监控]');
+  await go(cdp, '#monitor');
+  await waitFor(cdp, `!document.getElementById('monPanel').classList.contains('hidden')`, '监控页');
+  const d = await cdp.eval(`(() => ({
+    tabs: [...document.querySelectorAll('.mon-tab')].map(t => t.textContent.trim()),
+    overflow: getComputedStyle(document.getElementById('monBody')).overflow,
+    h: Math.round(document.getElementById('monBody').getBoundingClientRect().height),
+  }))()`);
+  check('监控：诊断页签在（慢 SQL / 慢事务 / 锁明细）',
+    d.tabs.length >= 3 && d.tabs.some(t => /慢 SQL/.test(t)), d.tabs.join(' / '));
+  check('监控：正文容器有高度（不是塌成 0）', d.h > 200, d.h + 'px');
+}
+
+async function segSettings(cdp) {
+  console.log('\n[设置]');
+  await go(cdp, '#settings');
+  await waitFor(cdp, `document.querySelectorAll('.set-tab').length >= 1`, '设置页');
+  const d = await cdp.eval(`(() => ({
+    tabs: [...document.querySelectorAll('.set-tab')].map(t => t.textContent.trim()),
+    panes: document.querySelectorAll('.set-pane').length,
+  }))()`);
+  check('设置：五组页签（连接/安全/性能/外观/数据）',
+    d.tabs.join('/') === '连接/安全/性能/外观/数据', d.tabs.join('/'));
+  check('设置：站点页签已移出', !d.tabs.includes('站点'));
+}
+
+/* ---------- 主流程 ---------- */
+
+(async () => {
+  const only = (process.argv[2] || 'all').split(',').map(s => s.trim()).filter(Boolean);
+  const want = seg => only.includes('all') || only.includes(seg);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'godb-smoke-'));
+  const chrome = spawn(CHROME, [
+    '--headless=new', '--disable-gpu', '--hide-scrollbars',
+    '--window-size=1500,950',
+    '--remote-debugging-port=' + PORT,
+    '--user-data-dir=' + dir,
+    'about:blank',
+  ], { stdio: 'ignore' });
+
+  const t0 = Date.now();
+  try {
+    await waitPort();
+    const tabs = await get('/json/list');
+    const page = tabs.find(t => t.type === 'page');
+    const cdp = await connect(page.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+
+    if (want('overview')) await segOverview(cdp);
+    if (want('jsapp')) await segJsapp(cdp);
+    if (want('monitor')) await segMonitor(cdp);
+    if (want('settings')) await segSettings(cdp);
+
+    cdp.close();
+  } catch (e) {
+    console.log('\n脚本出错: ' + e.message);
+    fail++;
+  } finally {
+    try { chrome.kill(); } catch (e) { /* 忽略 */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
+  }
+
+  const sec = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log('\n' + pass + '/' + (pass + fail) + ' 通过 · ' + sec + 's' + (only.includes('all') ? '' : ' · segments: ' + only.join(',')));
+  if (fail) { console.log('失败: ' + fails.join(' | ')); process.exitCode = 1; }
+})();

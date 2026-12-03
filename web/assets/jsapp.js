@@ -582,11 +582,16 @@ function renderSiteHome(body, d) {
   cCont.appendChild(el('div', 'jsa-card-k', '内容'));
   cCont.appendChild(el('div', 'jsa-card-v', (cur.scripts || 0) + ' 个脚本'));
   cCont.appendChild(el('div', 'jsa-card-sub',
-    isHome ? '点这里进入编辑 →' : '先在它自己的控制台里打开'));
-  if (isHome) {
-    cCont.title = '进入编辑页：左边文件列表，右边编辑器';
-    cCont.addEventListener('click', () => openWorkspace(''));
-  }
+    isHome ? '点这里进入编辑 →' : '点这里到它自己的控制台编辑 →'));
+  // 文件读写是按端口认站点的：在 8080 上打开编辑页只会看到 8080 那套脚本。
+  // 所以非当前站点的「内容」是**跳过去**，不是在本页打开 —— 宁可换一次页面，
+  // 也不能让你以为在看 blog 的脚本、实际动的是 default 的。
+  cCont.title = isHome ? '进入编辑页：左边文件列表，右边编辑器'
+    : '打开 ' + (cur.addr || '') + ' 的编辑页';
+  cCont.addEventListener('click', () => {
+    if (isHome) openWorkspace('');
+    else location.href = location.protocol + '//' + cur.addr + '/#edit';
+  });
   grid.appendChild(cCont);
 
   // SSL
@@ -638,10 +643,8 @@ function renderJSApp(d) {
     const sites = (sd && sd.sites) || [];
     const port = String(location.port || (location.protocol === 'https:' ? '443' : '80'));
     const cur = sites.find(x => String(x.port) === port) || sites.find(x => x.main) || {};
-    if (cur.name) {
-      rootEl.textContent = '站点 ' + cur.name + ' · ' + (cur.addr || '?')
-        + ' · 脚本目录 ' + (d.webRoot || '未知');
-    }
+    // 站点名与端口在右边抬头里已经有了，副标题只留脚本目录 ——
+    // 那是这行唯一别处看不到的信息（文件到底躺在哪个磁盘目录）。
     jsaSites = sites;
     jsaData = d;
     // 首次进来默认选当前端口对应的站点（当前端口找不到就退回主站点）
@@ -777,24 +780,13 @@ function askConfirm(opt) {
   });
 }
 
-// openWorkspace 是"进工作区"的统一入口：可选带一个要打开的文件。
+// openWorkspace 是「进编辑页」的统一入口：可选带一个要打开的文件。
 //
-// 从概览进来时先确认一句：工作区里改的是**线上正在跑的代码**，保存就生效。
-// 只在这一层拦（工作区内部切文件不再问）—— 每次开文件都弹一遍就成噪音了。
+// 原来这里先弹一句「进入工作区」确认。入口收敛成站点主页的「内容」卡之后，
+// 点它就是明确的「我要改脚本」，再确认一次是重复劳动；文案还叫「工作区」，
+// 只会让人以为还有另一个工作区。提醒的价值（保存即生效）留在编辑页里，
+// 不用每次拦一道。
 async function openWorkspace(path) {
-  if (jswEl.panel.classList.contains('hidden')) {
-    const ok = await askConfirm({
-      title: '进入工作区',
-      desc: '这里改的是正在运行的脚本。',
-      lines: [
-        '保存后立即生效，正在服务的接口下一个请求就用新代码，不用重启。',
-        '保存前会自动备份上一版（.jsapp-backup）；删除会进回收站（.jsapp-trash），能捞回来。',
-      ],
-      okText: '进入工作区',
-      cancelText: '先不进',
-    });
-    if (!ok) return;
-  }
   toggleMonitor(false);
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsappPanel.classList.add('hidden');
@@ -1663,74 +1655,11 @@ function jswNodeMenu(ev, path, isDir) {
 
 /* ---- 按钮接线 ---- */
 
-/* ---- 站点：一个端口一套脚本 ----
-   配置的入口本来只在「设置 → 站点」里，从 JS 应用这一侧既看不到当前跑在哪个站点，
-   也不知道还有哪些站点、端口是多少 —— 配了 8081 却找不到地方改，就成了「功能没做」。
-   这里只做**看得见 + 能过去**：列站点、点开、跳设置。真正的编辑仍在设置页（那边还要
-   校验端口冲突、库白名单、启停，重复一套只会两处不一致）。 */
-async function jsaOpenSites() {
-  const menu = document.getElementById('jsappSiteMenu');
-  const btn = document.getElementById('btnJSAppSites');
-  if (!menu || !btn) return;
-  if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; }
-
-  let d = null;
-  try { d = await api('/api/sites'); } catch (e) { toast('读取站点失败：' + e.message, true); return; }
-  const sites = (d && d.sites) || [];
-
-  menu.innerHTML = '';
-  const head = el('div', 'jsa-site-head', '站点 · 一个端口一套脚本');
-  menu.appendChild(head);
-
-  for (const st of sites) {
-    const row = el('div', 'jsa-site-row' + (st.main ? ' main' : ''));
-    const dot = el('i', 'jsa-site-dot' + (st.running ? ' on' : ''));
-    row.appendChild(dot);
-    const txt = el('div', 'jsa-site-txt');
-    txt.appendChild(el('div', 'jsa-site-name', st.name + (st.main ? ' · 控制台' : '')));
-    txt.appendChild(el('div', 'jsa-site-addr',
-      (st.addr || '') + (st.running ? '' : (st.error ? ' · 未启动' : ' · 未运行'))));
-    row.appendChild(txt);
-    row.title = st.error || ('打开 http://' + st.addr + (st.main ? '/' : '/app/'));
-    row.addEventListener('click', () => {
-      menu.classList.add('hidden');
-      // 主站点是控制台，副站点直接去脚本入口
-      window.open('http://' + st.addr + (st.main ? '/' : '/app/'), '_blank');
-    });
-    menu.appendChild(row);
-  }
-
-  const foot = el('button', 'jsa-site-foot', '站点设置（端口 / 新增 / 启停）→');
-  foot.type = 'button';
-  foot.addEventListener('click', () => {
-    menu.classList.add('hidden');
-    if (typeof openSettings === 'function') openSettings();
-    if (typeof setSettingsPane === 'function') setSettingsPane('site');
-  });
-  menu.appendChild(foot);
-
-  // 摆在按钮下面，右边不出屏
-  const r = btn.getBoundingClientRect();
-  const w = 300;
-  menu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
-  menu.style.top = (r.bottom + 6) + 'px';
-  menu.classList.remove('hidden');
-}
-
-document.addEventListener('pointerdown', (e) => {
-  const menu = document.getElementById('jsappSiteMenu');
-  if (!menu || menu.classList.contains('hidden')) return;
-  if (menu.contains(e.target)) return;
-  if (e.target.closest && e.target.closest('#btnJSAppSites')) return;
-  menu.classList.add('hidden');
-}, true);
-
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
 document.getElementById('btnJSFileBack').addEventListener('click', () => {
   document.getElementById('btnJSFileClose').click();
 });
-document.getElementById('btnJSAppSites').addEventListener('click', jsaOpenSites);
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
   await api('/api/jsapp', { action: 'reset' });
@@ -1804,3 +1733,7 @@ window.jswSave = jswSave;
 // 深链：本文件全部定义完之后再打开，不依赖 app.js 的定时器
 // （外部脚本 fetch 期间定时器可能先跑，那时这里还没定义）。
 if (location.hash === '#jsapp') openJSApp();
+// #edit：从别的站点的「内容」卡跳过来，落地直接进编辑页
+if (location.hash === '#edit') {
+  openJSApp().then(() => openWorkspace('')).catch(() => {});
+}

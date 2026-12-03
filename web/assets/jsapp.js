@@ -1859,9 +1859,8 @@ document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 // 标题栏连同关闭按钮一起去掉了（Esc 仍可关闭）。这里原来那行直接
 // getElementById(...).addEventListener，元素一删就抛错 —— 而且是文件末尾，
 // 后面的深链调用跟着一起没了，表现是 #jsapp 打开后停在上一页。
-document.getElementById('btnJSFileBack').addEventListener('click', () => {
-  document.getElementById('btnJSFileClose').click();
-});
+// 返回：直接关工作区（原来靠「模拟点一下 ×」，那个按钮已经删了）
+document.getElementById('btnJSFileBack').addEventListener('click', closeWorkspace);
 // 清空统计：原来在标题栏，现在挂在「全部站点」的站点表头上
 async function resetJsStats() {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
@@ -1870,7 +1869,7 @@ async function resetJsStats() {
 }
 window.resetJsStats = resetJsStats;
 
-document.getElementById('btnJSFileClose').addEventListener('click', closeWorkspace);
+// 标题栏的 × 去掉了：「返回」和 Esc 都能出去，再留一个关闭只会让人多犹豫
 document.getElementById('btnJSFileSave').addEventListener('click', () => {
   if (jsw.active) jswSave(jsw.active);
 });

@@ -232,7 +232,7 @@ async function segJsapp(cdp) {
   }))()`);
   check('站点主页：点内容管理进入编辑页', !!opened);
   check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
-  check('编辑页：有「返回站点」按钮', ed.back === true);
+  check('编辑页：有「返回」按钮', ed.back === true);
 
   // （链式补全的 UI 验证要真的打开一个文件，openScriptFile 在编辑页已打开时会卡住，
   //   这里不测；逻辑由 gojs-hint 的正则单测 + 手工确认覆盖。）
@@ -255,7 +255,7 @@ async function segJsapp(cdp) {
   check('站点主页：点 blog 的内容管理进的是 blog 的文件（带 ?site=）',
     /who\.js/.test(btree) && !/topics/.test(btree),
     btree.replace(/\s+/g, ' ').trim().slice(0, 70));
-  await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
+  await cdp.eval(`document.getElementById('btnJSFileBack').click()`);
   // 顶栏切换：Web 站点是全屏覆盖层，点总览 / 工作台必须能切走
   // （之前 goWork/goOverview 没管它，点了像没反应）
   await cdp.eval(`document.getElementById('btnOverview').click()`);

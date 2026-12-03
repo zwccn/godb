@@ -266,88 +266,6 @@ try {
       <span class="hero-title" id="heroTitle">采样中…</span>
       <span class="hero-sub" id="heroSub"></span>
     </div>
-    <div class="hero-mid">
-      <div class="home-score" id="homeScore" data-grade="ok" tabindex="0"
-           role="img" aria-label="健康分">
-        <span class="hs-gauge">
-          <svg class="hs-ring" viewBox="0 0 44 44" aria-hidden="true">
-            <!-- 弧线用渐变：尾巴淡、头实，看起来像「走了一圈」而不是一根色带 -->
-            <defs>
-              <linearGradient id="hsGrad" x1="0" y1="0" x2="1" y2="1">
-                <!-- 尾巴别调太淡：.35 时那四分之一圈看着像**环缺了一角**，
-                     100 分本该是完整一圈。留一点轻重差别就够。 -->
-                <stop offset="0" stop-color="var(--hs-c)" stop-opacity=".55"></stop>
-                <stop offset=".65" stop-color="var(--hs-c)" stop-opacity=".9"></stop>
-                <stop offset="1" stop-color="var(--hs-c)"></stop>
-              </linearGradient>
-              <!-- 霓虹光：**必须用 SVG 自己的滤镜**，不能用 CSS 的 filter: drop-shadow。
-                   CSS filter 作用于 SVG 子元素时，Chrome 会把整块 SVG 视口一起提亮，
-                   环外面套出一个方形亮区（视口越大越明显）。SVG 滤镜只处理那个圆。
-                   叠两遍模糊再压回原图 = 中间实、外面散。 -->
-              <filter id="hsGlow" x="-25%" y="-25%" width="150%" height="150%">
-                <feGaussianBlur in="SourceGraphic" stdDeviation="1.8" result="b"></feGaussianBlur>
-                <feMerge>
-                  <feMergeNode in="b"></feMergeNode>
-                  <feMergeNode in="b"></feMergeNode>
-                  <feMergeNode in="SourceGraphic"></feMergeNode>
-                </feMerge>
-              </filter>
-            </defs>
-            <circle class="hs-bg" cx="22" cy="22" r="18"></circle>
-            <circle class="hs-fg" id="homeScoreArc" cx="22" cy="22" r="18"
-                    filter="url(#hsGlow)"
-                    stroke-dasharray="113.1" stroke-dashoffset="113.1"></circle>
-          </svg>
-          <b class="hs-val" id="homeScoreVal">—</b>
-        </span>
-        <!-- 环下面一行：「健康分 · 优秀」。
-             不放在环右侧：横排时卡片居中、环就偏左了，而这块东西的锚点是
-             **环的圆心**（要正对页面中线）。上下叠、环居中，中心才落得准。
-             两个词挤一行，卡片就不会被拉成 118px 高的竖条。 -->
-        <span class="hs-line">
-          <span class="hs-cap">健康分</span>
-          <span class="hs-grade" id="homeScoreGrade">采样中</span>
-        </span>
-        <!-- 近 5 分钟的分数走势。单点分数答不了「是在往回爬，还是正在掉」——
-             而那正是「能不能走开」的时间维度。横着铺开也让这块不再孤零零。
-             纵轴固定 0~100（自适应会把 90→95 的噪声画成过山车），
-             一条 90 分的虚线当「优秀线」参照。
-             preserveAspectRatio=none + non-scaling-stroke：宽度跟着字号缩放时
-             线宽不变形。 -->
-        <svg class="hs-hist" id="homeScoreHist" viewBox="0 0 190 34"
-             preserveAspectRatio="none" data-empty="1" aria-hidden="true" focusable="false">
-          <defs>
-            <!-- 线本身用横向渐变：左边是「五分钟前」（淡），右边是「现在」（实）。
-               这一手是给「平线」用的 —— 分数一整天满分时，曲线就是一条水平线，
-               有了浓淡它才读成「正在积累的轨迹」而不是一段分隔线。 -->
-            <!-- userSpaceOnUse 是必须的：默认的 objectBoundingBox 按 path 的包围盒算，
-                 而「全平」的历史包围盒高度是 0 —— 渐变会退化成不可见，整条线直接消失。
-                 满分时那条线正是最容易「平」的时候。 -->
-            <linearGradient id="hsHistStroke" gradientUnits="userSpaceOnUse"
-                            x1="0" y1="0" x2="190" y2="0">
-              <stop offset="0" stop-color="var(--hs-c)" stop-opacity=".45"></stop>
-              <stop offset=".5" stop-color="var(--hs-c)" stop-opacity=".9"></stop>
-              <stop offset="1" stop-color="var(--hs-c)"></stop>
-            </linearGradient>
-            <!-- 线下面一层几乎看不见的填充（.09 → 0）。它不是为了好看：
-                 只有一根线时，图的中段是全空的，读起来像「上面一条线、下面
-                 一条基线」；补上这块体积，整块才是一个「区域」。 -->
-            <linearGradient id="hsHistFill" gradientUnits="userSpaceOnUse"
-                            x1="0" y1="6" x2="0" y2="29">
-              <stop offset="0" stop-color="var(--hs-c)" stop-opacity=".42"></stop>
-              <stop offset="1" stop-color="var(--hs-c)" stop-opacity="0"></stop>
-            </linearGradient>
-          </defs>
-          <path class="hs-hist-area" id="hsHistArea" d=""></path>
-          <!-- 90 分参考线（位置由 JS 按量程重设；落在框外时隐藏） -->
-          <line class="hs-hist-ref" id="hsHistRef" x1="0" y1="8" x2="190" y2="8"></line>
-          <path class="hs-hist-line" id="hsHistLine" d=""></path>
-          <!-- 末端一个点标「现在」：曲线在动的时候，眼睛先看到的是它 -->
-          <circle class="hs-hist-dot" id="hsHistDot" r="2.6" cx="0" cy="31"></circle>
-        </svg>
-        <div class="hs-tip" id="homeScoreTip" role="tooltip"></div>
-      </div>
-    </div>
     <div class="hero-side r">
       <span class="hero-meta" id="heroMeta"></span>
     </div>
@@ -360,13 +278,77 @@ try {
   <div class="home-kpis" id="homeKpis"></div>
 
   <div class="home-charts">
-    <!-- 四张卡，按「读图的形状」排，不是按四宫格：
-         - 请求 / 存储 I/O 各占**一整行**：这两张看的是随时间起伏，宽一点才看得出
-           细节（三列并排时每张只有 400 多像素宽，却吃掉半屏高，宽高比对时间轴最不划算）。
-         - CPU / 内存 各占**半行**：它们的形状变化慢，宽高各半正好。CPU 放前面 ——
-           「吃满核」比「堆涨了 20 MB」更常见也更急，别让人先看到不痛的那个。
-         - 四张卡都撑满剩余高度（容器 flex:1 + grid 1fr 行），页面不再留白。
-         量纲仍然是分的：一张图里的线必须共用一根轴（或明确左右双轴）。 -->
+    <!-- 只剩一张图。原来这里是四张：请求 / 存储 I/O 各一整行，CPU / 内存各半行 ——
+         四张卡把下半屏塞满，而「现在堵不堵」只需要第一张就能回答。
+         CPU / 内存 / 存储 I/O 都挪进了「监控」：那边本来就是常驻采样的页面，
+         而且数字更全（进程资源有用户态/内核态拆分、GC 与协程；存储页有 fsync 分位、
+         WAL、快照、缓冲池），同一份数据在总览再画一遍只是重复。
+         总览的定位回到「路过看一眼就走」：健康球 + 三个数 + 一条请求走势。 -->
+    <!-- 健康分走势：原来塞在环下面的一条 190×34 小图 —— 尺寸小到读不出
+         「什么时候开始掉的」，位置又正贴着仪表下沿，看起来像给环配了个进度条。
+         现在它是和「请求」平级的一张图：同一套刻度、十字光标、图例。 -->
+    <section class="home-chart home-chart-score">
+      <div class="hc-head">
+        <span class="hc-lead">
+          <svg class="hc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"
+               aria-hidden="true" focusable="false"><path d="M2.6 12h3.8l2.2-6.4 4.4 12.8 2.2-6.4h6.2"/></svg>
+          <span class="hc-title">健康分</span>
+        </span>
+        <span class="hc-sub">近 5 分钟</span>
+        <span class="hc-range">90 分以上为优秀</span>
+      </div>
+      <div class="hc-body hc-body-split">
+        <!-- 环放在曲线左边：同一个指标的「此刻」和「刚才」挨在一起，
+             比分两处说更省一次视线移动。环居中在左侧槽里，曲线吃满其余宽度。 -->
+        <div class="hc-gauge-slot">
+          <div class="home-score" id="homeScore" data-grade="ok" tabindex="0"
+               role="img" aria-label="健康分">
+            <span class="hs-gauge">
+              <svg class="hs-ring" viewBox="0 0 44 44" aria-hidden="true">
+                <!-- 弧线用渐变：尾巴淡、头实，看起来像「走了一圈」而不是一根色带 -->
+                <defs>
+                  <linearGradient id="hsGrad" x1="0" y1="0" x2="1" y2="1">
+                    <!-- 尾巴别调太淡：.35 时那四分之一圈看着像**环缺了一角**，
+                         100 分本该是完整一圈。留一点轻重差别就够。 -->
+                    <stop offset="0" stop-color="var(--hs-c)" stop-opacity=".55"></stop>
+                    <stop offset=".65" stop-color="var(--hs-c)" stop-opacity=".9"></stop>
+                    <stop offset="1" stop-color="var(--hs-c)"></stop>
+                  </linearGradient>
+                  <!-- 霓虹光：**必须用 SVG 自己的滤镜**，不能用 CSS 的 filter: drop-shadow。
+                       CSS filter 作用于 SVG 子元素时，Chrome 会把整块 SVG 视口一起提亮，
+                       环外面套出一个方形亮区（视口越大越明显）。SVG 滤镜只处理那个圆。
+                       叠两遍模糊再压回原图 = 中间实、外面散。 -->
+                  <filter id="hsGlow" x="-25%" y="-25%" width="150%" height="150%">
+                    <feGaussianBlur in="SourceGraphic" stdDeviation="1.8" result="b"></feGaussianBlur>
+                    <feMerge>
+                      <feMergeNode in="b"></feMergeNode>
+                      <feMergeNode in="b"></feMergeNode>
+                      <feMergeNode in="SourceGraphic"></feMergeNode>
+                    </feMerge>
+                  </filter>
+                </defs>
+                <circle class="hs-bg" cx="22" cy="22" r="18"></circle>
+                <circle class="hs-fg" id="homeScoreArc" cx="22" cy="22" r="18"
+                        filter="url(#hsGlow)"
+                        stroke-dasharray="113.1" stroke-dashoffset="113.1"></circle>
+              </svg>
+              <b class="hs-val" id="homeScoreVal">—</b>
+            </span>
+            <!-- 环下面一行：「健康分 · 优秀」。
+                 不放在环右侧：横排时卡片居中、环就偏左了，而这块东西的锚点是
+                 **环的圆心**（要正对页面中线）。上下叠、环居中，中心才落得准。
+                 两个词挤一行，卡片就不会被拉成 118px 高的竖条。 -->
+            <span class="hs-line">
+              <span class="hs-cap">健康分</span>
+              <span class="hs-grade" id="homeScoreGrade">采样中</span>
+            </span>
+            <div class="hs-tip" id="homeScoreTip" role="tooltip"></div>
+          </div>
+        </div>
+        <div class="hc-plot" id="homeChartScore"></div>
+      </div>
+    </section>
     <section class="home-chart">
       <div class="hc-head">
         <span class="hc-lead">
@@ -375,43 +357,10 @@ try {
                aria-hidden="true" focusable="false"><path d="M3.6 9h11.6"/><path d="M12.6 5.6 16 9l-3.4 3.4"/><path d="M20.4 15H8.8"/><path d="M11.4 11.6 8 15l3.4 3.4"/></svg>
           <span class="hc-title">请求</span>
         </span>
+        <span class="hc-sub">QPS / 连接</span>
+        <span class="hc-range">CPU · 内存 · 存储 I/O 在「监控」</span>
       </div>
       <div class="hc-body" id="homeChartRate"></div>
-    </section>
-    <section class="home-chart">
-      <div class="hc-head">
-        <span class="hc-lead">
-          <svg class="hc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"
-               aria-hidden="true" focusable="false"><rect x="3.4" y="5.4" width="17.2" height="13.2" rx="2.2"/><path d="M3.4 13.6h17.2"/><path d="M6.8 9.5h6.4"/><circle cx="16.9" cy="16.5" r=".95" fill="currentColor" stroke="none"/></svg>
-          <span class="hc-title">存储 I/O</span>
-        </span>
-      </div>
-      <div class="hc-body" id="homeChartIO"></div>
-    </section>
-    <section class="home-chart">
-      <div class="hc-head">
-        <span class="hc-lead">
-          <svg class="hc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"
-               aria-hidden="true" focusable="false"><rect x="6.3" y="6.3" width="11.4" height="11.4" rx="1.8"/><rect x="10.1" y="10.1" width="3.8" height="3.8" rx=".7"/><path d="M9.6 3.4v2.9M14.4 3.4v2.9M9.6 17.7v2.9M14.4 17.7v2.9M3.4 9.6h2.9M3.4 14.4h2.9M17.7 9.6h2.9M17.7 14.4h2.9"/></svg>
-          <span class="hc-title">CPU</span>
-        </span>
-        <span class="hc-sub">进程占用</span>
-      </div>
-      <div class="hc-body" id="homeChartCPU"></div>
-    </section>
-    <section class="home-chart">
-      <div class="hc-head">
-        <span class="hc-lead">
-          <svg class="hc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"
-               aria-hidden="true" focusable="false"><rect x="3" y="7.2" width="18" height="9" rx="1.6"/><path d="M6.6 16.2v3.2M10.2 16.2v3.2M13.8 16.2v3.2M17.4 16.2v3.2"/><path d="M7 11.6h10"/></svg>
-          <span class="hc-title">内存</span>
-        </span>
-        <span class="hc-sub">堆内存</span>
-      </div>
-      <div class="hc-body" id="homeChartMem"></div>
     </section>
   </div>
 </section>
@@ -520,6 +469,9 @@ try {
             <span class="mon-sub">fsync = 提交实际等待</span>
           </div>
           <div class="mon-io wide" id="monIO"></div>
+          <!-- 走势曲线：带宽 / 磁盘读 / 磁盘写。原来挂在总览，随「总览只留请求」
+               搬到这里。上面几行数字回答「现在多慢」，这条曲线回答「什么时候开始的」。 -->
+          <div class="mon-iocurve" id="monIOChart"></div>
       </section>
       <!-- 空间：四块占比 + 每张表占多少、有多满。点一行才去逐页算「洞」——
            扫描是 8KB×页数 的读，不能跟着每秒轮询跑，所以它跟着「存储」页按需加载。 -->
@@ -1052,6 +1004,9 @@ try {
       <span class="mon-updated" id="jsappRoot">脚本目录：&lt;数据目录&gt;/web/&lt;站点&gt;/</span>
     </div>
     <div class="mon-head-actions">
+      <!-- 站点：一个端口一套脚本。以前只有设置页里能改，从 JS 应用这一侧完全看不出
+           「当前跑在哪个站点、还有哪些站点」，配了端口也找不到地方改。 -->
+      <button id="btnJSAppSites" class="btn btn-sm" title="站点：一个端口一套脚本（改端口 / 新增在「站点设置」里）">站点</button>
       <button id="btnJSAppWorkspace" class="btn btn-sm" title="打开工作区（树 + 多标签 + 底部面板）">工作区</button>
       <button id="btnJSAppClear" class="btn btn-sm" title="清空统计（不影响脚本）">清空统计</button>
       <button id="btnJSAppClose" class="icon-btn" title="关闭（Esc）">×</button>
@@ -1059,7 +1014,15 @@ try {
   </div>
   <!-- 概览是仪表盘：宽屏、不跟设置页的 860 限宽。脚本多了以后，
        窄的一列会把卡片挤成一条竖线，反而更难看清。 -->
-  <div class="jsa-scroll"><div id="jsappBody" class="jsa-body"></div></div>
+  <!-- IIS 式布局：左边站点树（站点 → 文件），右边是选中站点的内容。
+       以前一进来就是一屏统计，站点和文件都藏在别处 —— 想改某个站点的脚本，
+       得先猜「工作区」是哪个按钮。 -->
+  <div class="jsa-wrap">
+    <aside class="jsa-nav" id="jsaNav" aria-label="站点与文件"></aside>
+    <div class="jsa-scroll"><div id="jsappBody" class="jsa-body"></div></div>
+  </div>
+  <!-- 站点下拉：点「站点」按钮弹出，绝对定位在按钮下方 -->
+  <div class="jsa-sites hidden" id="jsappSiteMenu" role="menu" aria-label="站点"></div>
 </section>
 
 <!-- 工作区：左边资源管理器、右边多标签编辑器、底边问题/输出/试运行。

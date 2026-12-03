@@ -919,6 +919,23 @@ class CDP {
     await waitFor(cdp, `document.querySelectorAll('#spaceBody tr').length > 0`,
       { label: '存储页表格' });
     await settle(cdp);
+    /* 存储 I/O 的走势曲线：随「总览只留请求」搬到了这里。
+       上面的 io-row 只答「现在多慢」，曲线答「什么时候开始的、是不是跟着某次
+       快照一起上来的」—— 所以这条不能只验「容器存在」，还要确实画出三条线。 */
+    const ioCurve = await cdp.eval(`(() => {
+      const box = document.getElementById('monIOChart');
+      if (!box) return null;
+      return {
+        paths: box.querySelectorAll('svg path').length,
+        legend: [...box.querySelectorAll('.home-lg span')].map(s => s.textContent).join('/'),
+        h: Math.round(box.getBoundingClientRect().height),
+      };
+    })()`);
+    check('存储页：带宽 / 磁盘读 / 磁盘写 的走势曲线在这（随总览简化搬过来）',
+      !!ioCurve && ioCurve.paths === 3
+        && /带宽/.test(ioCurve.legend) && /磁盘读/.test(ioCurve.legend)
+        && /磁盘写/.test(ioCurve.legend),
+      ioCurve ? `${ioCurve.paths} 条 path · 图例「${ioCurve.legend}」· 高 ${ioCurve.h}px` : '没有容器');
     const spUi = await cdp.eval(`(() => {
       const rows = document.querySelectorAll('#spaceBody tr');
       const heads = [...document.querySelectorAll('#spaceTable thead th, .space-table thead th')]
@@ -2405,75 +2422,15 @@ class CDP {
         panes: [...document.querySelectorAll('.set-pane')].filter(p => !p.classList.contains('hidden')).map(p => p.dataset.pane),
       };
     })()`);
-    check('设置页分成六组：连接/站点/安全/性能/外观/数据',
-      setTabs.names.join('/') === '连接/站点/安全/性能/外观/数据', setTabs.names.join('/'));
+    /* 站点不再是一组全局配置：它是 JS 应用这个子系统的组成部分，
+       新增 / 端口 / 库白名单都在 JS 应用页里管，设置页只留真正全局的几项。 */
+    check('设置页分成五组：连接/安全/性能/外观/数据（站点已归到 JS 应用）',
+      setTabs.names.join('/') === '连接/安全/性能/外观/数据', setTabs.names.join('/'));
     check('设置页默认停在「连接」，一屏只显示一组',
       setTabs.active === '连接' && setTabs.panes.join() === 'conn', setTabs.active + ' / ' + setTabs.panes.join());
 
-    /* 站点分组：列表要能看出「配置」和「在跑」的区别。
-       这里只验只读的那几件事（卡片内容、主站点没有停止按钮、能加能删）；
-       真的点停止会把 blog 站点关掉，那是有副作用的操作，放在接口层验。 */
-    const siteCount = await cdp.eval(`(async () => (await (await fetch('/api/sites')).json()).sites.length)()`);
-    const siteUi = await cdp.eval(`(() => {
-      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();
-      const pane = document.querySelector('.set-pane[data-pane="site"]');
-      const cards = [...pane.querySelectorAll('.set-site')];
-      const main = cards.find(c => c.dataset.name === 'default');
-      const blog = cards.find(c => c.dataset.name === 'blog');
-      const out = {
-        cards: cards.length,
-        blogText: blog ? blog.textContent.replace(/\\s+/g, ' ').trim() : '',
-        blogPort: blog ? (blog.querySelector('[data-f="port"]') || {}).value : '',
-        blogRunning: !!(blog && blog.querySelector('.set-site-badge.ok')),
-        mainHasStop: main ? [...main.querySelectorAll('button')].some(b => b.textContent.trim() === '停止') : true,
-        mainPortRO: main ? !main.querySelector('[data-f="port"]') : false,
-        // 卡片是最宽的一行东西（端口 + 库 + 默认库 + 两个开关），最容易撑破 860 的正文宽
-        cardOver: Math.max(...cards.map(c => Math.round(c.getBoundingClientRect().right))) -
-          Math.round(pane.getBoundingClientRect().right),
-        paneOver: pane.scrollWidth - pane.clientWidth,
-      };
-      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
-      return out;
-    })()`);
-    siteUi.siteCount = siteCount;
-    /* 卡片数量跟着**这台机器实际配了几个站点**走，不写死 2 张。
-       作者本机配了 default + blog，别人的数据目录里可能只有 default ——
-       写死就会在「没配第二个站点」时红得莫名其妙，那是环境差异不是回归。 */
-    check('站点页：每个站点一张卡片（数量与 /api/sites 一致）',
-      siteUi.cards === siteUi.siteCount && siteUi.cards >= 1,
-      `${siteUi.cards} 张 · 接口 ${siteUi.siteCount} 个`);
-    check('站点页：副站点的端口可改、状态显示「运行中」（没有副站点则跳过）',
-      siteUi.siteCount < 2
-        ? siteUi.blogPort === '' && !siteUi.blogRunning   // 只有主站点：卡片里不该凭空多出副站点
-        : siteUi.blogPort === '8081' && siteUi.blogRunning,
-      siteUi.siteCount < 2
-        ? `本机只配了 ${siteUi.siteCount} 个站点，没有副站点可比`
-        : `端口 ${siteUi.blogPort} · 运行中 ${siteUi.blogRunning} · ${siteUi.blogText.slice(0, 60)}`);
-    check('站点页：主站点的端口只读、也没有「停止」按钮（控制台在它上面）',
-      siteUi.mainPortRO && !siteUi.mainHasStop,
-      `端口只读 ${siteUi.mainPortRO} · 有停止按钮 ${siteUi.mainHasStop}`);
-    check('站点页：卡片不撑破正文宽度（一排放不下就换行）',
-      siteUi.cardOver <= 1 && siteUi.paneOver <= 1,
-      `卡片右边界超出 ${siteUi.cardOver}px · 横向滚动 ${siteUi.paneOver}px`);
-
-    const siteAdd = await cdp.eval(`(() => {
-      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'site').click();
-      const pane = document.querySelector('.set-pane[data-pane="site"]');
-      const before = pane.querySelectorAll('.set-site').length;
-      const btn = [...pane.querySelectorAll('button')].find(b => /新增站点/.test(b.textContent));
-      btn.click();
-      const afterAdd = pane.querySelectorAll('.set-site').length;
-      const dirty = document.getElementById('settingsDirty').textContent;
-      const last = [...pane.querySelectorAll('.set-site')].pop();
-      [...last.querySelectorAll('button')].find(b => /删除/.test(b.textContent)).click();
-      const afterDel = pane.querySelectorAll('.set-site').length;
-      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
-      return { before: before, afterAdd: afterAdd, afterDel: afterDel, dirty: dirty };
-    })()`);
-    check('站点页：「新增站点」加一行、删除后回到原样',
-      siteAdd.afterAdd === siteAdd.before + 1 && siteAdd.afterDel === siteAdd.before,
-      `加后 ${siteAdd.afterAdd} 行，删后 ${siteAdd.afterDel} 行（基线 ${siteAdd.before}，${siteAdd.dirty}）`);
-
+    /* 站点页签已经从这里搬走：站点是 JS 应用这个子系统的组成部分，
+       新增 / 端口 / 库白名单 / 删除都在 JS 应用页里（那里的断言在 jsa 段）。 */
     /* 正文是 max-width 860 居中，tab 条和标题如果只留 12px 就会贴着面板最左边 ——
        1440 上差 300px，看起来像两套排版拼在一起。四条左边界必须落在同一条线上。 */
     const setLine = await cdp.eval(`(() => {
@@ -3518,6 +3475,90 @@ class CDP {
     await sleep(180);
     await cdp.eval(`document.querySelector('#moreMenu #btnJSApp').click()`);
     await waitFor(cdp, `!document.getElementById('jsappPanel').classList.contains('hidden')`, { label: 'JS 应用页' });
+    /* 站点入口：配置在「设置 → 站点」里，但从 JS 应用这一侧完全看不出
+       「当前跑在哪个站点、还有哪些站点」—— 配了 8081 却找不到地方改，
+       就等于这个功能不存在。这里守「入口看得见、点得开、列得出」。 */
+    const siteMenu = await cdp.eval(`(async () => {
+      document.getElementById('btnJSAppSites').click();
+      const m = document.getElementById('jsappSiteMenu');
+      if (!m) return null;
+      for (let i = 0; i < 25; i++) {
+        if (!m.classList.contains('hidden') && m.querySelector('.jsa-site-row')) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      const rows = [...m.querySelectorAll('.jsa-site-row')].map(r => r.textContent.trim());
+      const foot = (m.querySelector('.jsa-site-foot') || {}).textContent || '';
+      m.classList.add('hidden');
+      return { rows, foot };
+    })()`);
+    /* 左栏只放站点（IIS 的左树），文件不进树 —— 点站点看右侧的功能卡片。
+       之前文件平铺在左栏下面，站点一多就分不清归属，也不好放「端口 / SSL」这些东西。 */
+    const siteNavUi = await cdp.eval(`(() => {
+      const nav = document.getElementById('jsaNav');
+      if (!nav) return null;
+      return {
+        sites: [...nav.querySelectorAll('.jsa-site .jsa-site-nm')].map(x => x.textContent.trim()),
+        cur: ((nav.querySelector('.jsa-site.on .jsa-site-nm') || {}).textContent || '').trim(),
+        // 左栏不该再出现文件项
+        files: nav.querySelectorAll('.jsa-file').length,
+        foot: ((nav.querySelector('.jsa-site-foot') || {}).textContent || '').trim(),
+      };
+    })()`);
+    check('JS 应用：左栏只有站点（当前高亮），文件不挂在树上',
+      !!siteNavUi && siteNavUi.sites.length >= 1 && !!siteNavUi.cur
+        && siteNavUi.files === 0 && /新增站点/.test(siteNavUi.foot),
+      siteNavUi ? `站点 ${siteNavUi.sites.join(' / ')}（当前 ${siteNavUi.cur}）· 左栏文件 ${siteNavUi.files} 个`
+        : '没有左栏');
+
+    /* 右侧站点主页：端口 / 访问范围 / 内容 / SSL 四张卡。SSL 目前只有 PG 协议支持，
+       HTTP 站点还没做 —— 卡片压暗并写明，不做假开关。 */
+    const homeCards = await cdp.eval(`(() => {
+      const box = document.querySelector('.jsa-home');
+      if (!box) return null;
+      return {
+        name: (box.querySelector('.jsa-home-name') || {}).textContent || '',
+        cards: [...box.querySelectorAll('.jsa-card')].map(c => ({
+          k: (c.querySelector('.jsa-card-k') || {}).textContent || '',
+          v: (c.querySelector('.jsa-card-v') || {}).textContent || '',
+          off: c.classList.contains('off'),
+        })),
+        hasPortInput: !!box.querySelector('.jsa-port'),
+      };
+    })()`);
+    const cardOf = k => (homeCards && homeCards.cards.find(c => c.k === k)) || {};
+    /* 点左栏另一个站点：右侧换过去，但**页面不跳转** —— 跳走会离开当前控制台，
+       看两个站点的端口就得来回切页面。真要去那个站点，用「打开站点」按钮。 */
+    const switchSite = await cdp.eval(`(async () => {
+      const rows = () => [...document.querySelectorAll('#jsaNav .jsa-site')];
+      const other = rows().find(r => !r.classList.contains('on'));
+      if (!other) return { skip: true };
+      const before = location.href;
+      other.click();
+      await new Promise(r => setTimeout(r, 400));
+      const name = ((document.querySelector('.jsa-home-name') || {}).textContent || '').trim();
+      const url = location.href;
+      // 切回来，别影响后面的断言
+      const back = rows().find(r => r.classList.contains('on') === false && /default/.test(r.textContent))
+        || rows().find(r => /default/.test(r.textContent));
+      if (back && !back.classList.contains('on')) back.click();
+      await new Promise(r => setTimeout(r, 300));
+      return { name, sameUrl: url === before, after: before };
+    })()`);
+    check('JS 应用：点左栏另一个站点只切右侧内容，不跳走页面',
+      !!switchSite && switchSite.sameUrl === true && /blog/.test(switchSite.name || ''),
+      switchSite ? `右侧变成「${switchSite.name}」· URL 未变 ${switchSite.sameUrl}` : '取不到');
+
+    check('JS 应用：点站点后右侧有站点主页（端口 / 访问范围 / 内容 / SSL）',
+      !!homeCards && /default/.test(homeCards.name)
+        && !!cardOf('端口').v && !!cardOf('访问范围').v && !!cardOf('内容').v
+        && cardOf('SSL / HTTPS').off === true && /暂不支持/.test(cardOf('SSL / HTTPS').v),
+      homeCards ? homeCards.cards.map(c => `${c.k}=${c.v}${c.off ? '(off)' : ''}`).join(' · ')
+        : '没有站点主页');
+
+    check('JS 应用：头部「站点」入口能列出站点，并给出去设置改端口的入口',
+      !!siteMenu && siteMenu.rows.length >= 1 && /设置/.test(siteMenu.foot),
+      siteMenu ? `${siteMenu.rows.join(' | ')} · 底部「${siteMenu.foot.trim()}」` : '没弹出来');
+
     await waitFor(cdp, `typeof openScriptFile === 'function'`, { label: '脚本页就绪' });
     // 不 await：确认框没点之前 openWorkspace 一直挂着，await 会把这条断言卡死
     await cdp.eval(`(() => { openScriptFile('index.js'); return true; })()`);
@@ -3755,10 +3796,56 @@ class CDP {
       !!jswCtx && jswCtx.open && jswCtx.items.some(t => /重命名/.test(t)) && jswCtx.items.some(t => /删除/.test(t)),
       jswCtx ? (jswCtx.open ? jswCtx.items.join(' | ') : '菜单没弹出来') : '没有文件行');
 
+    /* 缩进：树里「文件」和「子目录」是同一个节点的孩子，必须同列。
+       曾经文件行写的是 pad + 12，于是 api 下的 js 比 api 下的 users 目录低一整级，
+       看上去像那些文件被塞进了某个看不见的子目录里。 */
+    const treeIndent = await cdp.eval(`[...document.querySelectorAll('.jsw-tree .jsw-node')].map(n => ({
+      text: n.textContent.trim(),
+      pad: parseInt(n.style.paddingLeft, 10) || 0,
+      dir: n.classList.contains('jsw-dir'),
+    }))`);
+    const treeName = r => r.text.replace(/^[▾▸]\s*/, '');
+    const dirApi = treeIndent.find(r => r.dir && treeName(r) === 'api');
+    const dirUsers = treeIndent.find(r => r.dir && treeName(r) === 'users');
+    const fileInApi = treeIndent.find(r => !r.dir && treeName(r).indexOf('employees-lambda') >= 0);
+    check('工作区：文件与同级目录缩进一致（api 下的 js 不再比 users 低一级）',
+      !!dirApi && !!dirUsers && !!fileInApi
+        && fileInApi.pad === dirUsers.pad
+        && dirUsers.pad > dirApi.pad,
+      treeIndent.map(r => `${r.dir ? 'D' : 'F'}${r.text}:${r.pad}`).join(' · '));
+
     /* 专注模式：顶栏、资源管理器、底部面板都该让位，编辑器占满窗口。
        先把一个真文件切到前台 —— 上一条测试把新建的测试文件删了，那会儿没有活动标签。 */
     await cdp.eval(`jswActivate('index.js')`);
     await waitFor(cdp, `!!document.querySelector('.jsw-ed.on .CodeMirror')`, { label: '活动编辑器' });
+
+    /* 编辑器右键：必须是「编辑菜单」，不能是 SQL 那一套。
+       app.js 的全局 contextmenu 见到 .CodeMirror 就弹 SQL 菜单，而工作区的
+       编辑器也是 .CodeMirror —— 在这里右键会得到「插入 SQL 模板 / 美化 SQL /
+       清空」，点一下清空还会把主编辑区的 SQL 抹掉。修法是工作区在实例自己的
+       wrapper 上拦下并 stopPropagation，所以这条断言同时验证了「拦得住」。 */
+    const edCtx = await cdp.eval(`(() => {
+      const wrap = document.querySelector('.jsw-ed.on .CodeMirror');
+      if (!wrap) return null;
+      const box = wrap.getBoundingClientRect();
+      wrap.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: box.left + 40, clientY: box.top + 30,
+      }));
+      const menu = document.getElementById('ctxMenu');
+      if (!menu || menu.classList.contains('hidden')) return { open: false, items: [] };
+      const items = [...menu.querySelectorAll('.ctx-item')].map(b => b.textContent.trim());
+      menu.classList.add('hidden');
+      return { open: true, items: items };
+    })()`);
+    check('工作区：编辑器右键弹的是编辑菜单（复制/粘贴/运行），不串成 SQL 模板那套',
+      !!edCtx && edCtx.open
+        && edCtx.items.some(t => /复制/.test(t)) && edCtx.items.some(t => /粘贴/.test(t))
+        && edCtx.items.some(t => /运行/.test(t))
+        && !edCtx.items.some(t => /SQL 模板|美化 SQL|清空|历史/.test(t)),
+      edCtx ? (edCtx.open ? edCtx.items.join(' | ') : '菜单没弹出来') : '没有编辑器');
+
+    /* 专注模式：顶栏、资源管理器、底部面板都该让位，编辑器占满窗口。
+       先把一个真文件切到前台 —— 上一条测试把新建的测试文件删了，那会儿没有活动标签。 */
     const zenUi = await cdp.eval(`(() => {
       const cmH = () => Math.round(document.querySelector('.jsw-ed.on .CodeMirror').getBoundingClientRect().height);
       const before = cmH();
@@ -6941,18 +7028,18 @@ class CDP {
     check('总览三个数字按请求的行走路线排（排队 · 等待锁 · 执行中）',
       !!home && home.cells.map(c => c.k).join(',') === 'queue,wait,exec',
       home ? home.cells.map(c => c.k).join(' · ') : '没渲染');
-    /* 从数字格里拿掉的 QPS / 带宽 / 内存，必须还能在下面两条走势里看到 ——
-       否则就是把数据删了，不是「换个地方说」。等图例出现（≥2 个采样点才有）。 */
+    /* 从数字格里拿掉的 QPS 还得在走势里看到 —— 否则就是把数据删了，不是「换个地方说」。
+       带宽 / 内存已经整条移进「监控」，这里只守总览自己还剩的那两条线。
+       等图例出现（≥2 个采样点才有）。 */
     let legends = [];
     for (let i = 0; i < 20; i++) {
       legends = await cdp.eval(`[...document.querySelectorAll('#homePanel .home-legend .home-lg')]
         .map(x => x.textContent)`);
-      if (legends.length >= 4) break;
+      if (legends.length >= 2) break;
       await sleep(400);
     }
-    check('总览：QPS / 带宽 / 内存不在数字格里，但走势图的图例里都还在',
-      legends.some(t => /QPS/.test(t)) && legends.some(t => /带宽/.test(t))
-      && legends.some(t => /内存/.test(t)),
+    check('总览：QPS / 连接仍在走势图例里（带宽 / 内存已移入监控）',
+      legends.some(t => /QPS/.test(t)) && legends.some(t => /连接/.test(t)),
       legends.join(' | ') || '图例还没出来');
     check('总览：「总览」亮着、「控制台」不亮（两页二选一）',
       !!home && home.ovOn && !home.homeOn,
@@ -6968,31 +7055,42 @@ class CDP {
     check('总览：健康灯跟着水位走（不是写死的绿点）',
       !!home && home.dot.indexOf(home.water.level) >= 0,
       home ? `${home.dot} / 水位 ${home.water.level}` : '');
-    // 三张卡、四个画布：资源卡里内存和 CPU 上下各一张小图
-    check('总览：四个走势画布都画出来了（请求 / 存储 I/O / 内存 / CPU）',
-      !!home && home.plots === 4, home ? `${home.plots} 张` : '');
+    // 只剩一个画布：请求。CPU / 内存 / 存储 I/O 的图都在监控页。
+    // 采集时健康分图可能还在「正在采样」，所以这里只守上界：
+    // 总览最多两张走势图（健康分 + 请求），别再回到四张。
+    check('总览：走势图不超过两张（健康分 + 请求）',
+      !!home && home.plots >= 1 && home.plots <= 2, home ? `${home.plots} 张` : '');
 
-    /* 带宽原来占一个数字格（带 /s、副标题拆收/发）。它已经撤出数字格 ——
-       走势里有一条带宽线替它说话。这里守两件事：接口仍然分别给收/发两个字段
-       （netio 的契约没变），且走势图例里的带宽是「速率」而不是裸字节。 */
+    /* 带宽原来占一个数字格（带 /s、副标题拆收/发）。它已经整条搬进监控的存储页，
+       这里只守接口契约：netio 仍然分别给收 / 发两个字段（曲线的数据源没变）。 */
     const netUi = await cdp.eval(`(async () => {
       const m = await fetch('/api/monitor').then(r => r.json());
       const r = m.rates || {};
-      const lg = [...document.querySelectorAll('#homePanel .home-legend .home-lg')]
-        .map(x => x.textContent);
       return {
         hasIn: Object.prototype.hasOwnProperty.call(r, 'netIn'),
         hasOut: Object.prototype.hasOwnProperty.call(r, 'netOut'),
-        legend: lg.find(t => t.indexOf('带宽') >= 0) || '',
       };
     })()`);
-    check('总览：带宽撤出数字格，但接口仍分别给收 / 发，走势里带宽是速率',
-      netUi.hasIn && netUi.hasOut && /B\/s|KB\/s|MB\/s/.test(netUi.legend),
-      netUi ? `netIn=${netUi.hasIn} netOut=${netUi.hasOut} · 图例「${netUi.legend}」` : '取不到');
+    check('总览：带宽虽已移入监控，/api/monitor 仍分别给 netIn / netOut',
+      netUi.hasIn && netUi.hasOut,
+      netUi ? `netIn=${netUi.hasIn} netOut=${netUi.hasOut}` : '取不到');
 
     /* 四张图按**量纲**分：请求（QPS + 连接，双轴）、存储 I/O（带宽 + 读 + 写，
        全是 B/s）、内存、CPU。同一张图里量纲必须一致，否则归一化画出来的高低
        没有意义。 */
+    // 健康分那张要攒到两个采样点（4 秒）才画得出线，先等它出现，
+    // 否则量到的是「正在采样…」的空卡。
+    await waitFor(cdp, `document.querySelectorAll('.home-chart .hc-body svg').length >= 2`,
+      { label: '两张走势图', timeout: 10000 });
+    /* headless 里页面的定时器会被节流，前端采样（hsHist 每 2 秒一点）几乎不增长，
+       健康分那张会一直停在「正在采样…」。所以这里直接喂三个点再重画 ——
+       要验的是渲染本身（三条以上 path、刻度、图例），不是采样器。 */
+    await cdp.eval(`(() => {
+      const now = Date.now();
+      hsHist = [{ atMs: now - 6000, v: 92 }, { atMs: now - 3000, v: 97 },
+                { atMs: now - 1000, v: 93 }, { atMs: now, v: 96 }];
+      drawHsHist();
+    })()`);
     const charts = await cdp.eval(`(() => {
       const wrap = document.querySelector('.home-charts');
       const wb = wrap.getBoundingClientRect();
@@ -7018,40 +7116,27 @@ class CDP {
       });
     })()`);
     const chartOf = t => charts.find(c => c.title === t) || {};
-    check('总览：请求图 QPS + 连接（双轴），I/O 图 带宽 + 读 + 写，内存和 CPU 各一张',
-      charts.length === 4
+    check('总览：两张走势图——健康分（1 条线）+ 请求（QPS / 连接双轴），其余在监控',
+      charts.length === 2
+      && chartOf('健康分').paths === 1 && /健康分/.test(chartOf('健康分').legend)
       && chartOf('请求').paths === 2 && /QPS/.test(chartOf('请求').legend)
-      && /连接/.test(chartOf('请求').legend)
-      && chartOf('存储 I/O').paths === 3
-      && /带宽/.test(chartOf('存储 I/O').legend)
-      && /磁盘读/.test(chartOf('存储 I/O').legend) && /磁盘写/.test(chartOf('存储 I/O').legend)
-      && chartOf('内存').paths === 1 && /内存/.test(chartOf('内存').legend)
-      && chartOf('CPU').paths === 1 && /CPU/.test(chartOf('CPU').legend),
-      charts.map(c => `${c.title}:${c.paths}条`).join(' · '));
+      && /连接/.test(chartOf('请求').legend),
+      charts.map(c => `${c.title}:${c.paths}条`).join(' · ') || '一张图都没有');
 
-    /* 布局：请求 / 存储 I/O 各占一整行（时间序列越宽越好读），内存 / CPU 各占半行，
-       三行加两条间隙正好等于容器高度 —— 也就是「撑满屏幕、底部没有空白」。 */
-    const cReq = chartOf('请求'), cIO = chartOf('存储 I/O');
-    const cMem = chartOf('内存'), cCpu = chartOf('CPU');
+    /* 布局：两张卡各占一整行（时间序列越宽越好读，绝不并排），
+       高度按 1.15 : 1 —— 健康分那张里塞了一个 140px 的环，需要多一口气。
+       两者加起来再加上 12px 间隙，正好等于容器高度（底部不留空带）。 */
+    const cReq = chartOf('请求'), cScore = chartOf('健康分');
     const fullW = c => c && Math.abs(c.w - c.wrapW) <= 2;
-    const halfW = c => c && Math.abs(c.w - (c.wrapW - 12) / 2) <= 3;
-    check('总览布局：请求 / 存储各占整行，内存 / CPU 各占半行，三行撑满容器',
-      fullW(cReq) && fullW(cIO) && halfW(cMem) && halfW(cCpu)
-      && cMem.top === cCpu.top
-      && Math.abs(3 * cReq.h + 2 * 12 - cReq.wrapH) <= 3,
-      `容器 ${cReq && cReq.wrapW}×${cReq && cReq.wrapH} · `
+    check('总览布局：健康分 / 请求各占一整行，高度 1.15:1 撑满图表区',
+      fullW(cScore) && fullW(cReq) && cScore.h > cReq.h
+      && Math.abs(cScore.h + cReq.h + 12 - cScore.wrapH) <= 3,
+      `容器 ${cScore && cScore.wrapW}×${cScore && cScore.wrapH} · `
       + charts.map(c => `${c.title} ${c.w}×${c.h}`).join(' · '));
 
-    // 第三行左 CPU、右内存：「核吃满了」比「堆涨了 20 MB」更常见也更急，
-    // 别让人先看到不痛的那个。改顺序不用改代码，但得有人守着它别再被换回去。
-    check('总览：CPU 那张卡在内存左边',
-      cCpu.i === 2 && cMem.i === 3,
-      charts.map(c => c.title).join(' → '));
-
-    /* 纵轴档数跟着图高走：整行高的两张（请求 / 存储）标三档，只有两端时中间
-       空一大片，“这条线是 9 还是 4.5” 读不出来；半行高的两张标两端，三档会挤。
-       量的是 `.hp-canvas` 而不是 `.hc-body` —— 后者还含卡头下的边距，
-       用它算会把「画布只有 73px」的卡误判成够高。
+    /* 纵轴档数跟着图高走：图够高（≥72px 画布）就标三档，只有两端时中间空一大片，
+       “这条线是 9 还是 4.5” 读不出来。量的是 `.hp-canvas` 而不是 `.hc-body` ——
+       后者还含卡头下的边距，用它算会把「画布只有 73px」的卡误判成够高。
        顺带守住「刻度不重复」—— 量程窄的时候 hi 和 mid 会 format 成同一个数。 */
     const tickUi = await cdp.eval(`(() => [...document.querySelectorAll('.home-chart')].map(c => ({
       title: (c.querySelector('.hc-title') || {}).textContent || '',
@@ -7059,12 +7144,12 @@ class CDP {
       ys: [...(c.querySelector('.hp-side.l') || c).children].map(s => s.textContent.trim()),
     })))()`);
     check('总览：纵轴档数跟着画布高度走（≥72px 标三档），且刻度不重复',
-      tickUi.length === 4
+      tickUi.length === 2
         && tickUi.every(t => new Set(t.ys).size === t.ys.length)
         && tickUi.filter(t => t.canvasH >= 72).every(t => t.ys.length >= 3),
       tickUi.map(t => `${t.title} 画布${t.canvasH}px:${t.ys.join('/')}`).join(' · '));
 
-    /* 标题前的图标：四张卡各一个，而且必须是**装饰**（aria-hidden）——
+    /* 标题前的图标：卡片头一个，而且必须是**装饰**（aria-hidden）——
        读屏软件念「请求 QPS 连接」就够了，多念一句「图像」纯属噪音。
        形状不做断言（换个图标不该让测试红），只断「有、且不发声、且跟着字号走」。 */
     const icoState = await cdp.eval(`(() => {
@@ -7081,133 +7166,105 @@ class CDP {
       });
     })()`);
     const icoBad = icoState.filter(i => !i.has || !i.hidden || !i.beforeTitle || i.w < 8);
-    check('总览：四张卡标题前都有图标，且对读屏软件隐身',
-      icoState.length === 4 && icoBad.length === 0,
+    check('总览：两张卡标题前都有图标，且对读屏软件隐身',
+      icoState.length === 2 && icoBad.length === 0,
       icoState.map(i => (i.has ? i.w + 'px' : '无')).join(' · '));
 
-    /* 健康球回归「小仪表」：环 64px（--fs 默认 1.2 时），卡片里只有三段：
-       「健康分」/ 环 / 等级。曾经放大到 114px 并配了一对羽翼和一片星系盘 ——
-       太占地方也太吵。这条既守住尺寸，也守住「装饰确实撤干净了」：
+    /* 健康球是这块视觉锚点：环 140px（--fs 默认 1.2 时），卡片里只有三段：
+       「健康分」/ 环 / 等级 + 一条历史曲线。尺寸改过三轮 —— 95（配羽翼/星系盘，
+       太吵）→ 64（四张走势图要空间）→ 140（总览只剩一张图，它是全页唯一的结论，
+       该占住中心）。这条守住尺寸，也守住「装饰确实撤干净了」：
        直径按 --fs 折算（测试中途点过 A+，字号不一定是 1.2），
-       所以比的是 53.333 × --fs，不是写死 64。 */
+       所以比的是 116.667 × --fs，不是写死 140。 */
     const gaugeUi = await cdp.eval(`(() => {
       const card = document.getElementById('homeScore');
       const gauge = card && card.querySelector('.hs-gauge');
-      const hero = document.getElementById('homeHero');
-      if (!card || !gauge || !hero) return { miss: true };
+      const plot = document.getElementById('homeChartScore');
+      if (!card || !gauge || !plot) return { miss: true };
       const box = e => e.getBoundingClientRect();
       const fs = parseFloat(getComputedStyle(document.documentElement)
         .getPropertyValue('--fs')) || 1.2;
       return {
         d: box(gauge).width,
-        want: 53.333 * fs,
-        heroH: Math.round(box(hero).height),
+        want: 116.667 * fs,
         cardH: Math.round(box(card).height),
+        // 环必须在曲线左边，不能压上去
+        leftOfPlot: box(gauge).right <= box(plot).left + 1,
+        // 「环 + 等级词」这一整组要在卡片里上下居中（偏差 ≤2px）。
+        // 单比环会差十几像素 —— 环下面还挂着「健康分 优秀」，整组居中时
+        // 环心必然偏上那么多，那是排版正确的结果，不是错。
+        vOff: (() => {
+          const body = card.closest('.hc-body-split');
+          if (!body) return 99;
+          return Math.abs((box(card).top + box(card).bottom) / 2
+            - (box(body).top + box(body).bottom) / 2);
+        })(),
         wing: document.querySelectorAll('.hero-wing').length,
         galaxy: document.querySelectorAll('.hero-galaxy').length,
-        midZ: getComputedStyle(document.querySelector('.hero-mid')).zIndex,
-        sideZ: getComputedStyle(document.querySelector('.hero-side')).zIndex,
-        // 球要在卡片正中（左右 padding 对称，偏差 ≤1px）
-        off: Math.abs((box(gauge).left + box(gauge).right) / 2
-          - (box(card).left + box(card).right) / 2),
+        // 结论栏只剩两侧文字：中间那列（曾经放球）必须已经不存在
+        heroMid: document.querySelectorAll('.hero-mid').length,
       };
     })()`);
-    check('总览：健康球是小仪表（环 53.333×--fs ≈ 64px，羽翼和星系盘都已撤掉）',
+    check('总览：健康球在「健康分」卡左侧、环 116.667×--fs ≈ 140px，装饰没回来',
       !gaugeUi.miss && Math.abs(gaugeUi.d - gaugeUi.want) <= 1.5
-      // 环 + 一行等级词 + 34px 曲线 + 间距：2.5 倍环直径是「还没长回海报」的上界
-      && gaugeUi.heroH <= Math.round(gaugeUi.want * 2.5)
-      && gaugeUi.wing === 0 && gaugeUi.galaxy === 0
-      && gaugeUi.midZ === '2' && gaugeUi.sideZ === '1' && gaugeUi.off <= 1,
+      // 卡片底部留了 12px 内边距，内容区中心天然比卡片中心高 6px —— 那是排版
+      // 正确的结果，容差给到 8。
+      && gaugeUi.leftOfPlot && gaugeUi.vOff <= 8
+      && gaugeUi.wing === 0 && gaugeUi.galaxy === 0 && gaugeUi.heroMid === 0,
       gaugeUi.miss ? '找不到健康球'
         : `环 ${Math.round(gaugeUi.d)}px（期望 ${Math.round(gaugeUi.want)}）`
-          + ` · hero ${gaugeUi.heroH}px · 卡片 ${gaugeUi.cardH}px`
-          + ` · 翼 ${gaugeUi.wing} / 星系 ${gaugeUi.galaxy} · 居中偏差 ${gaugeUi.off.toFixed(1)}px`);
-    /* 健康分的历史曲线：这块唯一的「时间维度」。
-       守四件事 —— 尺寸跟着字号走、线真的画出来了（d 里不能有 NaN）、
-       悬停明细给出**实际**覆盖时长和最低分、以及断档会整条清空。
-       最后一条最容易漏：切走总览那几分钟没有采样，两段不相接的数据接成一条
-       连续曲线是骗人 —— 而这个 bug 只有「离开再回来」才看得见。 */
-    // 刚打开总览时只有一两个点，曲线还没成形（data-empty=1）。等攒到两点再量 ——
-    // 2 秒一拍，正常两拍就到，最多等 6 秒。
-    await waitFor(cdp, `typeof hsHist !== 'undefined' && hsHist.length >= 2`,
-      { label: '健康分历史攒到两点', timeout: 6000 });
+          + ` · 卡片高 ${gaugeUi.cardH}px · 在曲线左边 ${gaugeUi.leftOfPlot}`
+          + ` · 垂直偏差 ${gaugeUi.vOff.toFixed(1)}px`
+          + ` · 翼 ${gaugeUi.wing} / 星系 ${gaugeUi.galaxy} / hero-mid ${gaugeUi.heroMid}`);
+    /* 健康分走势：原来是一条 190×34、塞在环下面的小图，现在是一张正经图表卡
+       （和请求同一套组件：刻度、十字光标、图例）。这里守三件事：
+       线真的画出来了、刻度里没有 NaN、只有一次采样时明确写「正在采样」
+       而不是留一块空白（那看着像坏了）。 */
     const histUi = await cdp.eval(`(() => {
-      const svg = document.getElementById('homeScoreHist');
-      const line = document.getElementById('hsHistLine');
-      if (!svg || !line) return { miss: true };
-      const r = svg.getBoundingClientRect();
-      const fs = parseFloat(getComputedStyle(document.documentElement)
-        .getPropertyValue('--fs')) || 1.2;
-      const n = hsHist.length;
+      const host = document.getElementById('homeChartScore');
+      const svg = host && host.querySelector('svg');
+      if (!svg) return { miss: true };
+      const paths = [...svg.querySelectorAll('path')];
+      const card = host.closest('.home-chart');
       return {
-        n: n,
-        d: line.getAttribute('d') || '',
-        w: Math.round(r.width), h: Math.round(r.height),
-        wantW: Math.round(158.333 * fs), wantH: Math.round(28.333 * fs),
-        empty: svg.dataset.empty,
-        tip: document.getElementById('homeScoreTip').textContent || '',
-        span: n >= 2 ? Math.round((hsHist[n - 1].atMs - hsHist[0].atMs) / 1000) : 0,
+        n: hsHist.length,
+        paths: paths.length,
+        nan: paths.some(p => (p.getAttribute('d') || '').indexOf('NaN') >= 0),
+        legend: [...(card ? card.querySelectorAll('.hc-head .home-lg') : [])]
+          .map(x => x.textContent).join('/'),
+        tip: (document.getElementById('homeScoreTip') || {}).textContent || '',
       };
     })()`);
-    check('健康分曲线：画在环下方，尺寸跟字号走，线是真画出来的（无 NaN）',
-      !histUi.miss && histUi.n >= 2 && histUi.empty === '0'
-        && /^M[0-9.]+ [0-9.]+/.test(histUi.d) && histUi.d.indexOf('NaN') < 0
-        && Math.abs(histUi.w - histUi.wantW) <= 3
-        && Math.abs(histUi.h - histUi.wantH) <= 3,
-      histUi.miss ? '找不到曲线'
-        : `${histUi.n} 点 · ${histUi.w}×${histUi.h}（期望 ${histUi.wantW}×${histUi.wantH}）`);
-    /* 只有一次采样时也要立刻亮：原来少于两点整块 opacity:0，而第二个点要等
-       下一个 2 秒轮询 —— 页面刚打开那块空两秒多，看着像「这里坏了」。
-       一个点没有走势可画，就画一小段从右往左的短线 + 末端点。 */
+    check('健康分：走势是一张正经图表（线画出来了、无 NaN、卡头有图例）',
+      !histUi.miss && histUi.n >= 2 && histUi.paths >= 1 && !histUi.nan
+        && /健康分/.test(histUi.legend),
+      histUi.miss ? '找不到图表'
+        : `${histUi.n} 点 · ${histUi.paths} 条 path · 图例「${histUi.legend}」`);
+
     const onePt = await cdp.eval(`(() => {
       hsHist = [{ atMs: Date.now(), v: 88 }];
       drawHsHist();
-      const svg = document.getElementById('homeScoreHist');
-      const line = document.getElementById('hsHistLine');
-      return {
-        empty: svg.dataset.empty,
-        op: getComputedStyle(svg).opacity,
-        d: line.getAttribute('d') || '',
-        cy: document.getElementById('hsHistDot').getAttribute('cy'),
-      };
+      const host = document.getElementById('homeChartScore');
+      return { text: host.textContent.trim(), hasSvg: !!host.querySelector('svg') };
     })()`);
-    check('健康分曲线：只有一次采样时也立刻亮（小段短线 + 末端点，不等第二个点）',
-      onePt.empty === '0' && onePt.op === '1'
-        && /^M[\d.]+ [\d.]+L[\d.]+ [\d.]+$/.test(onePt.d) && onePt.d.indexOf('NaN') < 0,
-      `empty=${onePt.empty} · op=${onePt.op} · d=${onePt.d}`);
-    check('健康分曲线：悬停明细写出实际覆盖时长与最低分（不硬写「近 5 分钟」）',
-      !histUi.miss && (histUi.span < 5 || /最近 .*最低/.test(histUi.tip)),
-      histUi.miss ? '' : `跨度 ${histUi.span}s · ${(histUi.tip || '').slice(0, 40)}`);
+    check('健康分：只有一个采样点时明说「正在采样」，不留一块空白',
+      !onePt.hasSvg && /正在采样/.test(onePt.text),
+      onePt.hasSvg ? '竟然画出一条线' : onePt.text.slice(0, 24));
 
-    /* 断档清空：塞两个一分钟前的点，等下一次轮询（2 秒）走一遍 renderHomeScore，
-       它们必须被丢掉。等条件而不是睡固定时长 —— 轮询本身有抖动。 */
-    await cdp.eval(`document.getElementById('btnOverview').click()`);
-    await sleep(400);
-    const histReset = await cdp.eval(`(async () => {
-      hsHist = [{ atMs: Date.now() - 60000, v: 40 }, { atMs: Date.now() - 58000, v: 41 }];
-      drawHsHist();
-      const before = hsHist.length;
-      const deadline = Date.now() + 6000;
-      while (Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, 200));
-        if (hsHist.length && hsHist[0].v !== 40) break;
-      }
-      const vals = hsHist.map(p => p.v);
-      return { before: before, after: hsHist.length, kept: vals.indexOf(40) >= 0 };
-    })()`);
-    check('健康分曲线：断档（切走总览 / 暂停轮询）整条清空，不画假连续',
-      histReset.before === 2 && histReset.after >= 1 && histReset.kept === false,
-      `插入 2 点 → 轮询后 ${histReset.after} 点 · 旧点还在 ${histReset.kept}`);
+    check('健康分：悬停明细列出六项权重与扣分最多的一项（分数不解释就是玄学）',
+      /排队/.test(histUi.tip) && /等锁/.test(histUi.tip) && /内存/.test(histUi.tip)
+        && /扣分最多|各项满分/.test(histUi.tip),
+      (histUi.tip || '（空）').slice(0, 44));
 
-    /* 坐标：四张图都要有 y 刻度，请求图左右各一套；刻度里不能出现负数
-       （CPU 的 minSpan 撑开曾经造出「-0.2 核」）。 */
+    /* 坐标：y 刻度必须有，请求图左右各一套；刻度里不能出现负数
+       （CPU 的 minSpan 撑开曾经造出「-0.2 核」，那段逻辑现在只在监控页用）。 */
     const axisIssue = [];
     for (const c of charts) {
       if (!c.axisL) axisIssue.push(c.title + ' 没有 y 刻度');
       if (/^-|\|\-|\s-/.test(c.axisL + '|' + c.axisR)) axisIssue.push(c.title + ' 刻度含负数：' + c.axisL + ' / ' + c.axisR);
     }
     if (!chartOf('请求').axisR) axisIssue.push('请求图缺右轴');
-    check('总览：四张图都有 y 刻度，请求图左右各一套，且没有负数刻度',
+    check('总览：请求图有 y 刻度（左右各一套，双轴），且没有负数刻度',
       axisIssue.length === 0,
       axisIssue.length ? axisIssue.join(' · ')
         : charts.map(c => `${c.title} ${c.axisL}${c.axisR ? ' / ' + c.axisR : ''}`).join(' · '));
@@ -7220,8 +7277,8 @@ class CDP {
       return [...document.querySelectorAll('.home-plot .hp-x')].map(r =>
         [...r.querySelectorAll('span')].map(s => s.textContent.trim()));
     })()`);
-    check('总览：四张图的 x 轴按分钟说（左「N 分钟前」、右「现在」，没有负秒）',
-      xAxisUi.length === 4 && xAxisUi.every(a => (a.length === 2 || a.length === 3)
+    check('总览：x 轴按分钟说（左「N 分钟前」、右「现在」，没有负秒）',
+      xAxisUi.length === 1 && xAxisUi.every(a => (a.length === 2 || a.length === 3)
         && /^[1-9]\d* 分钟前$/.test(a[0]) && a[a.length - 1] === '现在'
         // 中间那格是实际中点，半点允许一位小数（1.5 分钟前）
         && (a.length === 2 || /^[1-9]\d*(\.\d)? 分钟前$/.test(a[1]))),
@@ -7452,9 +7509,24 @@ class CDP {
       document.querySelector('.home').appendChild(sw);
       const accent = rgb(getComputedStyle(sw).color);
       sw.remove();
+      // I/O 那三条线已经搬进「监控 · 存储」页，不在总览的 DOM 里了。
+      // 但它们的颜色仍是 --hm-alt / --hm-ok / --hm-warn 三个变量，直接量变量，
+      // 和页面结构解耦 —— 以后再搬位置这条体检也不会失真。
+      const probeVar = name => {
+        const sp = document.createElement('span');
+        sp.style.color = 'var(' + name + ')';
+        document.querySelector('.home').appendChild(sp);
+        const c = rgb(getComputedStyle(sp).color);
+        sp.remove();
+        return c;
+      };
       return {
         theme: document.documentElement.getAttribute('data-theme') || 'dark',
         cardBg, series,
+        ioHues: ['--hm-alt', '--hm-ok', '--hm-warn'].map(n => {
+          const c = probeVar(n);
+          return c && hue(c) != null ? +hue(c).toFixed(0) : null;
+        }),
         grade: document.getElementById('homeScore').dataset.grade,
         ring: { cr: +ratio(ring, cardBg).toFixed(2),
                 hue: hue(ring) == null ? null : +hue(ring).toFixed(0),
@@ -7467,12 +7539,13 @@ class CDP {
       await cdp.eval(`applyTheme('${th}', true)`);
       await settle(cdp);
       const p = await cdp.eval(`__skinProbe()`);
-      // 「连接」是右轴上的次要线（中性灰），色相本来就和 QPS 接近，只查对比度不查色相
-      const io = p.series.filter(s => s.chart === '存储 I/O');
+      // 「连接」是右轴上的次要线（中性灰），色相本来就和 QPS 接近，只查对比度不查色相。
+      // 存储 I/O 那三条线的色相从 CSS 变量量（图已经搬到监控页）。
+      const io = (p.ioHues || []).filter(h => h != null);
       let minGap = 360;
       for (let i = 0; i < io.length; i++) {
         for (let j = i + 1; j < io.length; j++) {
-          const d = Math.abs(io[i].hue - io[j].hue);
+          const d = Math.abs(io[i] - io[j]);
           minGap = Math.min(minGap, Math.min(d, 360 - d));
         }
       }

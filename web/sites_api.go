@@ -1,10 +1,14 @@
 package web
 
 import (
+	"log"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"godb/config"
 	"godb/gojs"
 )
 
@@ -27,6 +31,9 @@ type siteView struct {
 	Running   bool     `json:"running"`
 	Enabled   bool     `json:"enabled"`
 	Main      bool     `json:"main"`
+	// Scripts 是这个站点 web/<name>/ 下的 .js 个数。
+	// 放在列表里，是为了让「站点管理」能在不跳转的情况下看出每个站点有多少内容。
+	Scripts   int      `json:"scripts"`
 	Error     string   `json:"error,omitempty"`
 }
 
@@ -62,7 +69,8 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	}
 	conf := s.Config.Get()
 	site, ok := conf.SiteByName(name)
-	if !ok {
+	// create 要的是「还不存在的站点」，所以不能在这被 404 挡掉
+	if !ok && action != "create" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有站点 " + name})
 		return
 	}
@@ -73,6 +81,152 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// create：新增一个站点。
+	// 站点名同时是目录名（web/<name>/），建的时候顺手把目录和入口脚本铺好 ——
+	// 配了站点却没有目录，访问时 404 是最容易被当成「功能坏了」的一种状态。
+	if action == "create" {
+		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		port, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
+		if err != nil || port < 1 || port > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "端口要在 1~65535 之间"})
+			return
+		}
+		next := conf
+		next.Sites = append([]config.Site(nil), conf.Sites...)
+		next.Sites = append(next.Sites, config.Site{
+			Name: name,
+			Port: port,
+			// 新站点默认给一个 hello 脚本（gojs.EnsureSiteWorkspace 铺）
+			DBs: []string{"*"},
+		})
+		next.Normalize()
+		if err := next.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		saved, err := s.Config.Save(next)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.Net != nil {
+			if err := s.Net.Apply(saved.Network); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error": "站点已保存，但监听没起来：" + err.Error(),
+				})
+				return
+			}
+		}
+		for _, st := range saved.Sites {
+			if strings.EqualFold(st.Name, name) {
+				if err := s.ensureSiteDirs(st.Name); err != nil {
+					log.Printf("准备站点 %s 的目录失败: %v", st.Name, err)
+				}
+			}
+		}
+		s.writeSiteList(w)
+		return
+	}
+
+	// delete：从配置里移除站点。目录保留 —— 脚本是用户的东西，
+	// 删配置顺手删文件是不可逆的，留给用户自己去资源管理器里删。
+	if action == "delete" {
+		if strings.EqualFold(site.Name, conf.MainSite) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "主站点不能删除：控制台在它上面"})
+			return
+		}
+		next := conf
+		next.Sites = make([]config.Site, 0, len(conf.Sites))
+		for _, st := range conf.Sites {
+			if strings.EqualFold(st.Name, site.Name) {
+				continue
+			}
+			next.Sites = append(next.Sites, st)
+		}
+		next.Normalize()
+		if err := next.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if _, err := s.Config.Save(next); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.Net != nil {
+			_ = s.Net.Apply(next.Network)
+		}
+		s.writeSiteList(w)
+		return
+	}
+
+	// set：改这个站点的端口 / 远程 / 可访问库 / 默认库 / 启用，只动传了的字段。
+	//
+	// 为什么不复用 /api/config 整份提交：那边每个字段都是「整块替换」，
+	// 从站点卡片里只带两三个字段过去，会把网络/存储/超时一起清空。
+	if action == "set" {
+		if strings.EqualFold(site.Name, conf.MainSite) && r.URL.Query().Has("port") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "主站点的端口跟「连接」页的控制台端口是同一个，请到那里改",
+			})
+			return
+		}
+		next := conf
+		next.Sites = append([]config.Site(nil), conf.Sites...)
+		for i := range next.Sites {
+			st := &next.Sites[i]
+			if !strings.EqualFold(st.Name, site.Name) {
+				continue
+			}
+			if r.URL.Query().Has("port") {
+				port, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
+				if err != nil || port < 1 || port > 65535 {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "端口要在 1~65535 之间"})
+					return
+				}
+				st.Port = port
+			}
+			if r.URL.Query().Has("remote") {
+				st.Remote = r.URL.Query().Get("remote") == "1"
+			}
+			if r.URL.Query().Has("dbs") {
+				raw := strings.Split(r.URL.Query().Get("dbs"), ",")
+				out := make([]string, 0, len(raw))
+				for _, d := range raw {
+					if d = strings.TrimSpace(d); d != "" {
+						out = append(out, d)
+					}
+				}
+				st.DBs = out
+			}
+			if r.URL.Query().Has("defdb") {
+				st.DefaultDB = strings.TrimSpace(r.URL.Query().Get("defdb"))
+			}
+			if r.URL.Query().Has("enabled") {
+				on := r.URL.Query().Get("enabled") == "1"
+				st.Enabled = &on
+			}
+		}
+		next.Normalize()
+		if err := next.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if _, err := s.Config.Save(next); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.Net != nil {
+			if err := s.Net.Apply(next.Network); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error": "已保存，但监听没起来：" + err.Error(),
+				})
+				return
+			}
+		}
+		s.writeSiteList(w)
+		return
+	}
+
 	switch action {
 	case "start":
 		if err := s.Net.StartSite(site.Name); err != nil {
@@ -109,6 +263,7 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 		key := strings.ToLower(site.Name)
 		v := siteView{
 			Name:      site.Name,
+			Scripts:   s.countSiteScripts(site.Name),
 			Addr:      site.Addr(),
 			Port:      site.Port,
 			DBs:       site.DBs,
@@ -184,4 +339,31 @@ func (s *Server) ensureSiteDirs(name string) error {
 		return err
 	}
 	return EnsureSiteAt(filepath.Join(root, "wwwroot"))
+}
+
+// countSiteScripts 数一个站点 web/<name>/ 下的 .js 文件。
+// 读目录而不是问 gojs 的缓存：站点没启动时也要能显示「有几个脚本」。
+func (s *Server) countSiteScripts(name string) int {
+	root := s.siteRootOf(name)
+	if root == "" {
+		return 0
+	}
+	n := 0
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			// wwwroot 是静态资源，不算脚本
+			if d.Name() == "wwwroot" && p != root {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".js") {
+			n++
+		}
+		return nil
+	})
+	return n
 }

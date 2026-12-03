@@ -308,8 +308,337 @@ function recentTable(recent) {
   return wrap;
 }
 
+/* 站点管理是「左边选、右边看」：点站点只切换右边的视图，不跳转。
+   跳转会离开当前控制台（每个端口一套会话），看两个站点的端口就得来回切页面 ——
+   要真的去到那个站点，用右边的「打开站点」按钮，那是显式的动作。 */
+let jsaSites = [];
+let jsaSel = '';
+let jsaData = null;
+
+function jsaSelSite() {
+  return jsaSites.find(x => x.name === jsaSel) || jsaSites[0] || {};
+}
+
+// 重新拉站点表并重画（选中保持不变）
+async function jsaReloadSites() {
+  try {
+    const sd = await api('/api/sites');
+    if (sd && sd.sites) { jsaSites = sd.sites; jsaPaint(); }
+  } catch (e) { /* 拉不到就保持现状 */ }
+}
+
+// 只重画左栏 + 右侧主页，统计区留着不动（它跟选中的站点无关）
+function jsaPaint() {
+  const body = document.getElementById('jsappBody');
+  if (!body || !jsaData) return;
+  body.querySelectorAll('.jsa-home').forEach(n => n.remove());
+  renderJSAppNav(jsaData, jsaSites);
+  renderSiteHome(body, jsaData);
+}
+
+/* ---- 左栏：站点树（IIS 式）----
+   站点 → 文件，两段。站点的「切换」其实是换端口：每个站点有自己的会话和
+   当前库，所以在同一页里换数据源会串味，点别的站点直接跳过去。 */
+function renderJSAppNav(d, sites) {
+  const box = document.getElementById('jsaNav');
+  if (!box) return;
+  box.innerHTML = '';
+
+  const cur = jsaSelSite() || {};
+
+  box.appendChild(el('div', 'jsa-nav-sec', '站点'));
+  for (const st of sites) {
+    const on = st.name === cur.name;
+    const row = el('div', 'jsa-site' + (on ? ' on' : ''));
+    row.appendChild(el('i', 'jsa-site-curl' + (st.running ? ' on' : '')));
+    row.appendChild(el('span', 'jsa-site-nm', st.name + (st.main ? ' · 控制台' : '')));
+    row.appendChild(el('span', 'jsa-site-pt', String(st.port)));
+    row.title = on ? '当前站点'
+      : (st.running ? '打开 http://' + st.addr + '/#jsapp' : (st.error || '这个站点没在运行'));
+    if (!on) {
+      // 只切右边的内容，不离开当前控制台
+      row.addEventListener('click', () => {
+        jsaSel = st.name;
+        jsaPaint();
+      });
+    }
+    box.appendChild(row);
+  }
+
+  // 新增站点属于这个子系统自己，不再跳去设置页（那边是整份配置表单，
+  // 从「加一个站点」进去要滚过网络/存储/超时才能找到站点那一段，不合理）
+  const add = el('button', 'jsa-site-foot', '+ 新增站点');
+  add.type = 'button';
+  add.addEventListener('click', () => {
+    if (box.querySelector('.jsa-add')) { box.querySelector('.jsa-add').remove(); return; }
+    const form = el('div', 'jsa-add');
+    const ni = document.createElement('input');
+    ni.type = 'text';
+    ni.placeholder = '站点名，比如 shop';
+    ni.className = 'jsa-add-in';
+    const pi = document.createElement('input');
+    pi.type = 'number';
+    pi.placeholder = '端口';
+    pi.className = 'jsa-add-in jsa-add-port';
+    const ok = el('button', 'btn btn-sm', '创建');
+    ok.type = 'button';
+    ok.addEventListener('click', async () => {
+      const name = ni.value.trim();
+      const port = parseInt(pi.value, 10);
+      if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
+        toast('站点名只能是小写字母、数字、下划线，且不能以数字开头', true);
+        return;
+      }
+      if (!port || port < 1 || port > 65535) { toast('端口要在 1~65535 之间', true); return; }
+      ok.disabled = true;
+      try {
+        const res = await fetch('/api/sites?action=create&name=' + encodeURIComponent(name)
+          + '&port=' + port, { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); ok.disabled = false; return; }
+        toast('站点 ' + name + ' 已创建（默认一个 hello 脚本）');
+        jsaSel = name;
+        await jsaReloadSites();
+      } catch (e) { toast('创建失败：' + e.message, true); ok.disabled = false; }
+    });
+    form.appendChild(ni);
+    form.appendChild(pi);
+    form.appendChild(ok);
+    box.appendChild(form);
+    ni.focus();
+  });
+  box.appendChild(add);
+}
+
+/* ---- 右侧：站点主页（IIS 那种「点站点 → 出来一堆功能」） ----
+   端口可以直接改（走 /api/sites?action=set，只动这一个字段）；
+   SSL 目前只有 PG 协议支持，HTTP 站点还没有 —— 这里如实写出来，不做假开关。 */
+function renderSiteHome(body, d) {
+  if (!body) return;
+  const cur = jsaSelSite();
+  if (!cur.name) return;
+
+  // 改完端口 / 启停之后重新拉一次站点表，保留左边的选中，不整页刷新
+  const refresh = async () => {
+    try {
+      const sd = await api('/api/sites');
+      if (sd && sd.sites) { jsaSites = sd.sites; jsaPaint(); }
+    } catch (e) { /* 拉不到就保持现状 */ }
+  };
+
+  const box = el('div', 'jsa-home');
+
+  const head = el('div', 'jsa-home-head');
+  head.appendChild(el('i', 'jsa-site-curl' + (cur.running ? ' on' : '')));
+  const t = el('div', 'jsa-home-title');
+  t.appendChild(el('div', 'jsa-home-name', cur.name + (cur.main ? ' · 控制台' : '')));
+  t.appendChild(el('div', 'jsa-home-addr',
+    (cur.addr || '') + ' · ' + (cur.running ? '运行中'
+      : (cur.error ? '未运行：' + cur.error : '未运行'))));
+  head.appendChild(t);
+
+  const ops = el('div', 'jsa-home-ops');
+  // 「打开站点」是显式动作：换端口意味着换一套会话与当前库，
+  // 所以点左边只切视图，真要去那个站点得按这个按钮
+  if (cur.running && String(cur.port) !== String(location.port)) {
+    const open = el('button', 'btn btn-sm', '打开站点');
+    open.type = 'button';
+    open.title = '在浏览器里打开 http://' + cur.addr + '/';
+    open.addEventListener('click', () => window.open('http://' + cur.addr + '/#jsapp', '_blank'));
+    ops.appendChild(open);
+  }
+  if (!cur.main && cur.running !== undefined) {
+    const b = el('button', 'btn btn-sm', cur.running ? '停止' : '启动');
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const res = await fetch('/api/sites?action=' + (cur.running ? 'stop' : 'start')
+          + '&name=' + encodeURIComponent(cur.name), { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); b.disabled = false; return; }
+        toast('站点 ' + cur.name + (cur.running ? ' 已停止' : ' 已启动'));
+        await refresh();
+      } catch (e) { toast('操作失败：' + e.message, true); b.disabled = false; }
+    });
+    ops.appendChild(b);
+  }
+  head.appendChild(ops);
+  box.appendChild(head);
+
+  const grid = el('div', 'jsa-home-grid');
+
+  // 端口
+  const cPort = el('div', 'jsa-card');
+  cPort.appendChild(el('div', 'jsa-card-k', '端口'));
+  if (cur.main) {
+    cPort.appendChild(el('div', 'jsa-card-v', String(cur.port)));
+    cPort.appendChild(el('div', 'jsa-card-sub', '跟「连接」页的控制台端口是同一个'));
+  } else {
+    const inp = document.createElement('input');
+    inp.type = 'number';
+    inp.min = '1';
+    inp.max = '65535';
+    inp.className = 'jsa-port';
+    inp.value = String(cur.port || '');
+    const save = el('button', 'btn btn-sm', '保存');
+    save.type = 'button';
+    save.addEventListener('click', async () => {
+      const port = parseInt(inp.value, 10);
+      if (!port || port < 1 || port > 65535) { toast('端口要在 1~65535 之间', true); return; }
+      save.disabled = true;
+      try {
+        const res = await fetch('/api/sites?action=set&name=' + encodeURIComponent(cur.name)
+          + '&port=' + port + '&remote=' + (cur.remote ? '1' : '0'), { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); save.disabled = false; return; }
+        toast('已改到端口 ' + port);
+        await refresh();
+      } catch (e) { toast('保存失败：' + e.message, true); save.disabled = false; }
+    });
+    const row = el('div', 'jsa-card-edit');
+    row.appendChild(inp);
+    row.appendChild(save);
+    cPort.appendChild(row);
+    cPort.appendChild(el('div', 'jsa-card-sub', '改完立刻重开监听 · 主站点端口不在这里改'));
+  }
+  grid.appendChild(cPort);
+
+  // 访问控制：可访问的库 / 默认库 / 远程 / 启用。
+  // 这些原来是设置页「站点」页签里的字段 —— 站点既然是 JS 应用这个子系统的
+  // 组成部分，配置就该跟着站点走，而不是散在整份全局配置表单里。
+  const cAcc = el('div', 'jsa-card jsa-card-wide');
+  cAcc.appendChild(el('div', 'jsa-card-k', '访问控制'));
+  const mkField = (label, value, ph) => {
+    const w = el('label', 'jsa-field');
+    w.appendChild(el('span', 'jsa-field-k', label));
+    const i = document.createElement('input');
+    i.type = 'text';
+    i.className = 'jsa-add-in';
+    i.value = value;
+    if (ph) i.placeholder = ph;
+    w.appendChild(i);
+    return { w, i };
+  };
+  const fDbs = mkField('可访问的库', (cur.dbs || []).join(', '), '* 或 blog, shop');
+  const fDef = mkField('默认库', cur.defaultDB || '', '留空 = 全局默认库');
+  cAcc.appendChild(fDbs.w);
+  cAcc.appendChild(fDef.w);
+
+  const swRow = el('div', 'jsa-field-row');
+  const rLab = el('label', 'jsa-check');
+  const rIn = document.createElement('input');
+  rIn.type = 'checkbox';
+  rIn.checked = !!cur.remote;
+  rLab.appendChild(rIn);
+  rLab.appendChild(el('span', '', '远程访问（0.0.0.0）'));
+  swRow.appendChild(rLab);
+  let eIn = null;
+  if (!cur.main) {
+    const eLab = el('label', 'jsa-check');
+    eIn = document.createElement('input');
+    eIn.type = 'checkbox';
+    eIn.checked = cur.enabled !== false;
+    eLab.appendChild(eIn);
+    eLab.appendChild(el('span', '', '启用'));
+    swRow.appendChild(eLab);
+  }
+  cAcc.appendChild(swRow);
+
+  const saveAcc = el('button', 'btn btn-sm', '保存访问控制');
+  saveAcc.type = 'button';
+  saveAcc.addEventListener('click', async () => {
+    let q = '/api/sites?action=set&name=' + encodeURIComponent(cur.name)
+      + '&dbs=' + encodeURIComponent(fDbs.i.value.replace(/[，、]/g, ','))
+      + '&defdb=' + encodeURIComponent(fDef.i.value.trim())
+      + '&remote=' + (rIn.checked ? '1' : '0');
+    if (eIn) q += '&enabled=' + (eIn.checked ? '1' : '0');
+    saveAcc.disabled = true;
+    try {
+      const res = await fetch(q, { method: 'POST' });
+      const dd = await res.json().catch(() => ({}));
+      if (dd.error) { toast(dd.error, true); saveAcc.disabled = false; return; }
+      toast('访问控制已保存');
+      await jsaReloadSites();
+    } catch (e) { toast('保存失败：' + e.message, true); saveAcc.disabled = false; }
+  });
+  cAcc.appendChild(saveAcc);
+  grid.appendChild(cAcc);
+
+  // 访问范围
+  const cNet = el('div', 'jsa-card');
+  cNet.appendChild(el('div', 'jsa-card-k', '访问范围'));
+  cNet.appendChild(el('div', 'jsa-card-v', cur.remote ? '所有网卡' : '仅本机'));
+  cNet.appendChild(el('div', 'jsa-card-sub',
+    cur.remote ? '0.0.0.0 —— 局域网可访问' : '127.0.0.1 —— 只有本机能连'));
+  grid.appendChild(cNet);
+
+  // 内容
+  const cCont = el('div', 'jsa-card');
+  cCont.appendChild(el('div', 'jsa-card-k', '内容'));
+  cCont.appendChild(el('div', 'jsa-card-v', (cur.scripts || 0) + ' 个脚本'));
+  cCont.appendChild(el('div', 'jsa-card-sub',
+    'web/' + cur.name + '/ · ' + (cur.main ? '点右上「打开工作区」编辑'
+      : '打开该站点后在「工作区」里编辑')));
+  grid.appendChild(cCont);
+
+  // SSL
+  const cSSL = el('div', 'jsa-card off');
+  cSSL.appendChild(el('div', 'jsa-card-k', 'SSL / HTTPS'));
+  cSSL.appendChild(el('div', 'jsa-card-v', '暂不支持'));
+  cSSL.appendChild(el('div', 'jsa-card-sub',
+    '目前只有 PostgreSQL 协议支持 TLS；HTTP 站点的证书与监听还没做'));
+  grid.appendChild(cSSL);
+
+  box.appendChild(grid);
+
+  // 删除是危险动作，单独一条，离普通配置远一点。
+  // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。
+  if (!cur.main) {
+    const danger = el('div', 'jsa-danger');
+    const del = el('button', 'set-linkbtn', '删除这个站点…');
+    del.type = 'button';
+    del.title = '只从配置里移除；web/' + cur.name + '/ 里的脚本不会删';
+    del.addEventListener('click', async () => {
+      if (!window.confirm('从配置里删除站点 ' + cur.name
+        + '？\n\n脚本目录 web/' + cur.name + '/ 会保留，可以之后再建回来。')) return;
+      try {
+        const res = await fetch('/api/sites?action=delete&name=' + encodeURIComponent(cur.name),
+          { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); return; }
+        toast('站点 ' + cur.name + ' 已删除');
+        jsaSel = '';
+        await jsaReloadSites();
+      } catch (e) { toast('删除失败：' + e.message, true); }
+    });
+    danger.appendChild(del);
+    box.appendChild(danger);
+  }
+
+  body.insertBefore(box, body.firstChild);
+}
+
 function renderJSApp(d) {
-  document.getElementById('jsappRoot').textContent = '脚本目录：' + (d.webRoot || '未知');
+  // 带上「当前站点 · 地址」：脚本目录是 <数据目录>/web/<站点>/，只写路径看不出
+  // 用的是哪个站点、跑在哪个端口 —— 这两件事恰恰是最常要确认的。
+  const rootEl = document.getElementById('jsappRoot');
+  rootEl.textContent = '脚本目录：' + (d.webRoot || '未知');
+  api('/api/sites').then(sd => {
+    const sites = (sd && sd.sites) || [];
+    const port = String(location.port || (location.protocol === 'https:' ? '443' : '80'));
+    const cur = sites.find(x => String(x.port) === port) || sites.find(x => x.main) || {};
+    if (cur.name) {
+      rootEl.textContent = '站点 ' + cur.name + ' · ' + (cur.addr || '?')
+        + ' · 脚本目录 ' + (d.webRoot || '未知');
+    }
+    jsaSites = sites;
+    jsaData = d;
+    // 首次进来默认选当前端口对应的站点（当前端口找不到就退回主站点）
+    if (!jsaSel || !sites.some(x => x.name === jsaSel)) jsaSel = cur.name || '';
+    renderJSAppNav(d, sites);
+    renderSiteHome(document.getElementById('jsappBody'), d);
+  }).catch(() => renderJSAppNav(d, []));
   const o = d.overview || {};
 
   // ---- 顶部大数字 ----
@@ -580,7 +909,10 @@ function jswRenderTree() {
     for (const f of node.files) {
       const tab = jswTab(f.path);
       const row = el('div', 'jsw-node jsw-file' + (jsw.active === f.path ? ' on' : ''));
-      row.style.paddingLeft = (pad + 12) + 'px';
+      // 缩进和目录行用同一个 pad：文件与子目录都是这个节点的子项，必须同列。
+      // 这里原来写的是 pad + 12 —— 于是「api 下的 js」比「api 下的 users 目录」
+      // 低一整级，看上去像那些文件被塞进了某个看不见的子目录里。
+      row.style.paddingLeft = pad + 'px';
       row.appendChild(el('span', 'jsw-caret', ''));
       row.appendChild(el('span', 'jsw-name', f.path.slice(f.path.lastIndexOf('/') + 1)));
       if (tab && tab.dirty) row.appendChild(el('span', 'jsw-dot', '●'));
@@ -698,6 +1030,16 @@ function jswCreateEditor(tab) {
     c.showHint(jsHintOptions());
   });
   attachHover(cm);
+
+  // 右键菜单必须绑在**这个**实例的 wrapper 上并 stopPropagation：
+  // app.js 在 document 上挂了「目标是 .CodeMirror 就弹 SQL 编辑器菜单」，
+  // 而这里的编辑器也是 .CodeMirror —— 不拦就会出现「在 JS 里右键，弹出
+  // 插入建表模板 / 清空 SQL」，点一下清空还会把主编辑区的 SQL 抹掉。
+  cm.getWrapperElement().addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    jswEditorMenu(cm, tab, ev);
+  });
 
   cm.on('change', () => {
     if (!tab.canEdit || tab.loading) return;
@@ -1246,6 +1588,53 @@ async function jswDelete(path) {
   toast('已删除，回收站：' + (r.trash || ''));
 }
 
+// 编辑器右键菜单：只做**编辑**这件事，不含 SQL 的模板 / 历史 / 清空。
+// 保存和运行给在这里是因为它们最常被想起来，而 Ctrl+S / Ctrl+Enter 不一定记得住。
+function jswEditorMenu(cm, tab, ev) {
+  const sel = cm.getSelection();
+  const ro = cm.getOption('readOnly');
+  const canEdit = !ro && !!tab.canEdit;
+  const items = [
+    { label: '剪切', hint: 'Ctrl+X', disabled: !sel || !canEdit, run: () => jswClip(cm, true) },
+    { label: '复制', hint: 'Ctrl+C', disabled: !sel, run: () => jswClip(cm, false) },
+    { label: '粘贴', hint: 'Ctrl+V', disabled: !canEdit, run: () => jswPaste(cm) },
+    { sep: true },
+    { label: '全选', hint: 'Ctrl+A', run: () => cm.execCommand('selectAll') },
+    { sep: true },
+    { label: '保存', hint: 'Ctrl+S', disabled: !canEdit || !tab.dirty, run: () => jswSave(tab.path) },
+    { label: '运行', hint: 'Ctrl+Enter', run: () => { jswSetPanel('run'); jswRun(tab.path); } },
+    { sep: true },
+    { label: '关闭标签', hint: 'Ctrl+W', run: () => jswCloseTab(tab.path) },
+  ];
+  showCtxMenu(ev.clientX, ev.clientY, items);
+}
+
+function jswClip(cm, cut) {
+  const sel = cm.getSelection();
+  if (!sel) return;
+  navigator.clipboard.writeText(sel).then(() => {
+    if (!cut) return;
+    cm.replaceSelection('');
+    cm.focus();
+  }).catch(() => {
+    // 非 https / 非 localhost 时脚本写剪贴板会被拒 —— 别静默失败
+    toast('浏览器不允许脚本写剪贴板，请用 Ctrl+C / Ctrl+X', true);
+  });
+}
+
+async function jswPaste(cm) {
+  let text = '';
+  try {
+    text = await navigator.clipboard.readText();
+  } catch (e) {
+    toast('浏览器不允许脚本读剪贴板，请用 Ctrl+V', true);
+    return;
+  }
+  if (!text) return;
+  cm.replaceSelection(text);
+  cm.focus();
+}
+
 // 右键菜单：文件与目录各一套（目录多一项"在这里新建"）
 function jswNodeMenu(ev, path, isDir) {
   const items = [];
@@ -1264,9 +1653,72 @@ function jswNodeMenu(ev, path, isDir) {
 
 /* ---- 按钮接线 ---- */
 
+/* ---- 站点：一个端口一套脚本 ----
+   配置的入口本来只在「设置 → 站点」里，从 JS 应用这一侧既看不到当前跑在哪个站点，
+   也不知道还有哪些站点、端口是多少 —— 配了 8081 却找不到地方改，就成了「功能没做」。
+   这里只做**看得见 + 能过去**：列站点、点开、跳设置。真正的编辑仍在设置页（那边还要
+   校验端口冲突、库白名单、启停，重复一套只会两处不一致）。 */
+async function jsaOpenSites() {
+  const menu = document.getElementById('jsappSiteMenu');
+  const btn = document.getElementById('btnJSAppSites');
+  if (!menu || !btn) return;
+  if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; }
+
+  let d = null;
+  try { d = await api('/api/sites'); } catch (e) { toast('读取站点失败：' + e.message, true); return; }
+  const sites = (d && d.sites) || [];
+
+  menu.innerHTML = '';
+  const head = el('div', 'jsa-site-head', '站点 · 一个端口一套脚本');
+  menu.appendChild(head);
+
+  for (const st of sites) {
+    const row = el('div', 'jsa-site-row' + (st.main ? ' main' : ''));
+    const dot = el('i', 'jsa-site-dot' + (st.running ? ' on' : ''));
+    row.appendChild(dot);
+    const txt = el('div', 'jsa-site-txt');
+    txt.appendChild(el('div', 'jsa-site-name', st.name + (st.main ? ' · 控制台' : '')));
+    txt.appendChild(el('div', 'jsa-site-addr',
+      (st.addr || '') + (st.running ? '' : (st.error ? ' · 未启动' : ' · 未运行'))));
+    row.appendChild(txt);
+    row.title = st.error || ('打开 http://' + st.addr + (st.main ? '/' : '/app/'));
+    row.addEventListener('click', () => {
+      menu.classList.add('hidden');
+      // 主站点是控制台，副站点直接去脚本入口
+      window.open('http://' + st.addr + (st.main ? '/' : '/app/'), '_blank');
+    });
+    menu.appendChild(row);
+  }
+
+  const foot = el('button', 'jsa-site-foot', '站点设置（端口 / 新增 / 启停）→');
+  foot.type = 'button';
+  foot.addEventListener('click', () => {
+    menu.classList.add('hidden');
+    if (typeof openSettings === 'function') openSettings();
+    if (typeof setSettingsPane === 'function') setSettingsPane('site');
+  });
+  menu.appendChild(foot);
+
+  // 摆在按钮下面，右边不出屏
+  const r = btn.getBoundingClientRect();
+  const w = 300;
+  menu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+  menu.style.top = (r.bottom + 6) + 'px';
+  menu.classList.remove('hidden');
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const menu = document.getElementById('jsappSiteMenu');
+  if (!menu || menu.classList.contains('hidden')) return;
+  if (menu.contains(e.target)) return;
+  if (e.target.closest && e.target.closest('#btnJSAppSites')) return;
+  menu.classList.add('hidden');
+}, true);
+
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
 document.getElementById('btnJSAppWorkspace').addEventListener('click', () => openWorkspace(''));
+document.getElementById('btnJSAppSites').addEventListener('click', jsaOpenSites);
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
   await api('/api/jsapp', { action: 'reset' });
@@ -1291,6 +1743,22 @@ document.addEventListener('keydown', (e) => {
   if (!document.getElementById('askModal').classList.contains('hidden')) return;
   jswSetZen(false);
   e.stopPropagation();
+}, true);
+
+/* F5 = 执行 SQL 是 app.js 定的（在 document 的捕获阶段，且注册早于本文件），
+   所以在 JS 编辑器里按 F5 会去跑主编辑区的 SQL。要从 window 的捕获阶段抢 ——
+   那是唯一比 document 更早的一站。这里把 F5 映射成「运行当前脚本」，
+   和 Ctrl+Enter 一致；带修饰键的（Ctrl+F5 硬刷新）原样放行。 */
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'F5' || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const t = e.target;
+  if (!(t instanceof Element) || !t.closest('.jsw-ed')) return;
+  if (document.querySelector('.modal:not(.hidden)')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!jsw.active) { toast('先打开一个文件', true); return; }
+  jswSetPanel('run');
+  jswRun(jsw.active);
 }, true);
 
 document.getElementById('btnJswNewFile').addEventListener('click', () => jswNewFile(''));

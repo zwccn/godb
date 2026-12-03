@@ -2413,11 +2413,13 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .home {
      把底部那条结论搬上来填两侧，顺带省掉底部 46px —— 全给走势图。
      球缩到 64 之后两侧文字会贴得近一点（gap 20 → 16），不然中间像隔着一条河。
      下面留 6px：仪表贴着 KPI 卡会显得两块挤在一起，每省下的一像素都还给图。 */
+  /* 环搬进「健康分」卡之后，这里只剩一行结论：左边一句话、右边累计数。
+     两列而不是三列 —— 中间那列空了，留着只会把两边越推越远。 */
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  column-gap: 16px;
-  padding: 0 4px 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 24px;
+  padding: 2px 4px 10px;
 }
 /* 中间那一列：只放仪表。
    曾经在球两侧挂过一对「羽翼」、球背后铺过一片「星系盘」—— 那是把总览当海报做。
@@ -2427,7 +2429,14 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .home {
    z-index 2 仍然留着：两侧文字 1，将来谁在 hero 里加背景层，球都要压在上面。
    开层叠上下文不影响里面的明细浮层 —— 浮层要压在下面的 KPI 卡上，
    而整块 hero-mid 本来就更高。 */
-.hero-side { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.hero-side {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
 .hero-side.l { align-items: flex-start; }
 .hero-side.r { align-items: flex-end; }
 .hero-mid {
@@ -2437,21 +2446,22 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .home {
   justify-content: center;
 }
 .hero-title {
-  /* 16px：这是整页唯一的结论，得比正文重一档。原来给到 18px，那是配 114px
-     大环的 —— 球缩到 64 之后，18px 的字比环还抢眼，整组反而头重脚轻。 */
-  font-size: calc(13.333px * var(--fs));
+  /* 20px：这是整页唯一的结论，仪表放大之后它就是这块的「标题」。
+     原来 13.3 是配 64px 小环的尺寸 —— 环涨到 112 还留 13.3 的话，
+     旁边两行字会缩成注释。 */
+  font-size: calc(18.333px * var(--fs));
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   color: var(--hm-text);
 }
 /* 只有真出事才给颜色：正常时这行就是普通正文色，跟着健康灯变反而吵 */
 .home-hero[data-level="yellow"] .hero-title { color: var(--hm-warn); }
 .home-hero[data-level="red"] .hero-title { color: var(--hm-danger); }
-.hero-sub { font-size: calc(11.5px * var(--fs)); line-height: 1.4; color: var(--hm-dim); }
+.hero-sub { font-size: calc(11.667px * var(--fs)); line-height: 1.5; color: var(--hm-dim); }
 .hero-meta {
   font-family: var(--mono);
-  font-size: calc(11px * var(--fs));
-  line-height: 1.5;
+  font-size: calc(11.667px * var(--fs));
+  line-height: 1.65;
   color: var(--hm-faint);
   text-align: right;
   /* 两行（累计 / 实时）而不是挤成一行：左边结论是两行，右侧一行会显得头重脚轻 */
@@ -2465,7 +2475,9 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .home {
      是整页唯一的锚点；横排（环在左、字在右）会让环偏左三十来像素。 */
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  /* 8px：环 → 等级词 这一段的呼吸。历史条另有 margin-top 13，
+     三段（环 / 词 / 曲线）的间距是递增的，读起来才有主次。 */
+  gap: 8px;
   /* 不再给底板：上下左右都是卡片的时候，中间这块裸露反而更像「结论」。
      留一点内边距当点击/悬停的热区。 */
   padding: 2px 10px;
@@ -2483,70 +2495,6 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .home {
   gap: 7px;
   line-height: 1;
 }
-/* ---- 近 5 分钟的分数走势 ----
-   环下面那条 150×26 的小图。这块徽章一共三段：环（此刻）、等级词、历史（刚才）。
-   没有坐标轴、没有网格，只有一条同色的线和一枚末端点 —— 这个尺寸上任何刻度
-   都比曲线本身更抢眼。一条 90 分的虚线当参照：分数贴着 100 时，它是唯一能读出
-   「掉了多少」的线索。 */
-.hs-hist {
-  display: block;
-  /* 190×34：这块要「看得出是一张图」。150×26 在 1400px 的页面正中就是一条细线，
-     存在感还不如它上面那行小字。宽高一起放大，线的粗细不必再靠加粗去争。 */
-  width: calc(158.333px * var(--fs));   /* 190 @ --fs 1.2 */
-  height: calc(28.333px * var(--fs));   /* 34 */
-  /* 离上面那行字远一点：贴着读会被当成「优秀」的下划线 */
-  margin-top: 9px;
-  /* 给曲线一块极淡的「画布」：只有一根线的时候，它和页面里那些卡片边框、
-     图表基线是同一种东西，读不成「图」。一层 55% 的卡片色当底 + 5px 圆角，
-     这块立刻变成「仪表上的一小块屏幕」，分量又远不到一张卡。
-     浅色皮肤下这层几乎看不出来，靠线本身的对比度也够。 */
-  background: color-mix(in srgb, var(--hm-bg-2) 35%, transparent);
-  /* 12px 圆角 + clip-path：**光有 border-radius 不够** —— 它只裁元素的背景，
-     SVG 里画出来的面积和曲线照样是直角，看图就是一个方盒子。
-     clip-path 才连内容一起裁，边角才是圆的。 */
-  border-radius: 10px;
-  clip-path: inset(0 round 10px);
-  /* 一圈 1px 的内描边：把这块从「一块暗色矩形」变成「一个仪表窗」。
-     inset 阴影画在内侧，和 clip 出来的圆角同形，不会被裁掉一半。 */
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hm-line) 70%, transparent);
-  color: var(--hs-c);
-  /* 末端点的描边会超出 viewBox 几个像素，不许裁 */
-  overflow: visible;
-  transition: opacity .25s;
-}
-/* 浅色底上同一层蓝会显得重一倍（深蓝压淡底），压到 26% */
-html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-hist-area {
-  opacity: .62;
-}
-/* 不足两个点时藏起来，但**仍然占位** —— 否则每次重进总览，整块徽章会先矮一截
-   再长高，下面的走势图跟着跳一下。 */
-.hs-hist[data-empty="1"] { opacity: 0; }
-.hs-hist-line {
-  fill: none;
-  /* 横向渐变（左淡右实），不是纯色：平线也能读出「往右在积累」 */
-  stroke: url(#hsHistStroke);
-  /* 2.2px：非缩放描边在 34px 高的图里，1.4 看着像一根辅助线 */
-  stroke-width: 2.2;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-  /* 显示宽度跟着 --fs 缩放，viewBox 是 190：不加这个，字号一调线宽就变 */
-  vector-effect: non-scaling-stroke;
-}
-/* 面积：渐变已经在 SVG 里，这里只保证它不被描边带出硬边 */
-.hs-hist-area { fill: url(#hsHistFill); }
-.hs-hist-ref {
-  stroke: var(--hm-line);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-  vector-effect: non-scaling-stroke;
-}
-.hs-hist-dot {
-  fill: currentColor;
-  /* 用底色描一圈，末端点从线上「浮」起来，而不是糊成一个色块 */
-  stroke: var(--hm-bg);
-  stroke-width: 1.4;
-  vector-effect: non-scaling-stroke;
-}
 .home-score:focus-visible { outline: 2px solid var(--hs-c); outline-offset: 3px; border-radius: 12px; }
 .home-score[data-grade="warn"] { --hs-c: var(--hm-warn); }
 .home-score[data-grade="bad"] { --hs-c: var(--hm-danger); }
@@ -2556,10 +2504,14 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-hist-a
   flex: 0 0 auto;
   /* 环的直径跟着字号缩放：数字是按比例塞进环里的，环不跟着变的话，
      用户把字号调到 1.65 就会看到「100」左右各顶到环壁。
-     53.333 = 64 / 1.2（--fs 默认 1.2 下直径 64px）。
-     原来放大过 3 倍（95 / 114px），回头看太占地方，收回来。 */
-  width: calc(53.333px * var(--fs));
-  height: calc(53.333px * var(--fs));
+     116.667 = 140 / 1.2（--fs 默认 1.2 下直径 140px）。
+
+     这个尺寸改过三轮：95（配羽翼/星系盘，太吵）→ 64（四张走势图要空间，
+     仪表让位）→ 112。现在是第三轮：总览只剩一张图，下半屏不再是四块挤在一起，
+     而这块是整个页面唯一的结论 —— 它本该是视觉锚点，64px 在 1400px 的版心里
+     只算一个图标，衬得上面那片空白很空。 */
+  width: calc(116.667px * var(--fs));
+  height: calc(116.667px * var(--fs));
   /* 自己开一个层叠上下文，好让光晕（z-index:-1）停在「胶囊底之上、环之下」。
      不开的话 -1 会跑到 .home-score 外面去；而给 .home-score 开
      （isolation / z-index）会把明细浮层的 z-index:6 一起关进这个上下文里，
@@ -2616,9 +2568,13 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-gauge:
      3.6 是 114px 大环时代的手感，小环上同比例会显得笨重（环壁比数字还抢眼）。 */
   stroke-width: 3;
 }
-.hs-bg { stroke: var(--hm-line); }
+/* 描边宽度跟着环一起放大：SVG 默认 1（viewBox 44 单位），
+   环 64px 时实际 1.6px 正好；到 140px 就只剩 3.2px，细得像根笔芯。
+   1.55 在 140 上约等于 5px，比例回到「环」而不是「线圈」。 */
+.hs-bg { stroke: var(--hm-line); stroke-width: 1.55; }
 .hs-fg {
   stroke: url(#hsGrad);
+  stroke-width: 1.55;
   stroke-linecap: round;
   /* 数字动画一秒一档，环跟着缓一下，否则每 2 秒「啪」地跳一段 */
   transition: stroke-dashoffset .6s cubic-bezier(.3, .8, .3, 1), stroke .3s;
@@ -2638,23 +2594,23 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
   align-items: center;
   justify-content: center;
   font-family: var(--mono);
-  /* 环内净宽 = 直径 × 32.4/44 ≈ 0.74（64px 时约 47px）。等宽数字宽约 0.6em，
-     三位数「100」= 1.8em → 15px 占 27px，两边各留 10px；
-     再大就会顶到环壁（16px 时「100」已经贴着描边了）。 */
-  font-size: calc(12.5px * var(--fs));
+  /* 环内净宽 = 直径 × 32.4/44 ≈ 0.74（112px 时约 83px）。等宽数字宽约 0.6em，
+     三位数「100」= 1.8em → 21.5px 占 39px，两边各留 22px，比原来更舒展。
+     环放大了字就得跟上，否则 112 的环里嵌一个 15px 的数，像走了样的徽章。 */
+  font-size: calc(22.5px * var(--fs));     /* 27 @ --fs 1.2 */
   font-weight: 600;
   line-height: 1;
   color: var(--hs-c);
   font-variant-numeric: tabular-nums;
 }
 .hs-cap {
-  font-size: calc(10px * var(--fs));
+  font-size: calc(12.5px * var(--fs));     /* 15 */
   letter-spacing: .06em;
   line-height: 1;
   color: var(--hm-faint);
 }
 .hs-grade {
-  font-size: calc(14px * var(--fs));
+  font-size: calc(20px * var(--fs));       /* 24 */
   font-weight: 600;
   line-height: 1;
   color: var(--hs-c);
@@ -2848,23 +2804,31 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
 .home-kpi[data-level="red"] .home-kpi-val { color: var(--hm-danger); }
 
 /* ---- 两条走势 ---- */
+/* 监控 · 存储页的走势曲线（带宽 / 磁盘读 / 磁盘写）。原来这张图在总览，
+   随「总览只留请求」搬过来。高度写死而不撑满：它下面还压着「空间」表，
+   撑满会把表挤出屏幕。 */
+.mon-iocurve {
+  display: flex;
+  height: 190px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
 .home-charts {
   flex: 1 1 auto;
-  min-height: 330px;      /* 再矮就别硬塞了，让整页滚 */
+  min-height: 260px;      /* 再矮就别硬塞了，让整页滚 */
   display: grid;
-  /* 两列三行：请求、存储 I/O 各占整整一行（见下面那段 :nth-child），
-     CPU 和内存各占半行。行高由容器决定（1fr）—— 以前用 auto 时，
-     卡片会被内容顶高，四张图一起往上冒。
-     用 grid-auto-rows 而不是 grid-template-rows：窄屏降到一列时是四行，
-     隐式行也要按同样规则分配，省一套模板。 */
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* 两张卡、各占一整行：健康分走势 + 请求。都是时间序列，越宽越好读，
+     所以坚持单列不并排（并排各 660px，峰值和抖动全挤在一起）。
+     CPU / 内存 / 存储 I/O 已经移进「监控」—— 那边采样更密、数字更全。 */
+  grid-template-columns: minmax(0, 1fr);
+  /* 健康分那张要多一点高度：左边是一个 140px 的环，还得容下「健康分 优秀」。
+     1.15 : 1 —— 再高就轮到请求图被压扁了。 */
+  grid-template-rows: 1.15fr 1fr;
   grid-auto-rows: minmax(0, 1fr);
   gap: 12px;
 }
-/* 前两张（请求 / 存储 I/O）横跨整行：时间序列图越宽越好读，
-   三列并排时每张只有 400 多像素，峰值和抖动全挤在一起。
-   后两张（CPU / 内存）各占半行 —— 它们的变化慢，不需要那么宽。 */
-.home-chart:nth-child(-n+2) { grid-column: 1 / -1; }
 .home-chart {
   min-width: 0;
   min-height: 0;
@@ -2932,6 +2896,32 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
   gap: 5px;
   padding: 0 14px 9px;
 }
+/* 健康分这张卡是横排：左边环（此刻）、右边曲线（刚才）。
+   竖排时环下面还要放等级词，整块会顶到卡头；横排两个都能吃满自己的高度。 */
+.hc-body-split {
+  flex-direction: row;
+  align-items: center;
+  gap: 22px;
+  padding: 0 16px 12px;
+}
+.hc-gauge-slot {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 环的直径 140，左右各留一点，免得光晕贴着卡边 */
+  padding: 0 6px 0 2px;
+}
+.hc-plot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 健康分明细浮层要能弹出卡片外：.home-chart 默认 overflow:hidden（给圆角用），
+   会把浮层裁成半截。这张卡里没有需要裁的内容，放开即可。 */
+.home-chart-score { overflow: visible; }
 .home-plot {
   flex: 1 1 auto;
   min-height: 0;
@@ -7946,3 +7936,263 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 @media (max-width: 1100px) {
   .jsa-cols { grid-template-columns: 1fr; }
 }
+
+/* ---- JS 应用 · 站点下拉 ----
+   入口在 JS 应用页头部：一个端口一套脚本，换站点就是换端口，
+   所以这里只给「有哪些站点、各自地址、点开」+ 一个跳设置的口子。 */
+.jsa-sites {
+  position: fixed;
+  z-index: 60;
+  width: 300px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-1);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .32);
+}
+.jsa-site-head {
+  padding: 6px 8px 8px;
+  font-size: calc(11px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-site-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.jsa-site-row:hover { background: var(--bg-2); }
+.jsa-site-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.jsa-site-dot.on { background: var(--ok); }
+.jsa-site-txt { min-width: 0; }
+.jsa-site-name {
+  font-size: calc(12px * var(--fs));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jsa-site-addr {
+  font-family: var(--mono);
+  font-size: calc(11px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-site-foot {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 9px 8px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--accent);
+  font-size: calc(11.5px * var(--fs));
+  text-align: left;
+  cursor: pointer;
+}
+.jsa-site-foot:hover { background: var(--bg-2); }
+
+/* JS 应用标题栏：副标题里带上了完整脚本路径（很长），把「JS 应用」三个字
+   挤成了一列竖排。标题不换行、路径超长就省略 —— 路径只是给人确认落在哪个
+   目录，末尾那截比开头有用，所以省略号留在中间靠后由浏览器处理即可。 */
+#jsappPanel .mon-title { white-space: nowrap; }
+#jsappRoot {
+  display: inline-block;
+  min-width: 0;
+  max-width: min(60vw, 780px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+/* ---- JS 应用 · 站点树（IIS 式左栏） ----
+   左：站点 → 文件；右：选中站点的内容。站点的切换就是换端口，所以这里
+   点别的站点是「跳到那个地址」，不是在同一页里换数据源（每个端口有自己
+   的会话与当前库）。 */
+.jsa-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+.jsa-nav {
+  flex: 0 0 auto;
+  width: 238px;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 8px 16px;
+  border-right: 1px solid var(--border);
+}
+.jsa-nav-sec {
+  margin: 12px 6px 4px;
+  font-size: calc(10.5px * var(--fs));
+  letter-spacing: .08em;
+  color: var(--text-3);
+  text-transform: uppercase;
+}
+.jsa-nav-sec:first-child { margin-top: 2px; }
+.jsa-site {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: calc(12px * var(--fs));
+  color: var(--text-2);
+}
+.jsa-site:hover { background: var(--bg-2); }
+.jsa-site.on { background: var(--hint-active-bg, var(--bg-2)); color: var(--text); }
+.jsa-site-curl {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.jsa-site-curl.on { background: var(--ok); }
+.jsa-site-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jsa-site-pt { flex: 0 0 auto; font-family: var(--mono); font-size: calc(10.5px * var(--fs)); color: var(--text-3); }
+.jsa-site-caret {
+  flex: 0 0 auto;
+  width: 10px;
+  font-size: calc(9px * var(--fs));
+  color: var(--text-3);
+}
+/* 文件挂在站点下面：左边一条淡引导线 + 缩进，读起来是「这个站点的子项」。
+   之前文件是另一段平铺列表，站点一多就分不清谁是谁的。 */
+.jsa-branch {
+  margin: 2px 0 6px 15px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+}
+.jsa-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: calc(12px * var(--fs));
+  color: var(--text-2);
+}
+.jsa-file:hover { background: var(--bg-2); color: var(--text); }
+.jsa-file-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jsa-file-call { flex: 0 0 auto; font-family: var(--mono); font-size: calc(10.5px * var(--fs)); color: var(--text-3); }
+.jsa-nav-empty { padding: 8px; font-size: calc(11.5px * var(--fs)); color: var(--text-3); }
+
+/* ---- 右侧：站点主页（点左侧站点出来的一堆功能卡片） ---- */
+.jsa-home { margin: 0 0 16px; }
+.jsa-home-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 2px 12px;
+}
+.jsa-home-title { flex: 1 1 auto; min-width: 0; }
+.jsa-home-name {
+  font-size: calc(15px * var(--fs));
+  font-weight: 600;
+  color: var(--text);
+}
+.jsa-home-addr {
+  font-family: var(--mono);
+  font-size: calc(11.5px * var(--fs));
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.jsa-home-ops { display: flex; gap: 8px; flex: 0 0 auto; }
+.jsa-home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.jsa-card {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-1);
+}
+/* 没做的功能压暗一档，但不隐藏：让人知道「这块有，只是还没做」，
+   比整块消失更诚实。 */
+.jsa-card.off { opacity: .62; }
+.jsa-card-k {
+  font-size: calc(11px * var(--fs));
+  letter-spacing: .05em;
+  color: var(--text-3);
+}
+.jsa-card-v {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: calc(15px * var(--fs));
+  color: var(--text);
+}
+.jsa-card-sub {
+  margin-top: 6px;
+  font-size: calc(11px * var(--fs));
+  line-height: 1.5;
+  color: var(--text-3);
+}
+.jsa-card-edit { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.jsa-port {
+  width: 96px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(12px * var(--fs));
+}
+.jsa-port:focus { outline: none; border-color: var(--accent); }
+
+/* 站点卡片里的表单（访问控制 / 新增站点） */
+.jsa-card-wide { grid-column: 1 / -1; }
+.jsa-field { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.jsa-field-k {
+  flex: 0 0 auto;
+  width: 88px;
+  font-size: calc(11.5px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-field .jsa-add-in { flex: 1 1 auto; }
+.jsa-field-row { display: flex; gap: 18px; margin-top: 10px; }
+.jsa-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(11.5px * var(--fs));
+  color: var(--text-2);
+  cursor: pointer;
+}
+.jsa-danger { margin-top: 12px; }
+.jsa-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.jsa-add-in {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: calc(12px * var(--fs));
+}
+.jsa-add-in:focus { outline: none; border-color: var(--accent); }
+.jsa-add-port { width: 100%; }

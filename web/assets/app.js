@@ -3702,6 +3702,29 @@ function renderIO(m) {
     '各表数据页文件（tables/tXXXXXX.dat）的大小，不含索引 —— 索引在上一行单独算。'
     + '行内超过 2KB 的文本另存进 .lob、'
     + '向量列另存进 .vec，这两块都不在 .dat 里，单独列出来'));
+
+  // 走势曲线：带宽 / 磁盘读 / 磁盘写。
+  // 原来这张图挂在总览，随「总览只留请求」搬到这里 —— 上面几行数字只答得了
+  // 「现在多慢」，答不了「什么时候开始的、是不是跟着某次快照一起上来的」，
+  // 那件事只有曲线能说。三条线量纲一致（字节/秒），共用一根左轴。
+  const curve = document.getElementById('monIOChart');
+  if (curve) {
+    homeChart(curve, (m.rates || {}).series || [], [
+      {
+        // 收 + 发合成一条：分两条画几乎重合，看不出差别。
+        label: '带宽', color: 'var(--hm-alt)', minSpan: 64 * 1024,
+        get: p => (p.netIn || 0) + (p.netOut || 0), fmt: fmtRate,
+      },
+      {
+        label: '磁盘读', color: 'var(--hm-ok)', width: 1.5, minSpan: 64 * 1024,
+        get: p => p.diskRead || 0, fmt: fmtRate,
+      },
+      {
+        label: '磁盘写', color: 'var(--hm-warn)', width: 1.5, minSpan: 64 * 1024,
+        get: p => p.diskWrite || 0, fmt: fmtRate,
+      },
+    ], { axisL: v => fmtRate(v) });
+  }
 }
 
 // 概览页的存储摘要：一行三个数（fsync / 缓冲池 / 页密度）。
@@ -6343,19 +6366,16 @@ const homeEls = {
   scoreArc: document.getElementById('homeScoreArc'),
   scoreGrade: document.getElementById('homeScoreGrade'),
   scoreTip: document.getElementById('homeScoreTip'),
-  scoreHist: document.getElementById('homeScoreHist'),
-  histLine: document.getElementById('hsHistLine'),
-  histDot: document.getElementById('hsHistDot'),
-  histArea: document.getElementById('hsHistArea'),
-
-  histRef: document.getElementById('hsHistRef'),
   uptime: document.getElementById('homeUptime'),
   clock: document.getElementById('homeClock'),
   kpis: document.getElementById('homeKpis'),
+  // 两张图：健康分走势 + 请求。
+  // CPU / 内存 / 存储 I/O 的走势在「监控」里（那边采样更密、数字更全），
+  // 总览不再各画一张重复的。
+  // 健康分那条原来是塞在环下面的一条 190×34 小图，读不出「什么时候开始掉的」——
+  // 现在和请求共用同一套折线组件，独立成卡。
+  chartScore: document.getElementById('homeChartScore'),
   chartRate: document.getElementById('homeChartRate'),
-  chartIO: document.getElementById('homeChartIO'),
-  chartMem: document.getElementById('homeChartMem'),
-  chartCPU: document.getElementById('homeChartCPU'),
   // 一句话结论（左）/ 健康球 / 累计数（右）在同一行 —— 原来这三样是
   // 「球单独一行 + 结论条贴在页面底部」，球两侧空一大片，底部白占 46px。
   hero: document.getElementById('homeHero'),
@@ -6504,74 +6524,25 @@ let hsHist = [];                  // [{ atMs, v }]，v 是**平滑后**的显示
 // 横轴按**时间**铺 —— 刚打开时只有几个点，它们就该挤在右端慢慢往左长，
 // 而不是几个点铺满整条（那会让「刚刚开始采集」看起来像「已经跑满 5 分钟」）。
 function drawHsHist() {
-  const els = homeEls;
-  if (!els.scoreHist) return;
-  const n = hsHist.length;
-  if (!n) { els.scoreHist.dataset.empty = '1'; return; }
-
-  const W = 190, TOP = 6, BOT = 29;
-  // 横轴按**点数**等分，不按时间：按时间铺的话，刚打开总览那十几秒只有几个点，
-  // 全挤在右边一条缝里，看着像「没画出来」。等点数攒到 150，两者是一回事。
-  // 代价是窗口长度是浮动的，所以明细里的说法用**实际跨度**，不硬写 5 分钟。
-  // 左边从 0 起、右边留 5px（给末端点）：这块是圆角长条，线贴到右边缘会被圆角
-  // 切掉，点也会挂到圆角外面。
-  const PADR = 5;
-
-  // 纵轴只画**这段数据**真正用到的区间：上界固定 100，下界取「最低分再往下两分、
-  // 向下取整到 5」，并且不低于 94。为什么不是固定 0~100：健康分绝大多数时候
-  // 都在 85 以上，固定量程会把所有变化压成一条贴顶的直线 —— 那条线一点信息量
-  // 都没有。为什么下界要兜到 94：满分时若把量程压到 99~100，一个采样抖动就能
-  // 画成过山车。宁可如实画成一条直线，也别放大噪声。
-  const lo = Math.min(94, Math.floor((hsHist.reduce((a, p) => Math.min(a, p.v), 100) - 2) / 5) * 5);
-  const y = v => BOT - ((Math.max(lo, Math.min(100, v)) - lo) / (100 - lo)) * (BOT - TOP);
-
-  // 只有一次采样也要先亮出来：原来少于两点整块 opacity:0，而第二次采样要等
-  // 下一个 2 秒轮询 —— 页面刚打开那块要空两秒多，看着像「这里坏了」。
-  // 一个点没有「走势」可言，所以画一小段从右往左的短线 + 末端点，
-  // 读起来是「刚开始，还没攒出形状」。
-  els.scoreHist.dataset.empty = '0';
-  if (n === 1) {
-    const cy = y(hsHist[0].v).toFixed(1);
-    const cx = (W - PADR).toFixed(1);
-    els.histLine.setAttribute('d',
-      'M' + (W - PADR - 12) + ' ' + cy + 'L' + cx + ' ' + cy);
-    if (els.histArea) els.histArea.setAttribute('d', '');
-    els.histDot.setAttribute('cx', cx);
-    els.histDot.setAttribute('cy', cy);
-    if (els.histRef) els.histRef.style.display = 'none';
-    return;
-  }
-
-  const x = i => (i / (n - 1)) * (W - PADR);
-
-  let d = '';
-  for (let i = 0; i < n; i++) {
-    d += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(hsHist[i].v).toFixed(1);
-  }
-  els.histLine.setAttribute('d', d);
-  // 填充薄到「只是有体积」：.09 起、到底归零。太厚会变成压在底下的一块蒙版
-  // （.2 就脏了），完全没有又只剩一根线、图的中段全空。
-  if (els.histArea) {
-    // 面积铺到两头（0 与 W），由 .hs-hist 的 clip-path 裁成圆角。
-    // 右上角先水平延到 W 再往下 —— 否则面积是「上边窄、下边宽」的梯形，
-    // 圆角一裁就成了两个斜切角（踩过）。
-    els.histArea.setAttribute('d',
-      d + 'L' + W + ' ' + y(hsHist[n - 1].v).toFixed(1) + 'L' + W + ' ' + BOT + 'L0 ' + BOT + 'Z');
-  }
-  els.histDot.setAttribute('cx', (W - PADR).toFixed(1));
-  els.histDot.setAttribute('cy', y(hsHist[n - 1].v).toFixed(1));
-  // 90 分的参考虚线只在「90 落在当前量程里」时才画：满分时量程是 94~100，
-  // 这条线在框外，硬画会跑到图外面去。
-  if (els.histRef) {
-    if (lo < 90) {
-      const y90 = y(90).toFixed(1);
-      els.histRef.setAttribute('y1', y90);
-      els.histRef.setAttribute('y2', y90);
-      els.histRef.style.display = '';
-    } else {
-      els.histRef.style.display = 'none';
-    }
-  }
+  const host = homeEls.chartScore;
+  if (!host) return;
+  // 和请求图用同一套折线组件：刻度、十字光标、图例、静默提示都是现成的。
+  // 这里原来是手绘一条 190×34 的 SVG，靠 preserveAspectRatio=none 拉伸 ——
+  // 放大到一张卡之后，末端那个圆点会被拉成椭圆，90 分参考线也得手动算位置。
+  //
+  // 量程：minSpan 6 分。健康分常年 90 以上，逐像素归一化会把 90→95 的抖动
+  // 画成过山车；给一个最小跨度压得住噪声，分数真掉下来时也照样看得见。
+  homeChart(host, hsHist, [
+    {
+      label: '健康分', color: 'var(--hs-tone)', width: 2, minSpan: 6,
+      get: p => p.v, fmt: v => String(Math.round(v)),
+    },
+  ], {
+    axisL: v => String(Math.round(v)),
+    levels: 3,
+    // 健康分满分就是 100，刻度不许超过它
+    clampHi: 100,
+  });
 }
 
 // 平滑后的显示值。-1 = 还没采到第一个点。
@@ -6815,13 +6786,10 @@ function renderHome(m) {
 
 function renderHomeCharts(m) {
   const r = m.rates || {};
-  // 四张图按量纲分：
-  //   请求 —— QPS（次/秒，左轴）+ 连接（个，右轴）
-  //   I/O  —— 带宽 + 磁盘读 + 磁盘写，全是字节/秒，共用一根轴
-  //   内存 —— 堆字节
-  //   CPU  —— 核数
-  // 每张图里的线都必须能量纲一致，或者明确分左右轴；三条不同单位的线塞进
-  // 一张图各自归一化，画出来的高低就没有意义了（以前就是这样）。
+  // 总览只画一条主线：QPS（次/秒，左轴）+ 连接（个，右轴）。
+  // 存储 I/O / CPU / 内存的曲线都在「监控」里 —— 那边采样更密、数字也更全
+  // （进程资源：用户态/内核态拆分、GC、协程；存储页：fsync 分位、WAL、快照、缓冲池）。
+  // 在总览再画一遍，只会把「现在堵在哪」这个唯一要秒读的东西稀释掉。
   homeChart(homeEls.chartRate, r.series, [
     {
       label: 'QPS', color: 'var(--hm-accent)', minSpan: 4,
@@ -6836,41 +6804,6 @@ function renderHomeCharts(m) {
     axisL: v => String(Math.round(v)),
     axisR: v => String(Math.round(v)),
   });
-
-  homeChart(homeEls.chartIO, r.series, [
-    {
-      // 收 + 发合成一条：分两条画几乎重合，看不清。要拆开看就去监控页。
-      label: '带宽', color: 'var(--hm-alt)', minSpan: 64 * 1024,
-      get: p => (p.netIn || 0) + (p.netOut || 0), fmt: fmtRate,
-    },
-    {
-      label: '磁盘读', color: 'var(--hm-ok)', width: 1.5, minSpan: 64 * 1024,
-      get: p => p.diskRead || 0, fmt: fmtRate,
-    },
-    {
-      label: '磁盘写', color: 'var(--hm-warn)', width: 1.5, minSpan: 64 * 1024,
-      get: p => p.diskWrite || 0, fmt: fmtRate,
-    },
-  ], { axisL: v => fmtRate(v) });
-
-  const p = m.proc || {};
-
-  // CPU 单独一张卡（内存 / CPU 之间没有「一起看形状」的关系，双轴画在一个框里
-  // 两条线的交叉会被读成有因果）。两张卡各占半行，高度一致。
-  // 顺序跟 DOM 一致：CPU 在左（「吃满核」比「堆涨了」更常见也更急）。
-  homeChart(homeEls.chartCPU, p.series, [
-    {
-      label: 'CPU', color: 'var(--hm-warn)', width: 1.8, minSpan: 0.4,
-      get: x => x.cpuCore || 0, fmt: v => v.toFixed(2) + ' 核',
-    },
-  ], { axisL: v => v.toFixed(1) + ' 核' });
-
-  homeChart(homeEls.chartMem, p.series, [
-    {
-      label: '内存', color: 'var(--hm-ok)', minSpan: 32 * 1024 * 1024,
-      get: x => x.heapBytes || 0, fmt: fmtBytes,
-    },
-  ], { axisL: v => fmtBytes(v) });
 }
 
 // 大屏的折线。配色走 --hm-*，不带悬浮读数 —— 总览是"远看"的页面。
@@ -6918,6 +6851,14 @@ function homeChart(host, pts, lines, opts) {
     // 0 以下（CPU 0.4 的跨度、中心是 0 时就是 -0.2），刻度上出现「-0.2 核」
     // 只会让人怀疑读数坏了 —— 钳回 0。
     if (lo < 0) lo = 0;
+    // 有些指标有硬上限（健康分 100）。minSpan 撑开量程时不能越过去 ——
+    // 否则刻度上会出现「103 分」这种不存在的读数。压回上限后把下界一起往下挪，
+    // 保证量程还有原来的宽度。
+    if (opts.clampHi != null && hi > opts.clampHi) {
+      const over = hi - opts.clampHi;
+      hi = opts.clampHi;
+      lo = Math.max(0, lo - over);
+    }
     if (hi <= lo) hi = lo + 1;
     own.set(l, { lo, hi });
   }
@@ -7169,7 +7110,11 @@ function homeChart(host, pts, lines, opts) {
   // 占整行，一屏就是 60px —— 顶栏挂上 114px 的健康环之后，这 60px 就是画布从
   // 48 涨到 96 的全部来源。信息一点没少，只是从「图下面」挪到「标题右边」。
   // 卡头里要先清掉上一次的：它已经不在 host 里了，host.innerHTML 清不到。
-  const head = host.parentElement && host.parentElement.querySelector('.hc-head');
+  // 图例挂到卡头右侧。以前靠 parentElement 就能找到 .hc-head（host 直接是
+  // section 的孩子）；健康分那张把 host 包进了 .hc-body-split，得多上溯一层，
+  // 所以改成从最近的 .home-chart 里找。
+  const card = host.closest ? host.closest('.home-chart') : null;
+  const head = card && card.querySelector('.hc-head');
   if (head) {
     head.querySelectorAll('.home-legend').forEach(n => n.remove());
     legend.classList.add('in-head');
@@ -7613,7 +7558,6 @@ function checkInput(id, checked) {
    否则在「连接」里改了一半再去看「性能」，回来改动就丢了。 */
 const SET_PANES = [
   { id: 'conn', name: '连接', render: renderConnPane },
-  { id: 'site', name: '站点', render: renderSitePane },
   { id: 'sec', name: '安全', render: renderSecPane },
   { id: 'perf', name: '性能', render: renderPerfPane },
   { id: 'look', name: '外观', render: renderLookPane },
@@ -7992,6 +7936,10 @@ function siteCard(site, d, rt) {
 
 // collectSites 从 DOM 读回整份站点表（整体替换，不是增量）。
 function collectSites() {
+  // 站点已经搬到 JS 应用里去了（它属于那个子系统），设置页不再有站点卡片。
+  // 这里必须返回 undefined —— JSON 序列化时字段被省略，后端读到 nil 就「不动站点」；
+  // 若返回空数组，后端会按「显式删光」处理，一次保存就把所有副站点抹掉。
+  if (!settingsBody.querySelector('.set-site')) return undefined;
   const out = [];
   for (const card of settingsBody.querySelectorAll('.set-site')) {
     const nameEl = card.querySelector('[data-f="name"]');

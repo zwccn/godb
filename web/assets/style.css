@@ -7524,8 +7524,9 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 .jsa-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .jsa-body {
   width: 100%;
-  max-width: 1700px;
-  margin: 0 auto;
+  /* 不设 max-width + 居中：宽屏下那会让内容左右各缩进一大块，而工作台视图
+     因为左栏占位够不着 1700 就不居中 —— 同一页面的两个视图边距不一样。
+     统一左对齐，边距只留 padding。 */
   padding: 14px 24px 34px;
 }
 

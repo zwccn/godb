@@ -1113,9 +1113,19 @@ function jswRenderTree() {
       // 低一整级，看上去像那些文件被塞进了某个看不见的子目录里。
       row.style.paddingLeft = pad + 'px';
       row.appendChild(el('span', 'jsw-caret', ''));
-      row.appendChild(el('span', 'jsw-name', f.path.slice(f.path.lastIndexOf('/') + 1)));
+      const fname = f.path.slice(f.path.lastIndexOf('/') + 1);
+      row.appendChild(el('span', 'jsw-name', fname));
+      // 文件名里的 [xxx] 是动态路由（[id].js → /app/api/users/:id）。
+      // 光看 [id].js 像误建的文件名，旁边标一个 :id 就明白是路径参数了。
+      const dyn = fname.match(/^\[(.+)\]\.js$/);
+      if (dyn) {
+        row.appendChild(el('span', 'jsw-param', ':' + dyn[1]));
+        row.title = f.url + '\n文件名里的 [' + dyn[1] + '] 是路径参数'
+          + (f.summary ? '\n' + f.summary : '');
+      } else {
+        row.title = f.url + (f.summary ? '\n' + f.summary : '');
+      }
       if (tab && tab.dirty) row.appendChild(el('span', 'jsw-dot', '●'));
-      row.title = f.url + (f.summary ? '\n' + f.summary : '');
       row.addEventListener('click', () => jswOpen(f.path));
       row.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();

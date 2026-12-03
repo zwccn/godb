@@ -8516,3 +8516,11 @@ body[data-nav="off"] .er { left: 0; }
    左边那个「编辑 + 路径」和上面标签页重复，删掉后整条居中更稳。 */
 .jsw-head { justify-content: center; }
 .jsw-head-actions { gap: 8px; }
+
+/* 动态路由的标记：api/users/[id].js 后面挂一个 :id，说明这是路径参数 */
+.jsw-param {
+  margin-left: 5px;
+  font-size: calc(10px * var(--fs));
+  color: var(--accent);
+  opacity: .8;
+}

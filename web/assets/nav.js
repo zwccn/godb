@@ -108,8 +108,9 @@
     for (const el of TREE.querySelectorAll('.sn-item')) {
       const id = el.dataset.id || '';
       let on = id === cur;
-      if (inJs && site && id === 'site:' + site) on = true;
-      // 站点管理底下的「概览」：打开它但没选中具体站点时亮它
+      // 站点管理底下只有两项：概览（没选中站点时）和工作台（选中了站点）。
+      // 站点名已经不列在树上了，所以不再按 site:<名字> 找节点。
+      if (inJs && site && id === 'jswork') on = true;
       if (cur === 'jsapp' && !site && id === 'jsite') on = true;
       el.classList.toggle('on', on);
     }

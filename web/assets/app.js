@@ -2632,6 +2632,9 @@ function toggleMonitor(force) {
   const want = force === undefined ? !monOpen : force;
   // 打开监控之前同样要收掉 Web 站点（它和监控都是全屏覆盖层）
   if (want && window.closeJSAppIfOpen && !window.closeJSAppIfOpen()) return;
+  // 模型图也是全屏覆盖层：开着的时候开监控，监控会被它盖住 —— 看着就是没反应。
+  // （反向那条 toggleER 里已经有了，这里补上对称的一半。）
+  if (want && erOpen) toggleER(false);
   // 设置和监控是同级页面，不能叠在一起（两层都是 fixed 覆盖全屏）。
   // 有未保存改动时 closeSettings 会问一句，用户选「不关」就放弃这次切换。
   if (want && !settingsPanel.classList.contains('hidden')) {

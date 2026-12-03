@@ -148,6 +148,18 @@ async function segOverview(cdp) {
   })`);
   check('左树：概览 → 监控 → 概览 能回来（按钮不哑）',
     backHome.home === true && backHome.mon === false, JSON.stringify(backHome));
+
+  // 模型图 → 监控：两个都是全屏覆盖层，模型图开着时开监控不能被它盖住
+  await cdp.eval(snClick('模型图'));
+  await sleep(800);
+  await cdp.eval(snClick('监控'));
+  await sleep(700);
+  const erToMon = await cdp.eval(`({
+    mon: !document.getElementById('monPanel').classList.contains('hidden'),
+    er: !document.getElementById('erPanel').classList.contains('hidden'),
+  })`);
+  check('左树：模型图 → 监控 能切过去（不被模型图盖住）',
+    erToMon.mon === true && erToMon.er === false, JSON.stringify(erToMon));
 }
 
 async function segJsapp(cdp) {

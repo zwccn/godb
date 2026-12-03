@@ -127,9 +127,10 @@ async function segOverview(cdp) {
     const shown = navEl && getComputedStyle(navEl).display !== 'none';
     return { items, shown, pad: getComputedStyle(document.body).paddingLeft };
   })()`);
-  check('左树：列出 概览/工作台/监控/模型图/Web 站点/设置',
-    ['概览', '工作台', '监控', '模型图', 'Web 站点', '设置'].every(k => nav.items.includes(k)),
-    nav.items.join(' / ').slice(0, 70));
+  check('左树：概览 / 数据库管理（工作台·监控·模型图）/ 站点管理 / 设置',
+    ['概览', '数据库管理', '工作台', '监控', '模型图', '站点管理', '设置'].every(k => nav.items.includes(k)),
+    nav.items.join(' / ').slice(0, 80));
+  check('左树：监控不展开子项（避免十个节点）', !nav.items.includes('空间地图'), nav.items.join(' / ').slice(0, 80));
   check('左树：总览时让位（满宽）', nav.shown === false && nav.pad === '0px',
     'display=' + (nav.shown ? '可���' : '隐藏') + ' · padding=' + nav.pad);
 }

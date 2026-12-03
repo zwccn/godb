@@ -3437,9 +3437,9 @@ class CDP {
         items: [...m.querySelectorAll('.more-item')].map(x => x.textContent.trim()),
       };
     })()`);
-    check('「更多」点开是「模型图 / Web 站点 / 设置」三项，aria-expanded 同步',
+    check('「更多」点开是「模型图 / 站点管理 / 设置」三项，aria-expanded 同步',
       moreOpen.open && moreOpen.expanded === 'true'
-        && moreOpen.items.join('/') === '模型图/Web 站点/设置', JSON.stringify(moreOpen));
+        && moreOpen.items.join('/') === '模型图/站点管理/设置', JSON.stringify(moreOpen));
 
     await cdp.eval(`document.querySelector('#moreMenu #btnSettings').click()`);
     await sleep(500);

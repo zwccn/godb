@@ -23,49 +23,45 @@
   function build(list) {
     sites = list;
     TREE.textContent = '';
+
     TREE.appendChild(item('概览', { id: 'home', run: () => window.openHome && window.openHome() }));
-    TREE.appendChild(item('工作台', { id: 'work', run: () => window.goWork && window.goWork() }));
-    TREE.appendChild(item('监控', {
-      id: 'mon', group: true,
+
+    /* 数据库管理：工作台 / 监控 / 模型图。
+       监控不再展开子项 —— 它自己的页内就有五个页签，树里再列一遍等于两套导航，
+       而且一屏塞十几个节点，找东西反而慢。点它就进监控（默认概览那页）。 */
+    TREE.appendChild(item('数据库管理', {
+      id: 'db', group: true,
+      title: '工作台 · 监控 · 模型图',
+      run: () => window.goWork && window.goWork(),
+    }));
+    const dbSub = document.createElement('div');
+    dbSub.className = 'sn-sub';
+    dbSub.appendChild(item('工作台', { id: 'work', run: () => window.goWork && window.goWork() }));
+    dbSub.appendChild(item('监控', {
+      id: 'mon',
       run: () => window.openMonitorPage ? window.openMonitorPage('overview')
         : (window.toggleMonitor && window.toggleMonitor(true)),
     }));
+    dbSub.appendChild(item('模型图', { id: 'er', run: () => window.toggleER && window.toggleER(true) }));
+    TREE.appendChild(dbSub);
 
-    const monList = [
-      ['概览', 'overview'],
-      ['诊断', 'diag'],
-      ['存储', 'storage'],
-      ['空间地图', 'map'],
-      ['基准', 'bench'],
-    ];
-    const monSub = document.createElement('div');
-    monSub.className = 'sn-sub';
-    for (const [label, page] of monList) {
-      monSub.appendChild(item(label, {
-        id: 'mon:' + page,
-        run: () => window.openMonitorPage && window.openMonitorPage(page),
-      }));
-    }
-    TREE.appendChild(monSub);
-
-    TREE.appendChild(item('模型图', { id: 'er', run: () => window.toggleER && window.toggleER(true) }));
-
-    TREE.appendChild(item('Web 站点', {
+    /* 站点管理：展开就是站点列表（站点是要频繁切的对象，多一层反而好找） */
+    TREE.appendChild(item('站点管理', {
       id: 'jsapp', group: true,
+      title: '站点、脚本与编辑',
       run: () => window.openJSApp && window.openJSApp(),
     }));
-
     const sub = document.createElement('div');
     sub.className = 'sn-sub';
     if (!list.length) {
       sub.appendChild(item('（没有站点）', { add: true, run: () => {} }));
     }
-    for (const s of list) {
-      sub.appendChild(item(s.name, {
-        id: 'site:' + s.name,
-        title: (s.addr || '') + (s.running ? '' : ' · 未运行') + (s.main ? ' · 主站点' : ''),
+    for (const st of list) {
+      sub.appendChild(item(st.name, {
+        id: 'site:' + st.name,
+        title: (st.addr || '') + (st.running ? '' : ' · 未运行') + (st.main ? ' · 主站点' : ''),
         run: () => {
-          if (window.openJSAppSite) window.openJSAppSite(s.name);
+          if (window.openJSAppSite) window.openJSAppSite(st.name);
           else if (window.openJSApp) window.openJSApp();
         },
       }));
@@ -88,14 +84,6 @@
     return !!el && !el.classList.contains('hidden');
   };
 
-  // 当前监控页：看哪个 .mon-nav-tab 是 on，比另存一份状态可靠
-  function monCurrentPage() {
-    const b = document.querySelector('#monNav .mon-nav-tab.on');
-    return b ? b.dataset.page : '';
-  }
-
-  // 覆盖层优先：监控 / 模型图 / 设置 / Web 站点 打开时，总览可能还亮着
-  // （它是落地页，没被显式关掉），按「home 优先」判断会一直报 home。
   function currentId() {
     if (vis('jsfilePanel')) return 'jsfile';
     if (vis('monPanel')) return 'mon';
@@ -115,17 +103,15 @@
     if (document.body.dataset.nav !== want) document.body.dataset.nav = want;
 
     const site = window.jsappSite && window.jsappSite();
-    const monPage = cur === 'mon' ? monCurrentPage() : '';
     for (const el of TREE.querySelectorAll('.sn-item')) {
       const id = el.dataset.id || '';
       let on = id === cur;
       if (cur === 'jsapp' && site && id === 'site:' + site) on = true;
-      if (cur === 'mon' && monPage && id === 'mon:' + monPage) on = true;
       el.classList.toggle('on', on);
     }
-    // 父节点在有子项选中时也保持「亮」，否则看不出自己在哪一支
-    const monGroup = TREE.querySelector('[data-id="mon"]');
-    if (monGroup) monGroup.classList.toggle('on', cur === 'mon');
+    // 分组：只要落在它这一支里就标主色（不加底色，真正位置交给子项背景）
+    const dbGroup = TREE.querySelector('[data-id="db"]');
+    if (dbGroup) dbGroup.classList.toggle('on', cur === 'work' || cur === 'mon' || cur === 'er');
     const jsGroup = TREE.querySelector('[data-id="jsapp"]');
     if (jsGroup) jsGroup.classList.toggle('on', cur === 'jsapp');
   }

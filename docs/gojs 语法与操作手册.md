@@ -1101,7 +1101,7 @@ const rows = db.query("select id, name from employees join departments d on d.id
 | `db.query` | `query  (sql, ...params)` |
 | `rows`（注解过的） | `rows  行数组 · 表 employees` |
 | `rows[0].salary` | `salary  numeric(10,2)  列 · 表 employees` |
-| `fmt.money` | `money  (n)  来自 lib/format.js` |
+| `reply.ok` | `ok  (data)  来自 lib/reply.js` |
 | 字符串 / 注释 / 关键字 | 不弹 |
 
 三条边界：
@@ -1181,7 +1181,7 @@ const rows = db.query("select id, name from employees join departments d on d.id
 
 | 字段 | 说明 |
 |---|---|
-| `path` | **URL 里 `/app` 之后的部分，不带 `.js`**：`api/partner` 对应 `web/api/partner.js` |
+| `path` | **URL 里 `/app` 之后的部分，不带 `.js`**：`api/topics` 对应 `web/api/topics.js` |
 | `origins` | 允许的来源，写全（协议+主机+端口）；`["*"]` 表示任意来源 |
 | `credentials` | 允许跨域带 cookie |
 
@@ -1494,7 +1494,28 @@ URL 与目录的对应关系：
 
 ## 五、完整示例
 
-使用 godb 自带的示例数据（`departments` / `employees`）。
+数据目录里自带 **7 个脚本**，每个只讲一件事 —— 打开控制台「JS 应用」看到的就是这些，
+不是一堆需要逐个读懂的样例：
+
+| 文件 | 讲什么 | 地址 |
+|---|---|---|
+| `index.js` | 最小接口（3 行） | `/app` |
+| `api/topics.js` | 列表 + 分页 + 搜索（手写 SQL） | `/app/api/topics?page=1&size=5&q=入门` |
+| `api/topic.js` | 取一条 + 404 处理 | `/app/api/topic?id=3` |
+| `api/topic-create.js` | 新增（`db.tx` 事务） | `POST /app/api/topic-create` |
+| `api/employees-lambda.js` | 链式查询 + 投影 + 动态筛选 | `/app/api/employees-lambda?size=5` |
+| `api/users/[id].js` | 路径参数 | `/app/api/users/42` |
+| `lib/reply.js` | 拆模块（`require` / `module.exports`） | 被上面三个 `require` |
+
+> `topics` 系列要先有 `topics` 表（建表 SQL 在 `docs/gojs 示例工程/README.md`，
+> 控制台 SQL 区执行一次即可）；`employees-lambda` 用的是内置示例数据
+> （控制台「载入示例数据」一点就有）。**其余教学示例**（CORS、两表 join、更多分页写法）
+> 都在 `docs/gojs 示例工程/`，需要时整目录拷进站点 —— 不占着平时的列表。
+
+下面 §5.1~5.4 是把这套东西拆开讲的**讲解版**：用的是内置示例数据（`employees` /
+`departments`），出现的 `web/api/employees.js`、`employee-create.js`、`departments.js`
+都是**你自己新建文件时随意的起名**，不是自带的文件 —— 路由跟文件名走，叫什么都能跑。
+想直接看现成的，用上表那 7 个。
 
 ### 5.1 列表 + 分页
 

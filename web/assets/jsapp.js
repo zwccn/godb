@@ -563,7 +563,6 @@ function renderSiteHome(body, d) {
     } catch (e) { toast('保存失败：' + e.message, true); saveAcc.disabled = false; }
   });
   cAcc.appendChild(saveAcc);
-  grid.appendChild(cAcc);
 
   // 访问范围
   const cNet = el('div', 'jsa-card');
@@ -573,15 +572,6 @@ function renderSiteHome(body, d) {
     cur.remote ? '0.0.0.0 —— 局域网可访问' : '127.0.0.1 —— 只有本机能连'));
   grid.appendChild(cNet);
 
-  // 内容
-  const cCont = el('div', 'jsa-card');
-  cCont.appendChild(el('div', 'jsa-card-k', '内容'));
-  cCont.appendChild(el('div', 'jsa-card-v', (cur.scripts || 0) + ' 个脚本'));
-  cCont.appendChild(el('div', 'jsa-card-sub',
-    'web/' + cur.name + '/ · ' + (cur.main ? '点右上「打开工作区」编辑'
-      : '打开该站点后在「工作区」里编辑')));
-  grid.appendChild(cCont);
-
   // SSL
   const cSSL = el('div', 'jsa-card off');
   cSSL.appendChild(el('div', 'jsa-card-k', 'SSL / HTTPS'));
@@ -589,8 +579,17 @@ function renderSiteHome(body, d) {
   cSSL.appendChild(el('div', 'jsa-card-sub',
     '目前只有 PostgreSQL 协议支持 TLS；HTTP 站点的证书与监听还没做'));
   grid.appendChild(cSSL);
+  // 访问控制占整行，放最后：放中间会把「访问范围 / 内容 / SSL」挤到下一行，
+  // 第一行只剩一个窄窄的「端口」卡，右边空一大块。
+  grid.appendChild(cAcc);
 
   box.appendChild(grid);
+
+  /* 内容视图（IIS 那种）：把脚本铺成一张表，点一行直接进编辑器。
+     之前只有一张「N 个脚本」的摘要卡，编辑要先点「打开工作区」再在树里找 ——
+     多两跳，而且对不熟这个界面的人来说，「工作区」这三个字和「编辑脚本」
+     之间没有必然联系。 */
+  box.appendChild(renderContentTable(d, cur));
 
   // 删除是危险动作，单独一条，离普通配置远一点。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。
@@ -617,6 +616,81 @@ function renderSiteHome(body, d) {
   }
 
   body.insertBefore(box, body.firstChild);
+}
+
+// 内容视图：脚本表。当前站点的行可点（进编辑器），别的站点只提示去它自己的控制台。
+function renderContentTable(d, cur) {
+  const box = el('div', 'jsa-content');
+  const scripts = d.scripts || [];
+
+  const isHome = String(cur.port) === String(location.port);
+
+  const head = el('div', 'jsa-content-head');
+  head.appendChild(el('span', 'jsa-content-title', '内容'));
+  // 数量来自当前端口的接口，只有「选中的就是当前站点」时才对得上；
+  // 否则会把 default 的 7 个脚本挂在 blog 名下 —— 那就是在说假话。
+  head.appendChild(el('span', 'jsa-content-sub',
+    isHome ? (scripts.length + ' 个脚本 · web/' + cur.name + '/')
+           : '在它自己的控制台里编辑'));
+  if (isHome) {
+    const edit = el('button', 'jsa-content-edit', '打开编辑 →');
+    edit.type = 'button';
+    edit.title = '进入编辑页（左边文件列表，右边编辑器）';
+    edit.addEventListener('click', () => openWorkspace(''));
+    head.appendChild(edit);
+  }
+  box.appendChild(head);
+
+  if (!isHome) {
+    box.appendChild(el('div', 'jsa-content-empty',
+      '这是 ' + cur.name + ' 站点的内容。脚本要在它自己的控制台里编辑 —— 点右上「打开站点」过去。'));
+    return box;
+  }
+  if (!scripts.length) {
+    box.appendChild(el('div', 'jsa-content-empty', '这个站点还没有脚本，进工作区右键新建一个。'));
+    return box;
+  }
+
+  const byScript = d.byScript || {};
+  const table = document.createElement('table');
+  table.className = 'jsa-ctable';
+
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  ['名称', '路径', '调用', '大小', '修改'].forEach((t, i) => {
+    const th = document.createElement('th');
+    th.textContent = t;
+    // 数值列右对齐、且不许换行 —— 否则「调用」会被挤成上下两个字
+    if (i >= 2) th.className = 'jsa-ct-num';
+    hr.appendChild(th);
+  });
+  thead.appendChild(hr);
+  table.appendChild(thead);
+
+  const tb = document.createElement('tbody');
+  for (const sc of scripts) {
+    const tr = document.createElement('tr');
+    tr.title = (sc.summary || '') + (sc.url ? '\n' + sc.url : '');
+    const cells = [
+      (sc.path || '').split('/').pop(),
+      sc.path || '',
+      String(byScript[sc.path] || 0),
+      fmtBytes(sc.size || 0),
+      String(sc.mtime || '').slice(5, 16).replace('T', ' '),
+    ];
+    cells.forEach((v, i) => {
+      const td = document.createElement('td');
+      td.textContent = v;
+      if (i === 0) td.className = 'jsa-ct-name';
+      if (i === 2 || i === 3 || i === 4) td.className = 'jsa-ct-num';
+      tr.appendChild(td);
+    });
+    tr.addEventListener('click', () => openWorkspace(sc.path));
+    tb.appendChild(tr);
+  }
+  table.appendChild(tb);
+  box.appendChild(table);
+  return box;
 }
 
 function renderJSApp(d) {
@@ -1718,6 +1792,9 @@ document.addEventListener('pointerdown', (e) => {
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
 document.getElementById('btnJSAppWorkspace').addEventListener('click', () => openWorkspace(''));
+document.getElementById('btnJSFileBack').addEventListener('click', () => {
+  document.getElementById('btnJSFileClose').click();
+});
 document.getElementById('btnJSAppSites').addEventListener('click', jsaOpenSites);
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;

@@ -1025,16 +1025,17 @@ try {
   <div class="jsa-sites hidden" id="jsappSiteMenu" role="menu" aria-label="站点"></div>
 </section>
 
-<!-- 工作区：左边资源管理器、右边多标签编辑器、底边问题/输出/试运行。
-     和「概览」共用同一个 JS 应用入口（概览页右上角「工作区」进来）。 -->
-<section id="jsfilePanel" class="mon set-page hidden" aria-label="工作区">
+<!-- 编辑页：左边文件列表、右边多标签编辑器、底边问题/输出/试运行。
+     从站点主页的「内容」表点进来（点哪个文件就打开哪个），「← 站点」回去。 -->
+<section id="jsfilePanel" class="mon set-page hidden" aria-label="编辑">
   <div class="mon-head">
     <div class="mon-title">
-      工作区
+      编辑
       <span class="mon-db" id="jsfilePath">—</span>
       <span class="mon-updated" id="jsfileMeta"></span>
     </div>
     <div class="mon-head-actions">
+      <button id="btnJSFileBack" class="btn btn-sm" title="回到站点主页（Esc）">← 站点</button>
       <button id="btnJSFileZen" class="btn btn-sm" title="专注：藏起树与底部面板，编辑器占满窗口（Esc 退出）">专注</button>
       <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
       <button id="btnJSFileSave" class="btn btn-sm" title="保存（Ctrl+S）">保存</button>
@@ -1045,7 +1046,7 @@ try {
   <div class="jsw-body">
     <aside class="jsw-side">
       <div class="jsw-side-head">
-        <span class="jsw-side-title">资源管理器</span>
+        <span class="jsw-side-title">文件</span>
         <button id="btnJswNewFile" class="jsw-icon" title="新建文件">+</button>
         <button id="btnJswNewDir" class="jsw-icon" title="新建目录">⊞</button>
         <button id="btnJswRefresh" class="jsw-icon" title="刷新">⟳</button>

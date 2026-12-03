@@ -89,9 +89,11 @@ try {
             title="总览：排队 / 等锁 / 执行 / QPS / 内存 / 带宽，一眼看出能不能走开">总览</button>
     <button id="btnHome" class="btn btn-ghost" title="工作台：表树 + SQL 编辑器 + 结果，唯一能改数据与结构的地方">工作台</button>
     <!-- 窄屏把「监控」缩成「监控」两字，省下来的宽度留给库下拉和执行 -->
-    <button id="btnMonitor" class="btn btn-ghost" title="监控：水位 / 锁明细 / 慢SQL / 慢事务 / 基准">
-      <span class="mon-dot green" id="monDot" aria-hidden="true"></span>监控<span id="monBadge" class="badge hidden">0</span><span id="benchBadge" class="badge bench-badge hidden"></span>
-    </button>
+    <!-- 「监控」按钮的可见入口已经搬到左侧连接树；状态点留在原处，
+         因为它是「现在有没有事」的唯一常驻提示，不该跟着按钮一起消失。 -->
+    <span class="mon-dot green" id="monDot" aria-hidden="true" title="监控状态"></span>
+    <span id="monBadge" class="badge hidden">0</span><span id="benchBadge" class="badge bench-badge hidden"></span>
+    <button id="btnMonitor" class="btn btn-ghost hidden" title="监控（入口在左侧连接树）">监控</button>
     <!-- 低频入口收进这一个下拉，顶栏只留「一分钟里会切好几次」的三项
          （总览 / 工作台 / 监控）。设置是半年改一次，模型图是偶尔画个 ER 图 ——
          它们和那三项并排时，读的人得花同样的力气才分得出高频低频。

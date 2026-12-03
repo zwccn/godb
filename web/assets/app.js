@@ -2711,6 +2711,12 @@ if (monEls.nav) {
   });
 }
 
+// 左树点「诊断 / 存储 / 空间地图 / 基准」：打开监控并直接落到那一页
+window.openMonitorPage = (name) => {
+  if (window.toggleMonitor) toggleMonitor(true);
+  setMonPage(name);
+};
+
 const btnGoStorage = document.getElementById('btnGoStorage');
 if (btnGoStorage) btnGoStorage.addEventListener('click', () => setMonPage('storage'));
 

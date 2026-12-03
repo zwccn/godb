@@ -8342,6 +8342,9 @@ body[data-nav="off"] .mon { left: 0; }
 }
 .sn-item:hover { background: var(--bg-2); color: var(--text); }
 .sn-item.on { background: var(--hint-active-bg); color: var(--text); font-weight: 500; }
+/* 分组自己被选中时不加底色：它和子项同时亮会变成一整块色块。
+   用主色标一下「你在这一支里」，真正的位置由子项的背景交代。 */
+.sn-group.on { background: transparent; color: var(--accent); }
 .sn-group { color: var(--text); font-weight: 500; margin-top: 8px; }
 .sn-add { color: var(--text-3); }
 .sn-sub {
@@ -8349,3 +8352,9 @@ body[data-nav="off"] .mon { left: 0; }
   padding-left: 7px;
   border-left: 0.5px solid var(--border);
 }
+
+/* 顶栏精简：工作台 / 监控 / 更多 三个入口已经搬进左侧连接树。
+   元素保留（不删 DOM），因为既有接线还挂着它们（monDot 的状态更新、
+   更多菜单的开合逻辑、btnEr/btnSettings 的 click）——删按钮要连带改十几处，
+   收益却只是少几个隐藏节点。 */
+#btnHome, #btnMonitor, #morePick { display: none; }

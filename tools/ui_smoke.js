@@ -119,6 +119,19 @@ async function segOverview(cdp) {
   check('总览：健康球 ≈140px', d.gaugeW >= 130 && d.gaugeW <= 160, d.gaugeW + 'px');
   check('总览：三个 KPI 在', d.kpis === 3, d.kpis + ' 个');
   check('总览：hero 中间那列已撤', d.heroMid === 0);
+
+  // 全局左树：一条树看穿所有功能，总览时让位（满宽）
+  const nav = await cdp.eval(`(() => {
+    const items = [...document.querySelectorAll('#snTree .sn-item')].map(x => x.textContent.trim());
+    const navEl = document.getElementById('shellNav');
+    const shown = navEl && getComputedStyle(navEl).display !== 'none';
+    return { items, shown, pad: getComputedStyle(document.body).paddingLeft };
+  })()`);
+  check('左树：列出 概览/工作台/监控/模型图/Web 站点/设置',
+    ['概览', '工作台', '监控', '模型图', 'Web 站点', '设置'].every(k => nav.items.includes(k)),
+    nav.items.join(' / ').slice(0, 70));
+  check('左树：总览时让位（满宽）', nav.shown === false && nav.pad === '0px',
+    'display=' + (nav.shown ? '可���' : '隐藏') + ' · padding=' + nav.pad);
 }
 
 async function segJsapp(cdp) {

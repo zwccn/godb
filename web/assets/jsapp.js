@@ -1193,7 +1193,7 @@ function jswRenderTree() {
     }
   };
 
-  const scriptList = section('脚本', '服务端执行 · 访问 /app/ 下的路径');
+  const scriptList = section('脚本', '服务端执行 · 访问 /app/ 下的路径', true);
   walk(buildTree(jsw.scripts, jsw.dirs), 0, scriptList);
   if (!jsw.scripts.length && !jsw.dirs.length) {
     scriptList.appendChild(el('div', 'jsa-empty', '还没有脚本。右上角 + 新建一个。'));

@@ -8354,10 +8354,6 @@ body[data-nav="off"] .mon { left: 0; }
    收益却只是少几个隐藏节点。 */
 #btnHome, #btnMonitor, #morePick { display: none; }
 
-/* 总览头部现在有三个去处（工作台 / Web 站点 / 详细监控），并排时留一点间距 */
-.home-top .home-more + .home-more { margin-left: 6px; }
-/* 第一个入口要和左边的时钟拉开，否则贴着时间像它的单位 */
-.home-top #btnHomeToWork { margin-left: 14px; }
 
 /* 总览也是 fixed 全宽，body 的 padding 推不动它 —— 树常驻之后必须自己让出
    左边这 196px，否则内容整块压在树上（右边还会溢出被裁）。 */

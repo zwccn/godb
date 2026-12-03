@@ -7593,8 +7593,9 @@ class CDP {
       !!home && /走开|有点忙|撑不住/.test(home.foot) && /累计慢 SQL/.test(home.foot),
       home ? home.foot.slice(0, 60) : '');
 
-    // 进监控：总览让位，不是叠在上面
-    await cdp.eval(`document.getElementById('btnHomeToMonitor').click()`);
+    // 进监控：从左树点，总览让位（不是叠在上面）
+    await cdp.eval(`[...document.querySelectorAll('#snTree .sn-item')]
+      .find(x => x.textContent.trim() === '监控').click()`);
     await sleep(500);
     const toMon = await cdp.eval(`({
       mon: !document.getElementById('monPanel').classList.contains('hidden'),

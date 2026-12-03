@@ -6353,21 +6353,8 @@ function goOverview() {
   syncTopNav();
 }
 document.getElementById('btnOverview').addEventListener('click', goOverview);
-document.getElementById('btnHomeToWork').addEventListener('click', () => {
-  closeHome();
-  if (window.closeJSAppIfOpen) window.closeJSAppIfOpen();
-  goWork();
-});
-document.getElementById('btnHomeToSites').addEventListener('click', () => {
-  closeHome();
-  if (window.closeJSAppIfOpen) window.closeJSAppIfOpen();
-  if (window.openJSApp) window.openJSApp();
-});
-
-document.getElementById('btnHomeToMonitor').addEventListener('click', () => {
-  closeHome();
-  toggleMonitor(true);
-});
+/* 总览头部原来有三个去处（数据库 / 站点管理 / 详细监控）。左树常驻之后
+   它们全在树里，重复的入口只会让人多犹豫一次，删掉。 */
 
 /* ---------------- 总览（大屏） ----------------
    数据库大部分时间是安稳的，这一页只回答一个问题：现在能不能走开。

@@ -144,6 +144,7 @@ function attachHover(cm) {
 let jsappData = null;
 
 async function openJSApp() {
+  if (window.closeHomeIfOpen) window.closeHomeIfOpen();
   toggleMonitor(false);
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsappPanel.classList.remove('hidden');

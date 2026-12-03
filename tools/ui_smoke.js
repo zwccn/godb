@@ -133,6 +133,21 @@ async function segOverview(cdp) {
   check('左树：监控不展开子项（避免十个节点）', !nav.items.includes('空间地图'), nav.items.join(' / ').slice(0, 80));
   check('左树：总览时也常驻', nav.shown === true && nav.pad === '196px',
     'display=' + (nav.shown ? '可见' : '隐藏') + ' · padding=' + nav.pad);
+
+  // 概览 → 监控 → 概览：第二轮点概览必须真的回到总览。
+  // 原来 toggleMonitor 只把总览盖住（homeOpen 还是 true），再点概览被早退挡掉。
+  const snClick = (name) => `[...document.querySelectorAll('#snTree .sn-item')]
+    .find(x => x.textContent.trim() === '${name}').click()`;
+  await cdp.eval(snClick('监控'));
+  await sleep(500);
+  await cdp.eval(snClick('概览'));
+  await sleep(600);
+  const backHome = await cdp.eval(`({
+    home: !document.getElementById('homePanel').classList.contains('hidden'),
+    mon: !document.getElementById('monPanel').classList.contains('hidden'),
+  })`);
+  check('左树：概览 → 监控 → 概览 能回来（按钮不哑）',
+    backHome.home === true && backHome.mon === false, JSON.stringify(backHome));
 }
 
 async function segJsapp(cdp) {

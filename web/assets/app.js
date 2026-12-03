@@ -2638,6 +2638,9 @@ function toggleMonitor(force) {
     closeSettings();
     if (!settingsPanel.classList.contains('hidden')) return;
   }
+  // 监控是覆盖层：打开时把总览**关掉**，而不是让它留在下面盖着 ——
+  // 留着的话 homeOpen 还是 true，之后点「概览」会被 openHome 的早退挡掉。
+  if (want && homeOpen) closeHome();
   monOpen = want;
   monPanel.classList.toggle('hidden', !monOpen);
   document.body.classList.toggle('mon-open', monOpen);
@@ -6682,7 +6685,11 @@ function ensureHomeKpis() {
 }
 
 function openHome() {
-  if (homeOpen) return;
+  /* 早退只看 homeOpen 是不够的：监控 / 模型图 / 设置这些覆盖层打开时会把
+     总览面板盖住，但 homeOpen 仍是 true。那种情况下点「概览」会直接 return，
+     表现就是「按钮没反应」（概览 → 监控 → 概览 这条路上必现）。
+     所以条件加上「面板确实可见」：不一致时就走一遍完整流程把它恢复出来。 */
+  if (homeOpen && !homeEls.panel.classList.contains('hidden')) return;
   homeOpen = true;
   // 三层页面都是 fixed 覆盖全屏，叠着只会互相遮挡，不能同时开。
   if (monOpen) toggleMonitor(false);
@@ -6703,6 +6710,14 @@ function closeHome() {
   document.body.classList.remove('home-open');
   syncTopNav();
 }
+
+/* 覆盖层（监控 / 模型图 / 设置 / 站点管理）打开前都要调一次：总览不能只是
+   被盖住 —— 那样 homeOpen 还是 true，之后点「概览」会被 openHome 的早退挡掉，
+   表现就是「按钮没反应」。 */
+function closeHomeIfOpen() {
+  if (homeOpen) closeHome();
+}
+window.closeHomeIfOpen = closeHomeIfOpen;
 
 // 时钟单独 1 秒一跳：轮询是 2 秒，拿它驱动的话秒数会一次跳两格，很怪。
 function tickHomeClock() {
@@ -7492,6 +7507,7 @@ function setHint(msg, kind) {
 async function openSettings() {
   // 设置和监控是同级页面：开一个就收另一个，别让两层 fixed 叠着。
   // 顺序有讲究 —— 先收监控（它没有未保存状态），再显示设置。
+  if (window.closeHomeIfOpen) window.closeHomeIfOpen();
   toggleMonitor(false);
   settingsPanel.classList.remove('hidden');
   const dbTag = document.getElementById('settingsDB');
@@ -13712,6 +13728,7 @@ function toggleER(force) {
   if (want === erOpen) return;
   // 三个页面级视图互斥：叠在一起时后开的那个会盖住前一个，看着像卡住了。
   if (want) {
+    closeHomeIfOpen();
     if (!settingsPanel.classList.contains('hidden')) {
       closeSettings();
       if (!settingsPanel.classList.contains('hidden')) return;

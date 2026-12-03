@@ -232,7 +232,7 @@ async function segJsapp(cdp) {
   }))()`);
   check('站点主页：点内容管理进入编辑页', !!opened);
   check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
-  check('JS 应用：编辑页标题是「编辑」且有「← 站点」', /编辑/.test(ed.title) && ed.back === true);
+  check('编辑页：有「返回站点」按钮', ed.back === true);
 
   // （链式补全的 UI 验证要真的打开一个文件，openScriptFile 在编辑页已打开时会卡住，
   //   这里不测；逻辑由 gojs-hint 的正则单测 + 手工确认覆盖。）

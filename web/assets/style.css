@@ -8511,3 +8511,8 @@ body[data-nav="off"] .er { left: 0; }
 /* 站点页的「内容管理」按钮：图标 + 文字，别做成光秃秃的小图标 */
 .jsa-editbtn { display: inline-flex; align-items: center; gap: 6px; }
 .jsa-editbtn svg { flex: 0 0 auto; }
+
+/* 编辑页标题栏：只有一排操作按钮，居中。原来左右分栏（左边标题、右边按钮），
+   左边那个「编辑 + 路径」和上面标签页重复，删掉后整条居中更稳。 */
+.jsw-head { justify-content: center; }
+.jsw-head-actions { gap: 8px; }

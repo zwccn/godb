@@ -1367,17 +1367,19 @@ function jswCloseTab(path) {
 function jswSyncHead() {
   const tab = jswTab(jsw.active);
   if (!tab) {
-    jswEl.path.textContent = '未打开文件';
-    jswEl.meta.textContent = '';
+    if (jswEl.path) jswEl.path.textContent = '未打开文件';
+    if (jswEl.meta) jswEl.meta.textContent = '';
   } else {
-    jswEl.path.textContent = tab.path;
+    if (jswEl.path) jswEl.path.textContent = tab.path;
     const bits = [];
     bits.push((tab.size / 1024).toFixed(tab.size < 1024 ? 2 : 1) + ' KB');
     if (tab.mtime) bits.push(tab.mtime.slice(5, 19).replace('T', ' '));
     if (tab.dirty) bits.push('未保存');
     if (!tab.canEdit) bits.push('只读（远程会话不能改脚本）');
-    jswEl.meta.textContent = bits.join(' · ');
-    jswEl.meta.classList.toggle('jsf-dirty', !!tab.dirty);
+    if (jswEl.meta) {
+      jswEl.meta.textContent = bits.join(' · ');
+      jswEl.meta.classList.toggle('jsf-dirty', !!tab.dirty);
+    }
   }
   const saveBtn = document.getElementById('btnJSFileSave');
   const runBtn = document.getElementById('btnJSFileRun');
@@ -1878,7 +1880,7 @@ document.getElementById('btnJSFileRun').addEventListener('click', () => {
   jswRun(jsw.active);
 });
 document.getElementById('btnJSFileMaybe').addEventListener('click', jswSaveAll);
-document.getElementById('btnJSFileZen').addEventListener('click', () => jswSetZen(!jswZen()));
+// 专注按钮去掉了，「专注」这套 CSS 开关还留着（Esc 路径仍能用，也不占地方）
 
 // 专注模式下 Esc 先退专注（捕获阶段抢在 app.js 的全局 Esc 之前）
 document.addEventListener('keydown', (e) => {

@@ -1029,52 +1029,58 @@ try {
     <div class="mon-title">
       JS 应用
       <span class="mon-db" id="jsappDB">godb</span>
-      <span class="mon-updated" id="jsappRoot">脚本目录：&lt;数据目录&gt;/web/</span>
+      <span class="mon-updated" id="jsappRoot">脚本目录：&lt;数据目录&gt;/web/&lt;站点&gt;/</span>
     </div>
     <div class="mon-head-actions">
+      <button id="btnJSAppWorkspace" class="btn btn-sm" title="打开工作区（树 + 多标签 + 底部面板）">工作区</button>
       <button id="btnJSAppClear" class="btn btn-sm" title="清空统计（不影响脚本）">清空统计</button>
       <button id="btnJSAppClose" class="icon-btn" title="关闭（Esc）">×</button>
     </div>
   </div>
-  <div class="set-body">
-    <div id="jsappBody" class="set-inner"></div>
-  </div>
+  <!-- 概览是仪表盘：宽屏、不跟设置页的 860 限宽。脚本多了以后，
+       窄的一列会把卡片挤成一条竖线，反而更难看清。 -->
+  <div class="jsa-scroll"><div id="jsappBody" class="jsa-body"></div></div>
 </section>
 
-<section id="jsfilePanel" class="mon set-page hidden" aria-label="脚本">
+<!-- 工作区：左边资源管理器、右边多标签编辑器、底边问题/输出/试运行。
+     和「概览」共用同一个 JS 应用入口（概览页右上角「工作区」进来）。 -->
+<section id="jsfilePanel" class="mon set-page hidden" aria-label="工作区">
   <div class="mon-head">
     <div class="mon-title">
-      脚本
+      工作区
       <span class="mon-db" id="jsfilePath">—</span>
       <span class="mon-updated" id="jsfileMeta"></span>
     </div>
     <div class="mon-head-actions">
+      <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
       <button id="btnJSFileSave" class="btn btn-sm" title="保存（Ctrl+S）">保存</button>
-      <button id="btnJSFileClose" class="icon-btn" title="返回脚本列表（Esc）">×</button>
+      <button id="btnJSFileMaybe" class="btn btn-sm hidden" title="工作区里改的其它文件也可以一起保存">全部保存</button>
+      <button id="btnJSFileClose" class="icon-btn" title="返回概览（Esc）">×</button>
     </div>
   </div>
-  <div class="set-body">
-    <!-- 编辑器在上、提示条在下：错误出现/消失时只改变编辑器的高度，
-         代码不会整体往下跳（提示条放上面时，每次报错都会把正在看的行推走）。 -->
-    <div class="set-inner jsf-inner">
-      <div class="jsf-editor">
-        <textarea id="jsfileEditor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div class="jsw-body">
+    <aside class="jsw-side">
+      <div class="jsw-side-head">
+        <span class="jsw-side-title">资源管理器</span>
+        <button id="btnJswNewFile" class="jsw-icon" title="新建文件">+</button>
+        <button id="btnJswNewDir" class="jsw-icon" title="新建目录">⊞</button>
+        <button id="btnJswRefresh" class="jsw-icon" title="刷新">⟳</button>
       </div>
-      <!-- 试运行：改完不用切浏览器，点一下就看到状态码和返回的 JSON。
-           跑的是**磁盘上那份**，所以有未保存改动时会先保存。 -->
-      <div id="jsfileRunBar" class="jsf-run">
-        <select id="jsfileRunMethod" class="jsf-run-method" title="请求方法" aria-label="请求方法">
-          <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
-        </select>
-        <input id="jsfileRunQuery" class="jsf-run-input" spellcheck="false"
-               placeholder="查询串，如 page=2&amp;dept=1" aria-label="查询串">
-        <input id="jsfileRunBody" class="jsf-run-input jsf-run-body" spellcheck="false"
-               placeholder="请求体（POST/PUT 时用；填 {…} 当 JSON，填 a=1&amp;b=2 当表单）" aria-label="请求体">
-        <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
-        <span id="jsfileRunMeta" class="jsf-run-meta"></span>
+      <div id="jswTree" class="jsw-tree" role="tree" aria-label="脚本文件"></div>
+      <div class="jsw-side-foot" id="jswSideFoot"></div>
+    </aside>
+    <div class="jsw-main">
+      <div id="jswTabs" class="jsw-tabs" role="tablist" aria-label="打开的文件"></div>
+      <div id="jswEditors" class="jsw-editors"></div>
+      <div class="jsw-panel" id="jswPanel">
+        <div class="jsw-panel-head">
+          <button class="jsw-ptab on" data-p="problems" type="button">问题 <span id="jswProbCount" class="jsw-pcount">0</span></button>
+          <button class="jsw-ptab" data-p="output" type="button">输出</button>
+          <button class="jsw-ptab" data-p="run" type="button">试运行</button>
+          <span class="jsw-panel-actions" id="jswPanelActions"></span>
+        </div>
+        <div id="jswPanelBody" class="jsw-panel-body" aria-live="polite"></div>
       </div>
-      <pre id="jsfileRunOut" class="jsf-run-out hidden" aria-live="polite"></pre>
-      <div id="jsfileNotice" class="set-warn jsf-notice hidden"></div>
     </div>
   </div>
 </section>
@@ -1562,5 +1568,6 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 <script src="/gojs-hint.js"></script>
 <script src="/sql-format.js"></script>
 <script src="/app.js"></script>
+<script src="/jsapp.js"></script>
 </body>
 </html>

@@ -76,7 +76,8 @@ func TestJSAppSave(t *testing.T) {
 		t.Errorf("备份内容是 %q，期望旧版本", string(bb))
 	}
 	// 备份目录不该出现在脚本清单里（它在 web/ 之外）
-	for _, sc := range listScripts(root) {
+	scripts, _ := listScripts(root)
+	for _, sc := range scripts {
 		if strings.Contains(sc.Path, "backup") {
 			t.Errorf("备份出现在脚本清单里了: %s", sc.Path)
 		}

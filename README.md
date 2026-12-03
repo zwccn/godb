@@ -2367,14 +2367,21 @@ Response.Json({ rows: rows });
   语法错误不缓存（改好立刻能跑）。`db.insertMany` 每 200 行发一条 insert。
 - **编辑器补全**：启动时在每个站点目录生成 `gojs.d.ts`，配一个 `jsconfig.json`
   就有补全与类型检查；完整示例工程见 `docs/gojs 示例工程/`。
-- **看得见**：控制台「更多 → JS 应用」（或 `#jsapp`）列出所有脚本与最近 200 次请求 ——
-  哪个接口在报错、哪个慢、刚才请求了什么。数据只存内存，重启清零。
-  **点脚本名可以直接改**：gojs 语法高亮 + `Ctrl+Space` 补全（`db.` / `fmt.` 打在点后面
-  自动弹成员，含 `require` 进来的模块导出；`select … from employees` 之后
-  `rows[0].` 直接有列名（从 SQL 推断出来的，不用写注解；推不出来时再用
-  `/** @type {GojsSchema["employees"][]} */` 补一行）+ 鼠标停一下看签名与列类型 + 停手 300ms 自动做语法检查，
-  `Ctrl+S` 保存后**下次请求即生效**。改脚本只允许本机（远程可看不可改），
-  每次保存前把旧版本备份到 `<data>/.jsapp-backup/<站点>/`。
+- **看得见**：控制台「更多 → JS 应用」（或 `#jsapp`）是两页。
+
+  **概览**（宽屏仪表盘）：6 张大数字（脚本 / 调用 / 错误 / 超时 / 平均耗时 + P95 / 最慢）、
+  最近 60 分钟每分钟一格的调用趋势、每个接口一张卡片（路径 + 文件开头那句 `// 说明` +
+  调用次数，点卡片直接打开源码）、最慢 5 个、最近 200 次请求。数据只存内存，重启清零。
+
+  **工作区**（类 IDE）：左边资源管理器（目录树，右键新建/改名/删除）、右边多标签
+  编辑器（切走再回来内容与光标都还在）、底部「问题 / 输出 / 试运行」三页签。
+  编辑能力：gojs 语法高亮 + `Ctrl+Space` 补全（`db.` / `fmt.` 打在点后面自动弹成员，
+  含 `require` 进来的导出；`select … from employees` 之后 `rows[0].` 直接有列名，从 SQL
+  推断、不用写注解）+ 悬停看签名与列类型 + 停手 300ms 自动检查（错误列在「问题」里，
+  点一条跳到那一行）+ `Ctrl+S` 保存后**下次请求即生效**。
+
+  改文件只允许本机（远程可看不可改）。保存前把旧版本备份到 `<data>/.jsapp-backup/<站点>/`；
+  **删除是挪进 `<data>/.jsapp-trash/<站点>/<时间戳>/`**（留 7 天），不是真删。
 - **发文件**：`Response.File("report.csv")` 发本站点 `wwwroot/` 里的文件（支持 Range）；
   `{ download: "报表.csv" }` 变成附件下载。
 - **收文件**：`Request.File("doc")` 拿到 `{ field, filename, size, type, save(路径) }`。
@@ -2484,7 +2491,8 @@ go test ./db -run XXX -bench . -benchtime=300x   # 锁开销与并发吞吐
 - `db/persistence_test.go`：增量 checkpoint（没改的表文件 mtime 不变）、按需加载（启动 0 张、查一张变 1 张）、旧 `snapshot.json` 自动迁移、快照与 WAL 重叠时不重复应用、catalog 与快照列数不一致时能打开、二进制 WAL 往返、旧版 JSON WAL 兼容、尾部截断帧容错、`CHECKPOINT` 语句、组提交 fsync 合并、`ADD COLUMN` 不重写快照。
 - `db/`：CRUD 与约束、NULL 三值逻辑、排序分页、分组聚合、四种 JOIN、DISTINCT、表达式与函数、事务提交回滚、中毒事务、WAL 崩溃恢复、ALTER 四种动作、错误路径；并发部分覆盖读读并行、跨表写并行、读写互斥、写挡读、保守预扫描消除升级、死锁检测、未提交不可见、20 次并发自增不丢更新。
 - `pgwire/`：简单查询（含多语句）、扩展查询与文本参数、事务状态、错误 SQLSTATE、密码认证（错密码 / 错用户 / 正确密码 / 未启用时 trust）、系统目录能查但只读且不加锁、扩展协议 `Execute` 不重复回 `RowDescription`（Npgsql 严格校验这点）。
-- `web/`：`/api/dbs` 列表 / 建库 / 切库写 cookie / 删库规则 / **非本机写被拒**；`/api/config` 读取、保存、远程写被拒、非法值被拒。
+- `web/`：`/api/dbs` 列表 / 建库 / 切库写 cookie / 删库规则 / **非本机写被拒**；`/api/config` 读取、保存、远程写被拒、非法值被拒；
+  `/api/jsapp/new`、`/api/jsapp/rename`、`/api/jsapp/delete` 新建 / 改名 / 删除（删除进回收站）/ 越界与远程被拒。
 - `storage/policy_test.go`：按时间落盘的三条判定（到点写 / 空闲不写 / 阈值 0 不动）靠
   **把 `cpLastNs` 拨到过去**直接验，不靠等真实 ticker —— 判定只看「阈值 + 上次落盘时刻 +
   未落盘提交数」这三样，摆好再调一次 `tickCheckpoint()` 就覆盖完了。

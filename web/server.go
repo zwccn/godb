@@ -143,6 +143,10 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/jsapp/check", s.handleJSAppCheck)
 	// 试运行：编辑器里点「运行」，走的就是 /app/* 那条路（只允许本机）
 	mux.HandleFunc("/api/jsapp/run", s.handleJSAppRun)
+	// 工作区的文件增删改（只允许本机；删除是挪进回收站，不是真删）
+	mux.HandleFunc("/api/jsapp/new", s.handleJSAppNew)
+	mux.HandleFunc("/api/jsapp/rename", s.handleJSAppRename)
+	mux.HandleFunc("/api/jsapp/delete", s.handleJSAppDelete)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
 	// 站点列表与启停：GET 看状态，POST ?action=start|stop&name=xxx（只允许本机）

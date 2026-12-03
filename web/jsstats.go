@@ -16,6 +16,28 @@ import (
 
 const jsRecentSize = 200
 
+// jsTrendMinutes 是趋势图的窗口：最近 60 分钟，按分钟一桶。
+//
+// 为什么单独存一份桶，不直接拿环形缓冲聚合：200 条记录只够覆盖"最近一会儿"，
+// 闲的时候十几分钟就滚完了，趋势图会突然塌成一条线 —— 那不是流量变化，是窗口没了。
+// 60 个桶是固定内存（60×24 字节），重启清零，和这份统计的定位一致。
+const jsTrendMinutes = 60
+
+// jsTrendBucket 是某一分钟的计数。Min 用来判断这个槽位是不是本分钟的数据：
+// 环形复用之后，槽里可能是 60 分钟前的旧值，必须比对时间戳才敢用。
+type jsTrendBucket struct {
+	Min    int64
+	Calls  int
+	Errors int
+}
+
+// jsTrendPoint 是给前端的一个点。
+type jsTrendPoint struct {
+	At     time.Time `json:"at"`
+	Calls  int       `json:"calls"`
+	Errors int       `json:"errors"`
+}
+
 // jsRecord 是一次脚本请求。
 type jsRecord struct {
 	At     time.Time `json:"at"`
@@ -54,6 +76,8 @@ type jsStats struct {
 	totalMs  int64
 
 	byScript map[string]*jsScriptStat
+
+	trend [jsTrendMinutes]jsTrendBucket
 }
 
 var jsStat = &jsStats{ring: make([]jsRecord, jsRecentSize), byScript: map[string]*jsScriptStat{}}
@@ -83,6 +107,7 @@ func (s *jsStats) record(rec jsRecord) {
 		st = &jsScriptStat{Path: rec.Script}
 		s.byScript[rec.Script] = st
 	}
+	s.bumpTrend(rec)
 	st.Calls++
 	st.TotalMs += rec.Ms
 	if rec.Ms > st.MaxMs {
@@ -101,6 +126,19 @@ func (s *jsStats) record(rec jsRecord) {
 	}
 }
 
+// bumpTrend 把这次请求记进当前分钟的桶。
+func (s *jsStats) bumpTrend(rec jsRecord) {
+	min := rec.At.Unix() / 60
+	b := &s.trend[int(min%jsTrendMinutes)]
+	if b.Min != min {
+		*b = jsTrendBucket{Min: min}
+	}
+	b.Calls++
+	if rec.Status >= 500 || rec.Status == 499 {
+		b.Errors++
+	}
+}
+
 // reset 清空（测试与"清空统计"按钮用）。
 func (s *jsStats) reset() {
 	s.mu.Lock()
@@ -108,6 +146,7 @@ func (s *jsStats) reset() {
 	s.next, s.n = 0, 0
 	s.calls, s.errors, s.timeouts, s.totalMs = 0, 0, 0, 0
 	s.byScript = map[string]*jsScriptStat{}
+	s.trend = [jsTrendMinutes]jsTrendBucket{}
 	s.mu.Unlock()
 }
 
@@ -135,4 +174,50 @@ func (s *jsStats) snapshot() (recent []jsRecord, scripts []jsScriptStat, calls, 
 	})
 
 	return recent, scripts, s.calls, s.errors, s.timeouts, s.totalMs
+}
+
+// p95Of 是环形缓冲里耗时的 95 分位。样本少时它就是最大值，
+// 但比"平均值"更能看出"偶尔卡一下"，也不像最大值那样被一次冷启动带偏。
+func p95Of(recent []jsRecord) int64 {
+	if len(recent) == 0 {
+		return 0
+	}
+	ms := make([]int64, len(recent))
+	for i, r := range recent {
+		ms[i] = r.Ms
+	}
+	sort.Slice(ms, func(i, j int) bool { return ms[i] < ms[j] })
+	idx := (len(ms)*95 + 99) / 100
+	if idx < 1 {
+		idx = 1
+	}
+	if idx > len(ms) {
+		idx = len(ms)
+	}
+	return ms[idx-1]
+}
+
+// trendSince 取最近 jsTrendMinutes 分钟的点，按时间正序，空桶补 0。
+//
+// 单独一个方法而不是塞进 snapshot：趋势是"现在几点"的函数，
+// 传时间进来才能在测试里断言（不传 now 就只能靠 sleep）。
+func (s *jsStats) trendSince(now time.Time) []jsTrendPoint {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.trendSinceLocked(now)
+}
+
+func (s *jsStats) trendSinceLocked(now time.Time) []jsTrendPoint {
+	nowMin := now.Unix() / 60
+	out := make([]jsTrendPoint, 0, jsTrendMinutes)
+	for i := jsTrendMinutes - 1; i >= 0; i-- {
+		min := nowMin - int64(i)
+		p := jsTrendPoint{At: time.Unix(min*60, 0)}
+		b := s.trend[int(min%jsTrendMinutes)]
+		if b.Min == min {
+			p.Calls, p.Errors = b.Calls, b.Errors
+		}
+		out = append(out, p)
+	}
+	return out
 }

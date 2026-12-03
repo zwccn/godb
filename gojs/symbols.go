@@ -321,3 +321,37 @@ func ParseTypeAnnotations(src string) []TypeAnnotation {
 	}
 	return out
 }
+
+// ResolveNewFile 把"相对站点根"的路径翻成绝对路径，**不要求目标已存在**。
+//
+// 和 ResolveFile 的区别只有一点：那个是"读一个已有文件"，这个是"将要写一个
+// 新东西"（新建、改名、删除的目标都可能还不存在）。安全规则完全一样 ——
+// 不认反斜杠、不认 `..`、不许跑出站点目录。
+//
+// 这里不查符号链接：目标还不存在，没有可查的链接。已有的上级目录由
+// within 兜住；真要防"上级是个指向外面的软链"，得在写完后再 EvalSymlinks 复核，
+// 那是另一件事（当前站点目录由服务自己创建，不给人塞软链的机会）。
+func ResolveNewFile(webRoot, rel string) (string, error) {
+	if err := checkRawPath(rel); err != nil {
+		return "", err
+	}
+	clean := strings.TrimPrefix(path.Clean("/"+rel), "/")
+	if clean == "" || clean == "." {
+		return "", ErrNotFound
+	}
+	// 这些目录是服务自己的地盘（备份、回收站），脚本不该往里写
+	first := strings.SplitN(clean, "/", 2)[0]
+	if strings.HasPrefix(first, ".jsapp-") || strings.HasPrefix(first, ".") {
+		return "", ErrForbidden
+	}
+
+	root, err := filepath.Abs(webRoot)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(root, filepath.FromSlash(clean))
+	if !within(root, full) {
+		return "", ErrForbidden
+	}
+	return full, nil
+}

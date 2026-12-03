@@ -25,15 +25,20 @@ type jsappScript struct {
 	URL   string `json:"url"`   // 访问路径：/app/api/partner（参数段写成 :id）
 	Size  int64  `json:"size"`  // 字节
 	MTime string `json:"mtime"` // 便于看出"哪个是刚改的"
+	// Summary 是文件开头那行 `// 说明`。概览页的卡片靠它说清"这个接口干什么" ——
+	// 光看路径猜不出来，而脚本里本来就有这行注释。
+	Summary string `json:"summary,omitempty"`
 }
 
 // jsappOverview 是顶部那排数字。
 type jsappOverview struct {
-	Calls      int64 `json:"calls"`
-	Errors     int64 `json:"errors"`
-	Timeouts   int64 `json:"timeouts"`
-	AvgMs      int64 `json:"avgMs"`
-	MaxMs      int64 `json:"maxMs"`
+	Calls    int64 `json:"calls"`
+	Errors   int64 `json:"errors"`
+	Timeouts int64 `json:"timeouts"`
+	AvgMs    int64 `json:"avgMs"`
+	MaxMs    int64 `json:"maxMs"`
+	// P95Ms 比平均值更能看出"偶尔卡一下"，也不像最大值那样被一次冷启动带偏
+	P95Ms      int64 `json:"p95Ms"`
 	Scripts    int   `json:"scripts"`
 	TimeoutSec int   `json:"timeoutSec"`
 }
@@ -46,6 +51,11 @@ type jsappView struct {
 	Recent   []jsRecord     `json:"recent"`
 	ByScript []jsScriptStat `json:"byScript"`
 	CanOpen  bool           `json:"canOpen"` // 目录能不能列（不能时前端提示"目录不存在"）
+	// Trend 是最近 60 分钟每分钟的调用量（空桶也下发，前端不用补零）
+	Trend []jsTrendPoint `json:"trend"`
+	// Dirs 是所有子目录（相对 web/，含空目录）—— 资源管理器的树靠它
+	// 才能显示"刚建好还没放文件"的目录
+	Dirs []string `json:"dirs"`
 }
 
 // handleJSAppStats 提供 /api/jsapp。
@@ -73,7 +83,7 @@ func (s *Server) handleJSAppStats(w http.ResponseWriter, r *http.Request) {
 // fillJSAppView 把清单与统计填进去（拆出来是为了测试里能直接调）。
 func (s *Server) fillJSAppView(v jsappView) jsappView {
 	if v.CanOpen {
-		v.Scripts = listScripts(v.WebRoot)
+		v.Scripts, v.Dirs = listScripts(v.WebRoot)
 	}
 	v.Overview.Scripts = len(v.Scripts)
 
@@ -86,6 +96,8 @@ func (s *Server) fillJSAppView(v jsappView) jsappView {
 	if calls > 0 {
 		v.Overview.AvgMs = totalMs / calls
 	}
+	v.Overview.P95Ms = p95Of(recent)
+	v.Trend = jsStat.trendSince(time.Now())
 	for _, st := range byScript {
 		if st.MaxMs > v.Overview.MaxMs {
 			v.Overview.MaxMs = st.MaxMs
@@ -100,15 +112,20 @@ func (s *Server) fillJSAppView(v jsappView) jsappView {
 	if v.Scripts == nil {
 		v.Scripts = []jsappScript{}
 	}
+	if v.Dirs == nil {
+		v.Dirs = []string{}
+	}
 	return v
 }
 
-// listScripts 列出 web/ 下所有 .js。
+// listScripts 列出 web/ 下所有 .js 与所有目录。
 //
-// 跳过 gojs.d.ts 之外的非 .js 文件；不递归进隐藏目录（.git 之类）。
-// 按路径排序，保证刷新两次看到的顺序一致。
-func listScripts(root string) []jsappScript {
+// 只收 .js（d.ts、json、css 都在 wwwroot 那边，列出来只是噪音）；
+// 不递归进隐藏目录（.git 之类）。两份结果都按路径排序，
+// 保证刷新两次看到的顺序一致 —— 树的顺序跳来跳去比不显示还烦。
+func listScripts(root string) ([]jsappScript, []string) {
 	var out []jsappScript
+	var dirs []string
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // 读不动的跳过，不影响整体清单
@@ -117,6 +134,19 @@ func listScripts(root string) []jsappScript {
 		if d.IsDir() {
 			if strings.HasPrefix(name, ".") && path != root {
 				return filepath.SkipDir
+			}
+			// wwwroot 是静态资源目录，不是接口目录：里面的 .js 是给浏览器加载的，
+			// 列进"脚本清单"会让人以为 /app/wwwroot/x.js 是个接口。
+			//
+			// 注意这里不能写 path == root：那是"根本身"，永远比不过子目录，
+			// 条件写成那样等于没写（踩过一次，树里还是冒出 wwwroot/css/img）。
+			if name == "wwwroot" {
+				return filepath.SkipDir
+			}
+			if path != root {
+				if rel, err := filepath.Rel(root, path); err == nil {
+					dirs = append(dirs, filepath.ToSlash(rel))
+				}
 			}
 			return nil
 		}
@@ -133,15 +163,51 @@ func listScripts(root string) []jsappScript {
 			return nil
 		}
 		out = append(out, jsappScript{
-			Path:  rel,
-			URL:   scriptURL(rel),
-			Size:  st.Size(),
-			MTime: st.ModTime().Format(time.RFC3339),
+			Path:    rel,
+			URL:     scriptURL(rel),
+			Size:    st.Size(),
+			MTime:   st.ModTime().Format(time.RFC3339),
+			Summary: scriptSummary(path),
 		})
 		return nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	return out
+	sort.Strings(dirs)
+	return out, dirs
+}
+
+// scriptSummary 取文件开头那行 `// 说明`。
+//
+// 只读前 2KB：注释都在前面，整文件读进来在脚本变多时是白费 I/O。
+// 找不到就返回空串 —— 卡片上少一行字，比编一句"这是一个接口"好。
+func scriptSummary(full string) string {
+	f, err := os.Open(full)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, 2048)
+	n, _ := f.Read(buf)
+	for _, line := range strings.Split(string(buf[:n]), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if !strings.HasPrefix(t, "//") {
+			// 第一行不是注释就放弃：可能是 shebang 或直接就是代码
+			continue
+		}
+		t = strings.TrimSpace(strings.TrimPrefix(t, "//"))
+		if t == "" {
+			continue
+		}
+		r := []rune(t)
+		if len(r) > 60 {
+			t = string(r[:60]) + "…"
+		}
+		return t
+	}
+	return ""
 }
 
 // scriptURL 把脚本路径翻成访问路径：`api/users/[id].js` → `/app/api/users/:id`。

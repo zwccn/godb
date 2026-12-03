@@ -3631,16 +3631,17 @@ class CDP {
     // 先把内容还原：下面要真跑一次，跑的是磁盘上那份，不能把测试内容写进去
     await cdp.eval(`(() => {
       jsfileCM.setValue(window.__jsOrig || '');
-      jsfile.dirty = false;
-      renderJSFileMeta();
+      const t = jsw.tabs.find(x => x.path === jsw.active);
+      if (t) { t.dirty = false; t.error = null; }
+      jswRenderTabs(); jswSyncHead(); jswRenderTree();
       return true;
     })()`);
     await sleep(200);
 
-    /* 试运行：编辑器下面那一栏。改完不用切浏览器，点一下就看到状态码与返回体。
-       跑的是磁盘上那份脚本 —— 所以有未保存改动时会先保存（这条行为在
-       runScriptFile 里，靠 dirty 判断，不在这个断言里测）。 */
+    /* 试运行：底部面板的「试运行」页签里。
+       切页签只是切显隐（表单常驻 DOM），所以填了查询串再切走，回来还在。 */
     const runBar = await cdp.eval(`(() => {
+      document.querySelector('.jsw-ptab[data-p="run"]').click();
       const bar = document.getElementById('jsfileRunBar');
       if (!bar) return null;
       const box = bar.getBoundingClientRect();
@@ -3649,13 +3650,12 @@ class CDP {
         method: document.getElementById('jsfileRunMethod').value,
         query: !!document.getElementById('jsfileRunQuery'),
         body: !!document.getElementById('jsfileRunBody'),
-        button: document.getElementById('btnJSFileRun').textContent.trim(),
         outHidden: document.getElementById('jsfileRunOut').classList.contains('hidden'),
       };
     })()`);
-    check('脚本页：编辑器下面有试运行条（方法 / 查询串 / 请求体 / 运行）',
+    check('工作区：底部面板有试运行条（方法 / 查询串 / 请求体）',
       !!runBar && runBar.h > 20 && runBar.method === 'GET' && runBar.query && runBar.body
-        && runBar.button === '运行' && runBar.outHidden,
+        && runBar.outHidden,
       JSON.stringify(runBar));
 
     await cdp.eval(`(() => {
@@ -3663,19 +3663,93 @@ class CDP {
       document.getElementById('btnJSFileRun').click();
       return true;
     })()`);
+    // 跑完自动切到「输出」页签：结果就是这一下的重点
     const runOut = await waitFor(cdp, `(() => {
-      const meta = document.getElementById('jsfileRunMeta').textContent;
-      const out = document.getElementById('jsfileRunOut');
-      if (!/\\d{3}/.test(meta) || out.classList.contains('hidden')) return null;
-      return { meta: meta, body: out.textContent.slice(0, 120), cls: out.className };
+      const panel = document.querySelector('.jsw-ptab[data-p="output"]');
+      const meta = document.querySelector('.jsw-out-meta');
+      const out = document.querySelector('.jsw-out-body');
+      if (!panel || !panel.classList.contains('on') || !meta || !out) return null;
+      if (!/\\d{3}/.test(meta.textContent)) return null;
+      return { meta: meta.textContent, body: out.textContent.slice(0, 120), cls: meta.className };
     })()`, { label: '试运行结果', timeout: 6000 });
-    check('试运行：点「运行」就出状态码、耗时和返回体',
+    check('试运行：点「运行」自动切到输出页签，给出状态码、耗时与返回体',
       !!runOut && /200/.test(runOut.meta) && /ms/.test(runOut.meta) && /hello/.test(runOut.body),
       runOut ? `${runOut.meta} · ${runOut.body}` : '没有结果');
+
+    /* 工作区：多标签 + 资源管理器 + 文件增删。
+       多标签的意义在"切走再切回来内容还在"——不然它只是个更占地方的标题栏。 */
+    await cdp.eval(`(() => { window.__idx = jsfileCM.getValue(); return true; })()`);
+    await cdp.eval(`jswOpen('api/topics.js')`);
+    await waitFor(cdp, `jsw.tabs.length === 2 && jsw.active === 'api/topics.js'`, { label: '第二个标签' });
+    const tabsUi = await cdp.eval(`(() => ({
+      tabs: [...document.querySelectorAll('.jsw-tab')].map(t => t.textContent.replace(/[●×]/g, '').trim()),
+      active: (document.querySelector('.jsw-tab.on') || {}).textContent || '',
+      treeNodes: document.querySelectorAll('.jsw-tree .jsw-node').length,
+      dirtyDots: document.querySelectorAll('.jsw-dot').length,
+    }))()`);
+    check('工作区：打开两个文件就有两个标签，当前那个高亮',
+      tabsUi.tabs.length === 2 && /topics\.js/.test(tabsUi.active), JSON.stringify(tabsUi));
+    check('工作区：左边资源管理器列出了文件树', tabsUi.treeNodes >= 3, tabsUi.treeNodes + ' 行');
+
+    await cdp.eval(`jswActivate('index.js')`);
+    const backText = await cdp.eval(`jsfileCM.getValue()`);
+    const origText = await cdp.eval(`window.__idx`);
+    check('工作区：切回第一个标签，内容还是原来那份（不是重新拉一遍）',
+      !!backText && backText === origText, (backText || '').slice(0, 40));
+
+    /* 新建 + 删除：prompt/confirm 在 CDP 里会卡住整个页面，先换成自动应答。
+       删除必须进回收站、且从清单里消失 —— 这条比"能新建"更重要。 */
+    const crud = await cdp.eval(`(async () => {
+      const oldPrompt = window.prompt, oldConfirm = window.confirm;
+      window.prompt = () => 'api/__uitest.js';
+      window.confirm = () => true;
+      try {
+        await jswNewFile('');
+        const created = jsfileCM && jsfileCM.getValue();
+        const inTree = [...document.querySelectorAll('.jsw-tree .jsw-node')]
+          .some(n => n.textContent.indexOf('__uitest.js') >= 0);
+        const hasTemplate = !!created && created.indexOf('/app/api/__uitest') >= 0;
+        window.prompt = () => '';
+        await jswDelete('api/__uitest.js');
+        const gone = ![...document.querySelectorAll('.jsw-tree .jsw-node')]
+          .some(n => n.textContent.indexOf('__uitest.js') >= 0);
+        return { inTree: inTree, gone: gone, hasTemplate: hasTemplate };
+      } finally {
+        window.prompt = oldPrompt; window.confirm = oldConfirm;
+      }
+    })()`);
+    check('工作区：新建文件后出现在树里，内容带访问路径模板',
+      !!crud && crud.inTree && crud.hasTemplate, JSON.stringify(crud));
+    check('工作区：删除后从树里消失（文件进了回收站）', !!crud && crud.gone, JSON.stringify(crud));
 
     // 收尾：关掉两个页面
     await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
     await sleep(250);
+    /* 概览：宽屏 + 大数字 + 趋势 + 卡片。宽屏这条是在 1440 视口下量的 ——
+       设置页那种 860 限宽会把 6 张 KPI 挤成两行。
+       量之前要**等到渲染完成**：关掉工作区会顺手回到概览，那一瞬间正文是空的，
+       直接量会得到 0 卡 0 柱（踩过一次）。 */
+    const dash = await waitFor(cdp, `(() => {
+      const kpis = document.querySelectorAll('.jsa-kpi').length;
+      const bars = document.querySelectorAll('.jsa-bar').length;
+      const cards = document.querySelectorAll('.jsa-ep').length;
+      const scripts = (window.jsappData && window.jsappData.scripts || []).length;
+      const body = document.getElementById('jsappBody');
+      if (kpis !== 6 || bars !== 60 || cards !== scripts || !scripts) return null;
+      return {
+        w: Math.round(body.getBoundingClientRect().width),
+        kpis: kpis, bars: bars, cards: cards, scripts: scripts,
+        overflow: body.scrollWidth - body.clientWidth,
+      };
+    })()`, { label: '概览渲染', timeout: 6000 });
+    const dw = dash || { w: 0, kpis: 0, bars: 0, cards: 0, scripts: 0, overflow: 99 };
+    check('概览：宽屏（1440 视口下正文超过 1000px，不跟设置页的 860 限宽）',
+      dw.w > 1000 && dw.overflow <= 1, dw.w + 'px · 横向溢出 ' + dw.overflow);
+    check('概览：6 张大数字卡 + 60 根趋势柱', dw.kpis === 6 && dw.bars === 60,
+      dw.kpis + ' 卡 / ' + dw.bars + ' 柱');
+    check('概览：每个脚本一张接口卡片', dw.cards === dw.scripts && dw.scripts > 0,
+      dw.cards + ' 卡 · ' + dw.scripts + ' 脚本');
+
     await cdp.eval(`document.getElementById('btnJSAppClose').click()`);
     await sleep(300);
 

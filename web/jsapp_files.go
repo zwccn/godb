@@ -138,7 +138,7 @@ func (s *Server) handleJSAppDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": jsPathError(err)})
 		return
 	}
-	trashDir := filepath.Join(s.dataRoot(), ".jsapp-trash", s.currentSite(r),
+	trashDir := filepath.Join(s.dataRoot(), ".jsapp-trash", s.siteNameFor(r),
 		time.Now().Format("20060102-150405"))
 	into := filepath.Join(trashDir, rel)
 	if err := os.MkdirAll(filepath.Dir(into), 0o755); err != nil {
@@ -164,7 +164,7 @@ func (s *Server) handleJSAppDelete(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":    true,
-		"trash": filepath.ToSlash(filepath.Join(".jsapp-trash", s.currentSite(r), filepath.Base(trashDir), rel)),
+		"trash": filepath.ToSlash(filepath.Join(".jsapp-trash", s.siteNameFor(r), filepath.Base(trashDir), rel)),
 	})
 }
 

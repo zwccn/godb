@@ -65,12 +65,21 @@ func (s *Server) SiteStaticDir(site string) string {
 // 只回一句站点名），想编辑它的脚本就只能由主站点的控制台代劳。只认主站点上
 // 的请求 —— 控制台本来也只在主站点，副站点即使被直接访问也拿不到这个口子。
 func (s *Server) siteRoot(r *http.Request) string {
+	return s.siteRootOf(s.siteNameFor(r))
+}
+
+// siteNameFor 是「这个请求最终算哪个站点」的唯一答案。
+//
+// 除 siteRoot 之外还要用它：删除时回收站要落到 <站点> 目录下，如果那里只认
+// currentSite（不看 ?site=），从 blog 删掉的文件会进 default 的回收站 ——
+// 恢复时在 blog 里找不到，还以为删丢了。
+func (s *Server) siteNameFor(r *http.Request) string {
 	name := s.currentSite(r)
 	if q := strings.TrimSpace(r.URL.Query().Get("site")); q != "" &&
 		strings.EqualFold(name, s.mainSiteName()) && s.knownSite(q) {
 		name = q
 	}
-	return s.siteRootOf(name)
+	return name
 }
 
 // knownSite 判断这个站点名在配置里存在（同时也是路径穿越的第一道闸：

@@ -1394,7 +1394,14 @@ async function jswOpen(path) {
   if (tab.canEdit) cm.focus();
   // 静态网页打开就预览：改 html 的人要的是"长什么样"，不是源码。
   // 保存后还会再刷一次（见 jswSave），所以改一个字就能看到效果。
-  if (/^wwwroot\/.+\.html?$/i.test(tab.path)) jswPreviewStatic(tab);
+  if (/^wwwroot\/.+\.html?$/i.test(tab.path)) {
+    jswPreviewStatic(tab);
+  } else {
+    // 静态网页会把请求栏收起来（方法/查询串/正文对 html 没意义），
+    // 换回脚本时要还原，否则下次点运行连输入框都找不到
+    const bar = document.getElementById('jsfileRunBar');
+    if (bar) bar.classList.remove('static-mode');
+  }
 }
 
 /* jswPreviewStatic 把静态网页塞进结果区的 iframe。
@@ -1413,6 +1420,7 @@ function jswPreviewStatic(tab) {
     meta.textContent = '预览 ' + tab.path;
     meta.className = 'jsf-run-meta ok';
   }
+  form.classList.add('static-mode'); // 收掉方法/查询串/正文
   jswShowRunView('preview', form);
   jswSetPanel('output');
 }
@@ -1781,6 +1789,8 @@ function jswRunForm() {
 }
 
 async function jswRun(path) {
+  const bar0 = document.getElementById('jsfileRunBar');
+  if (bar0) bar0.classList.remove('static-mode');
   const tab = jswTab(path);
   if (!tab) {
     toast('先打开一个文件', true);

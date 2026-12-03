@@ -8624,3 +8624,8 @@ body[data-nav="off"] .er { left: 0; }
 
 /* 预览网页时把底部面板加高（默认 176px 只够几行输出） */
 .jsw-panel.jsw-panel-tall { flex: 0 0 clamp(260px, 48vh, 520px); }
+
+/* 静态网页预览：方法/查询串/正文对 html 没意义，收起来只留「原始 / 浏览器」 */
+#jsfilePanel .jsf-run.static-mode .jsf-run-method,
+#jsfilePanel .jsf-run.static-mode .jsf-run-input,
+#jsfilePanel .jsf-run.static-mode #btnJSFileRun2 { display: none; }

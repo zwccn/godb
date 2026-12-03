@@ -8273,3 +8273,15 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   cursor: pointer;
 }
 .jsa-content-edit:hover { background: var(--bg-2); }
+
+/* 「内容」卡是能点的：整张卡 hover 时边框亮起，「点这里进入编辑 →」用主色，
+   让人一眼看出这一格和旁边只读的 SSL 卡不是一类东西。 */
+.jsa-card-link {
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.jsa-card-link:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-1));
+}
+.jsa-card-link .jsa-card-sub { color: var(--accent); }

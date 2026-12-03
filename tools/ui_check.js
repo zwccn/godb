@@ -3520,7 +3520,9 @@ class CDP {
         cards: [...box.querySelectorAll('.jsa-card')].map(c => ({
           k: (c.querySelector('.jsa-card-k') || {}).textContent || '',
           v: (c.querySelector('.jsa-card-v') || {}).textContent || '',
+          sub: (c.querySelector('.jsa-card-sub') || {}).textContent || '',
           off: c.classList.contains('off'),
+          link: c.classList.contains('jsa-card-link'),
         })),
         hasPortInput: !!box.querySelector('.jsa-port'),
       };
@@ -3548,27 +3550,17 @@ class CDP {
       !!switchSite && switchSite.sameUrl === true && /blog/.test(switchSite.name || ''),
       switchSite ? `右侧变成「${switchSite.name}」· URL 未变 ${switchSite.sameUrl}` : '取不到');
 
-    /* 内容不再是「N 个脚本」的摘要卡，而是一张脚本表（IIS 的「内容视图」）：
-       点一行直接进编辑器，不用先找「打开工作区」再到树里翻。 */
-    const contentUi = await cdp.eval(`(() => {
-      const box = document.querySelector('.jsa-content');
-      if (!box) return null;
-      return {
-        title: ((box.querySelector('.jsa-content-title') || {}).textContent || '').trim(),
-        rows: box.querySelectorAll('.jsa-ctable tbody tr').length,
-        heads: [...box.querySelectorAll('.jsa-ctable th')].map(x => x.textContent.trim()),
-        clickable: !!box.querySelector('.jsa-ctable tbody tr'),
-      };
-    })()`);
-    check('JS 应用：点站点后右侧有站点主页（端口 / 访问范围 / SSL）+ 内容视图',
+    /* 站点主页是 IIS 的「功能视图」：一排能力卡，其中「内容」那张能点，
+       点进去才是编辑页（左边文件列表、右边编辑器）。脚本表不再摊在主页上。 */
+    check('JS 应用：点站点后右侧是功能卡（端口 / 访问范围 / 内容 / SSL），内容卡可点进编辑',
       !!homeCards && /default/.test(homeCards.name)
         && !!cardOf('端口').v && !!cardOf('访问范围').v
-        && cardOf('SSL / HTTPS').off === true && /暂不支持/.test(cardOf('SSL / HTTPS').v)
-        && !!contentUi && contentUi.title === '内容' && contentUi.rows >= 1
-        && contentUi.clickable
-        && contentUi.heads.join('/') === '名称/路径/调用/大小/修改',
-      (homeCards ? homeCards.cards.map(c => `${c.k}=${c.v}`).join(' · ') : '无卡片')
-        + (contentUi ? ` ｜ 内容表 ${contentUi.rows} 行 · ${contentUi.heads.join('/')}` : ' ｜ 没有内容表'));
+        && !!cardOf('内容').v && cardOf('内容').link === true
+        && /进入编辑/.test(cardOf('内容').sub || '')
+        && cardOf('SSL / HTTPS').off === true && /暂不支持/.test(cardOf('SSL / HTTPS').v),
+      homeCards
+        ? homeCards.cards.map(c => `${c.k}=${c.v}${c.link ? '(可点)' : ''}${c.off ? '(off)' : ''}`).join(' · ')
+        : '没有站点主页');
 
     check('JS 应用：头部「站点」入口能列出站点，并给出去设置改端口的入口',
       !!siteMenu && siteMenu.rows.length >= 1 && /设置/.test(siteMenu.foot),

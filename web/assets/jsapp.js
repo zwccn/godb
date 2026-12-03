@@ -437,6 +437,9 @@ function renderSiteHome(body, d) {
       : (cur.error ? '未运行：' + cur.error : '未运行'))));
   head.appendChild(t);
 
+  // 只有「当前页面所在端口的站点」才能读写它自己的脚本
+  const isHome = String(cur.port) === String(location.port);
+
   const ops = el('div', 'jsa-home-ops');
   // 「打开站点」是显式动作：换端口意味着换一套会话与当前库，
   // 所以点左边只切视图，真要去那个站点得按这个按钮
@@ -572,6 +575,20 @@ function renderSiteHome(body, d) {
     cur.remote ? '0.0.0.0 —— 局域网可访问' : '127.0.0.1 —— 只有本机能连'));
   grid.appendChild(cNet);
 
+  // 内容：IIS「功能视图」里的那一格。点它才进编辑页（左文件列表 + 右编辑器），
+  // 不把脚本直接摊在站点主页上 —— 主页回答「这个站点有哪些能力」，
+  // 文件列表是下一层。
+  const cCont = el('div', 'jsa-card' + (isHome ? ' jsa-card-link' : ''));
+  cCont.appendChild(el('div', 'jsa-card-k', '内容'));
+  cCont.appendChild(el('div', 'jsa-card-v', (cur.scripts || 0) + ' 个脚本'));
+  cCont.appendChild(el('div', 'jsa-card-sub',
+    isHome ? '点这里进入编辑 →' : '先在它自己的控制台里打开'));
+  if (isHome) {
+    cCont.title = '进入编辑页：左边文件列表，右边编辑器';
+    cCont.addEventListener('click', () => openWorkspace(''));
+  }
+  grid.appendChild(cCont);
+
   // SSL
   const cSSL = el('div', 'jsa-card off');
   cSSL.appendChild(el('div', 'jsa-card-k', 'SSL / HTTPS'));
@@ -584,12 +601,6 @@ function renderSiteHome(body, d) {
   grid.appendChild(cAcc);
 
   box.appendChild(grid);
-
-  /* 内容视图（IIS 那种）：把脚本铺成一张表，点一行直接进编辑器。
-     之前只有一张「N 个脚本」的摘要卡，编辑要先点「打开工作区」再在树里找 ——
-     多两跳，而且对不熟这个界面的人来说，「工作区」这三个字和「编辑脚本」
-     之间没有必然联系。 */
-  box.appendChild(renderContentTable(d, cur));
 
   // 删除是危险动作，单独一条，离普通配置远一点。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。
@@ -616,81 +627,6 @@ function renderSiteHome(body, d) {
   }
 
   body.insertBefore(box, body.firstChild);
-}
-
-// 内容视图：脚本表。当前站点的行可点（进编辑器），别的站点只提示去它自己的控制台。
-function renderContentTable(d, cur) {
-  const box = el('div', 'jsa-content');
-  const scripts = d.scripts || [];
-
-  const isHome = String(cur.port) === String(location.port);
-
-  const head = el('div', 'jsa-content-head');
-  head.appendChild(el('span', 'jsa-content-title', '内容'));
-  // 数量来自当前端口的接口，只有「选中的就是当前站点」时才对得上；
-  // 否则会把 default 的 7 个脚本挂在 blog 名下 —— 那就是在说假话。
-  head.appendChild(el('span', 'jsa-content-sub',
-    isHome ? (scripts.length + ' 个脚本 · web/' + cur.name + '/')
-           : '在它自己的控制台里编辑'));
-  if (isHome) {
-    const edit = el('button', 'jsa-content-edit', '打开编辑 →');
-    edit.type = 'button';
-    edit.title = '进入编辑页（左边文件列表，右边编辑器）';
-    edit.addEventListener('click', () => openWorkspace(''));
-    head.appendChild(edit);
-  }
-  box.appendChild(head);
-
-  if (!isHome) {
-    box.appendChild(el('div', 'jsa-content-empty',
-      '这是 ' + cur.name + ' 站点的内容。脚本要在它自己的控制台里编辑 —— 点右上「打开站点」过去。'));
-    return box;
-  }
-  if (!scripts.length) {
-    box.appendChild(el('div', 'jsa-content-empty', '这个站点还没有脚本，进工作区右键新建一个。'));
-    return box;
-  }
-
-  const byScript = d.byScript || {};
-  const table = document.createElement('table');
-  table.className = 'jsa-ctable';
-
-  const thead = document.createElement('thead');
-  const hr = document.createElement('tr');
-  ['名称', '路径', '调用', '大小', '修改'].forEach((t, i) => {
-    const th = document.createElement('th');
-    th.textContent = t;
-    // 数值列右对齐、且不许换行 —— 否则「调用」会被挤成上下两个字
-    if (i >= 2) th.className = 'jsa-ct-num';
-    hr.appendChild(th);
-  });
-  thead.appendChild(hr);
-  table.appendChild(thead);
-
-  const tb = document.createElement('tbody');
-  for (const sc of scripts) {
-    const tr = document.createElement('tr');
-    tr.title = (sc.summary || '') + (sc.url ? '\n' + sc.url : '');
-    const cells = [
-      (sc.path || '').split('/').pop(),
-      sc.path || '',
-      String(byScript[sc.path] || 0),
-      fmtBytes(sc.size || 0),
-      String(sc.mtime || '').slice(5, 16).replace('T', ' '),
-    ];
-    cells.forEach((v, i) => {
-      const td = document.createElement('td');
-      td.textContent = v;
-      if (i === 0) td.className = 'jsa-ct-name';
-      if (i === 2 || i === 3 || i === 4) td.className = 'jsa-ct-num';
-      tr.appendChild(td);
-    });
-    tr.addEventListener('click', () => openWorkspace(sc.path));
-    tb.appendChild(tr);
-  }
-  table.appendChild(tb);
-  box.appendChild(table);
-  return box;
 }
 
 function renderJSApp(d) {
@@ -1791,7 +1727,6 @@ document.addEventListener('pointerdown', (e) => {
 
 document.getElementById('btnJSApp').addEventListener('click', openJSApp);
 document.getElementById('btnJSAppClose').addEventListener('click', closeJSApp);
-document.getElementById('btnJSAppWorkspace').addEventListener('click', () => openWorkspace(''));
 document.getElementById('btnJSFileBack').addEventListener('click', () => {
   document.getElementById('btnJSFileClose').click();
 });

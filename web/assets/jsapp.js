@@ -1160,18 +1160,19 @@ function jswRenderTabs() {
     box.appendChild(tab);
   }
   if (!jsw.tabs.length) {
-    box.appendChild(el('div', 'jsw-tab-empty', '没有打开的文件 —— 从左边点一个'));
+    box.appendChild(el('div', 'jsw-tab-empty', '没有打开的文件'));
   }
 }
 
 function jswRenderEditorEmpty() {
   const old = jswEl.editors.querySelector('.jsw-welcome');
   if (old) old.remove();
+  // 空状态只说三件事：点哪个、怎么存、右键能做什么。
+  // 原来还印了完整磁盘路径，一行占半屏，没人需要看。
   const box = el('div', 'jsw-welcome');
   box.appendChild(el('div', 'jsw-welcome-title', '工作区'));
   box.appendChild(el('div', 'jsw-welcome-body',
-    '左边是站点目录（' + (jsw.host || 'web/') + '），点文件打开，改完 Ctrl+S 保存。\n'
-    + '右键文件可以新建、改名、删除（删除会进回收站，能捞回来）。'));
+    '从左边点开一个文件 · Ctrl+S 保存 · 右键可新建 / 改名 / 删除'));
   jswEl.editors.appendChild(box);
 }
 
@@ -1527,7 +1528,7 @@ function jswRenderPanel() {
   const pbox = boxes.problems;
   pbox.innerHTML = '';
   if (!problems.length) {
-    pbox.appendChild(el('div', 'jsa-empty', '没有语法问题。改完停手 300ms 自动检查。'));
+    pbox.appendChild(el('div', 'jsa-empty', '没有语法问题'));
   } else {
     for (const t of problems) {
       const row = el('div', 'jsw-prob');

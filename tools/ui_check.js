@@ -3475,22 +3475,9 @@ class CDP {
     await sleep(180);
     await cdp.eval(`document.querySelector('#moreMenu #btnJSApp').click()`);
     await waitFor(cdp, `!document.getElementById('jsappPanel').classList.contains('hidden')`, { label: 'JS 应用页' });
-    /* 站点入口：配置在「设置 → 站点」里，但从 JS 应用这一侧完全看不出
-       「当前跑在哪个站点、还有哪些站点」—— 配了 8081 却找不到地方改，
-       就等于这个功能不存在。这里守「入口看得见、点得开、列得出」。 */
-    const siteMenu = await cdp.eval(`(async () => {
-      document.getElementById('btnJSAppSites').click();
-      const m = document.getElementById('jsappSiteMenu');
-      if (!m) return null;
-      for (let i = 0; i < 25; i++) {
-        if (!m.classList.contains('hidden') && m.querySelector('.jsa-site-row')) break;
-        await new Promise(r => setTimeout(r, 100));
-      }
-      const rows = [...m.querySelectorAll('.jsa-site-row')].map(r => r.textContent.trim());
-      const foot = (m.querySelector('.jsa-site-foot') || {}).textContent || '';
-      m.classList.add('hidden');
-      return { rows, foot };
-    })()`);
+    // 站点列表来自 /api/sites，是异步的：不等它回来就断言，量到的是空 nav。
+    await waitFor(cdp, `document.querySelectorAll('#jsaNav .jsa-site').length >= 1`,
+      { label: '左栏站点列表', timeout: 6000 });
     /* 左栏只放站点（IIS 的左树），文件不进树 —— 点站点看右侧的功能卡片。
        之前文件平铺在左栏下面，站点一多就分不清归属，也不好放「端口 / SSL」这些东西。 */
     const siteNavUi = await cdp.eval(`(() => {
@@ -3562,10 +3549,7 @@ class CDP {
         ? homeCards.cards.map(c => `${c.k}=${c.v}${c.link ? '(可点)' : ''}${c.off ? '(off)' : ''}`).join(' · ')
         : '没有站点主页');
 
-    check('JS 应用：头部「站点」入口能列出站点，并给出去设置改端口的入口',
-      !!siteMenu && siteMenu.rows.length >= 1 && /设置/.test(siteMenu.foot),
-      siteMenu ? `${siteMenu.rows.join(' | ')} · 底部「${siteMenu.foot.trim()}」` : '没弹出来');
-
+    /* 顶部「站点」下拉已删：左栏就是站点列表，右栏抬头也有站点名与地址。 */
     await waitFor(cdp, `typeof openScriptFile === 'function'`, { label: '脚本页就绪' });
     // 不 await：确认框没点之前 openWorkspace 一直挂着，await 会把这条断言卡死
     await cdp.eval(`(() => { openScriptFile('index.js'); return true; })()`);
@@ -3578,10 +3562,10 @@ class CDP {
         ok: document.getElementById('askOk').textContent,
       };
     })()`, { label: '进工作区确认', timeout: 3000 });
-    check('进工作区先确认：写明改动会实时生效、删除进回收站',
-      !!gate && /进入工作区/.test(gate.title) && /立即生效/.test(gate.lines)
-        && /回收站/.test(gate.lines), gate ? gate.title + ' · ' + gate.lines.slice(0, 60) : '没有确认框');
-    await cdp.eval(`document.getElementById('askOk').click()`);
+    /* 这里原来有一道「进入工作区」确认。入口收敛成站点主页的「内容」卡之后，
+       点它就是明确要编辑，确认框属于重复劳动，故取消（提醒留在编辑页底部）。 */
+    check('进编辑页不再弹确认（入口本身就是要编辑）', gate === null,
+      gate ? '仍然弹了：' + gate.title : '无确认框，直接进');
     await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')
       && !!jsfileCM && jsfileCM.getValue().length > 0`, { label: '打开 index.js' });
     await cdp.eval(`(() => { window.__jsOrig = jsfileCM.getValue(); jsfileCM.setValue(''); jsfileCM.focus(); return true; })()`);

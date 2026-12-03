@@ -15,6 +15,10 @@ type hintMember struct {
 	Name string `json:"name"`
 	// Sig 是简短签名，补全时显示在名字右边（没有就不显示）
 	Sig string `json:"sig,omitempty"`
+	// Type 是这个成员的值类型（"string" / "number" / "object"）。
+	// 前端拿它做一层链式推导：Request.Path. 之后能点什么，取决于 Path 是 string。
+	// 留空表示"不知道"，前端就不给第二段补全 —— 宁缺勿错。
+	Type string `json:"type,omitempty"`
 }
 
 // hintGlobal 是全局对象/函数。
@@ -80,15 +84,15 @@ var jsHintGlobals = []hintGlobal{
 	{
 		Name: "Request", Kind: "object",
 		Members: []hintMember{
-			{Name: "Method"},
-			{Name: "Path"},
+			{Name: "Method", Type: "string"},
+			{Name: "Path", Type: "string"},
 			{Name: "Query"},
 			{Name: "Headers"},
 			{Name: "Cookies"},
 			{Name: "Cookie", Sig: "(name)"},
 			{Name: "Form"},
 			{Name: "Params"},
-			{Name: "Body"},
+			{Name: "Body", Type: "string"},
 			{Name: "BodyJSON", Sig: "()"},
 			{Name: "Int", Sig: "(name, def)"},
 			{Name: "Cookie", Sig: "(name)"},

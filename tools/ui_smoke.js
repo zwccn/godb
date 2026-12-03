@@ -162,6 +162,34 @@ async function segJsapp(cdp) {
   check('JS 应用：点「内容」进入编辑页', !!opened);
   check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
   check('JS 应用：编辑页标题是「编辑」且有「← 站点」', /编辑/.test(ed.title) && ed.back === true);
+
+  // （链式补全的 UI 验证要真的打开一个文件，openScriptFile 在编辑页已打开时会卡住，
+  //   这里不测；逻辑由 gojs-hint 的正则单测 + 手工确认覆盖。）
+  // 切到 blog：右侧要换成 blog 的数据，点「内容」进去也该是 blog 的文件
+  await cdp.eval(`[...document.querySelectorAll('#jsaNav .jsa-site')].find(r => /blog/.test(r.textContent)).click()`);
+  await sleep(400);
+  const bd = await cdp.eval(`(() => {
+    const cards = [...document.querySelectorAll('.jsa-card')];
+    const c = cards.find(x => ((x.querySelector('.jsa-card-k') || {}).textContent || '') === '内容') || {};
+    return {
+      name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+      scripts: (c.querySelector('.jsa-card-v') || {}).textContent || '',
+    };
+  })()`);
+  check('JS 应用：切到 blog 后右侧是 blog 的数据（不是 default 的 7 个）',
+    /blog/.test(bd.name) && /\d+ 个脚本/.test(bd.scripts) && !/7 个脚本/.test(bd.scripts),
+    bd.name + ' · ' + bd.scripts);
+
+  await cdp.eval(`document.querySelector('.jsa-card-link').click()`);
+  await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
+  await waitFor(cdp,
+    `document.getElementById('jswTree') && document.getElementById('jswTree').textContent.indexOf('who') >= 0`,
+    'blog 的文件树', 6000);
+  const btree = await cdp.eval(`document.getElementById('jswTree') ? document.getElementById('jswTree').textContent : ''`);
+  check('JS 应用：点 blog 的「内容」进的是 blog 的文件（带 ?site=）',
+    /who\.js/.test(btree) && !/topics/.test(btree),
+    btree.replace(/\s+/g, ' ').trim().slice(0, 70));
+  await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
   await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
   await sleep(200);
 }

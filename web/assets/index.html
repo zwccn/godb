@@ -1004,9 +1004,6 @@ try {
       <span class="mon-updated" id="jsappRoot">脚本目录：&lt;数据目录&gt;/web/&lt;站点&gt;/</span>
     </div>
     <div class="mon-head-actions">
-      <!-- 站点：一个端口一套脚本。以前只有设置页里能改，从 JS 应用这一侧完全看不出
-           「当前跑在哪个站点、还有哪些站点」，配了端口也找不到地方改。 -->
-      <button id="btnJSAppSites" class="btn btn-sm" title="站点：一个端口一套脚本（改端口 / 新增在「站点设置」里）">站点</button>
       <button id="btnJSAppClear" class="btn btn-sm" title="清空统计（不影响脚本）">清空统计</button>
       <button id="btnJSAppClose" class="icon-btn" title="关闭（Esc）">×</button>
     </div>
@@ -1020,8 +1017,6 @@ try {
     <aside class="jsa-nav" id="jsaNav" aria-label="站点与文件"></aside>
     <div class="jsa-scroll"><div id="jsappBody" class="jsa-body"></div></div>
   </div>
-  <!-- 站点下拉：点「站点」按钮弹出，绝对定位在按钮下方 -->
-  <div class="jsa-sites hidden" id="jsappSiteMenu" role="menu" aria-label="站点"></div>
 </section>
 
 <!-- 编辑页：左边文件列表、右边多标签编辑器、底边问题/输出/试运行。

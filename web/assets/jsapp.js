@@ -154,7 +154,7 @@ async function openJSApp() {
   jsappBody.innerHTML = '';
   jsappBody.appendChild(el('div', 'set-hint', '加载中…'));
   try {
-    const d = await api('/api/jsapp');
+    const d = await jsaApi('/api/jsapp');
     jsappData = d;
     jsappBody.innerHTML = '';
     if (d.error) {
@@ -578,20 +578,17 @@ function renderSiteHome(body, d) {
   // 内容：IIS「功能视图」里的那一格。点它才进编辑页（左文件列表 + 右编辑器），
   // 不把脚本直接摊在站点主页上 —— 主页回答「这个站点有哪些能力」，
   // 文件列表是下一层。
-  const cCont = el('div', 'jsa-card' + (isHome ? ' jsa-card-link' : ''));
+  // 所有站点都能编辑（跨站点靠 ?site=），所以这张卡一律可点
+  const cCont = el('div', 'jsa-card jsa-card-link');
   cCont.appendChild(el('div', 'jsa-card-k', '内容'));
   cCont.appendChild(el('div', 'jsa-card-v', (cur.scripts || 0) + ' 个脚本'));
   cCont.appendChild(el('div', 'jsa-card-sub',
-    isHome ? '点这里进入编辑 →' : '点这里到它自己的控制台编辑 →'));
+    '点这里进入编辑 →'));
   // 文件读写是按端口认站点的：在 8080 上打开编辑页只会看到 8080 那套脚本。
   // 所以非当前站点的「内容」是**跳过去**，不是在本页打开 —— 宁可换一次页面，
   // 也不能让你以为在看 blog 的脚本、实际动的是 default 的。
-  cCont.title = isHome ? '进入编辑页：左边文件列表，右边编辑器'
-    : '打开 ' + (cur.addr || '') + ' 的编辑页';
-  cCont.addEventListener('click', () => {
-    if (isHome) openWorkspace('');
-    else location.href = location.protocol + '//' + cur.addr + '/#edit';
-  });
+  cCont.title = '进入编辑页：左边文件列表，右边编辑器';
+  cCont.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
   grid.appendChild(cCont);
 
   // SSL
@@ -780,13 +777,31 @@ function askConfirm(opt) {
   });
 }
 
+/* ---- 编辑页的「当前站点」 ----
+   副站点没有自己的控制台（8081 的 / 只回一句站点名），所以它的脚本由主站点
+   的控制台代劳：请求带 ?site=<名>，后端按名取目录。jswSite 为空表示
+   「就是当前端口这个站点」，普通请求不用带参数。 */
+let jswSite = '';
+
+// jsaUrl 只负责拼查询串（给 fetch 用）；jsaApi 是「带站点的 api()」。
+function jsaUrl(u) {
+  if (!jswSite) return u;
+  return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'site=' + encodeURIComponent(jswSite);
+}
+
+function jsaApi(u, body, signal) {
+  return api(jsaUrl(u), body, signal);
+}
+
 // openWorkspace 是「进编辑页」的统一入口：可选带一个要打开的文件。
 //
 // 原来这里先弹一句「进入工作区」确认。入口收敛成站点主页的「内容」卡之后，
 // 点它就是明确的「我要改脚本」，再确认一次是重复劳动；文案还叫「工作区」，
 // 只会让人以为还有另一个工作区。提醒的价值（保存即生效）留在编辑页里，
 // 不用每次拦一道。
-async function openWorkspace(path) {
+async function openWorkspace(path, site) {
+  // site 为空 = 当前端口那个站点；带名字 = 由主站点代管别的站点
+  jswSite = site || '';
   toggleMonitor(false);
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsappPanel.classList.add('hidden');
@@ -830,6 +845,9 @@ function closeWorkspace() {
   if (dirty.length && !confirm('还有 ' + dirty.length + ' 个文件没保存，确定关闭？')) return;
   jswSetZen(false);
   jswEl.panel.classList.add('hidden');
+  // 退出编辑页就把「代管站点」清掉，否则下次从 default 进来还会带着
+  // 上一个站点的 ?site=，看到的是别人的脚本。
+  jswSite = '';
   syncTopNav();
   // 回概览：脚本可能改过，统计也可能变了
   openJSApp();
@@ -840,7 +858,7 @@ function closeWorkspace() {
 async function jswRefresh(rerender = true) {
   let d;
   try {
-    d = await api('/api/jsapp');
+    d = await jsaApi('/api/jsapp');
   } catch (e) {
     toast('读取脚本清单失败：' + e.message, true);
     return;
@@ -1072,7 +1090,7 @@ async function jswOpen(path) {
   jswEl.panel.classList.remove('hidden');
   let d;
   try {
-    d = await api('/api/jsapp/file?path=' + encodeURIComponent(path));
+    d = await jsaApi('/api/jsapp/file?path=' + encodeURIComponent(path));
   } catch (e) {
     toast('读取失败：' + e.message, true);
     return;
@@ -1210,7 +1228,7 @@ async function jswCheck(path) {
   if (!tab || !tab.cm || !tab.canEdit || tab.loading) return;
   let r;
   try {
-    r = await api('/api/jsapp/check', { path: tab.path, content: tab.cm.getValue() });
+    r = await jsaApi('/api/jsapp/check', { path: tab.path, content: tab.cm.getValue() });
   } catch (e) {
     return; // 检查失败不该打断写代码
   }
@@ -1240,7 +1258,7 @@ async function jswSave(path, silent) {
 
   let res;
   try {
-    res = await fetch('/api/jsapp/file?path=' + encodeURIComponent(tab.path), {
+    res = await fetch(jsaUrl('/api/jsapp/file?path=' + encodeURIComponent(tab.path)), {
       method: 'PUT',
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
@@ -1459,7 +1477,7 @@ async function jswRun(path) {
   meta.textContent = '运行中…';
   meta.className = 'jsf-run-meta';
   try {
-    const d = await api('/api/jsapp/run', { path: tab.path, method, query, body });
+    const d = await jsaApi('/api/jsapp/run', { path: tab.path, method, query, body });
     if (d && d.error) {
       meta.textContent = d.error;
       meta.className = 'jsf-run-meta bad';
@@ -1501,7 +1519,7 @@ function prettyRunBody(s) {
 async function jswFileOp(op, payload) {
   let r;
   try {
-    r = await api('/api/jsapp/' + op, payload);
+    r = await jsaApi('/api/jsapp/' + op, payload);
   } catch (e) {
     toast('操作失败：' + e.message, true);
     return null;
@@ -1662,7 +1680,7 @@ document.getElementById('btnJSFileBack').addEventListener('click', () => {
 });
 document.getElementById('btnJSAppClear').addEventListener('click', async () => {
   if (!confirm('清空运行统计？脚本本身不受影响。')) return;
-  await api('/api/jsapp', { action: 'reset' });
+  await jsaApi('/api/jsapp', { action: 'reset' });
   openJSApp();
 });
 

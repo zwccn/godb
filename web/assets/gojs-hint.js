@@ -216,6 +216,40 @@
     return m ? m[1] : '';
   }
 
+  /* ---- 链式补全：Request.Path. 之后点什么 ----
+     补全数据原来只有「名字 + 签名」，没有类型，所以 `Request.` 能列出字段、
+     `Path.` 之后就断了。这里做一层最朴素的推导：成员标了 type，就按它给方法；
+     没标就不猜（给一串全局名字只会插错地方）。 */
+  const STRING_METHODS = [
+    ['length', '长度'],
+    ['slice(start, end?)', '截取一段'],
+    ['substring(start, end?)', '截取一段（不认负数）'],
+    ['indexOf(s)', '-1 表示没有'],
+    ['includes(s)', '包含吗'],
+    ['startsWith(s)', '前缀'],
+    ['endsWith(s)', '后缀'],
+    ['split(sep)', '切成数组'],
+    ['trim()', '去首尾空白'],
+    ['toLowerCase()', '转小写'],
+    ['toUpperCase()', '转大写'],
+    ['replace(a, b)', '替换第一处'],
+    ['replaceAll(a, b)', '替换全部'],
+    ['charAt(i)', '第 i 个字符'],
+    ['padStart(n, p)', '左补齐'],
+    ['repeat(n)', '重复 n 次'],
+  ];
+  const NUMBER_METHODS = [
+    ['toFixed(n)', '保留 n 位小数'],
+    ['toString()', '转成字符串'],
+  ];
+
+  function memberTypeOf(ownerName, memberName) {
+    const g = state.byName.get(ownerName);
+    if (!g || !g.members) return '';
+    const m = g.members.find((x) => x.name === memberName);
+    return (m && m.type) || '';
+  }
+
   function noteOf(item) {
     if (item.sig) return item.sig;
     return item.note || '';
@@ -352,6 +386,17 @@
     }
 
     // `db.table.` → 列表名（表名不用记，也不用写字符串）
+    // 链式：Request.Path. → 第一个字段的类型决定第二段能点什么
+    // 末尾那段可为空：刚敲完 `Request.Path.`、一个字母都还没输入时也要能提示
+    const chain = /([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    if (chain) {
+      const ty = memberTypeOf(chain[1], chain[2]);
+      const methods = ty === 'string' ? STRING_METHODS : (ty === 'number' ? NUMBER_METHODS : null);
+      if (methods) {
+        return build(methods.map((x) => makeItem(x[0], x[1], 'fn')), word, from, cur);
+      }
+    }
+
     const owner = ownerOfDot(cm, cur);
     if (owner === 'table' && /db\.table\.[A-Za-z_$]*$/.test(before) && state.tables.length) {
       const items = state.tables.map((t) => makeItem(t, '表', 'value'));

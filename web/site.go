@@ -60,7 +60,30 @@ func (s *Server) SiteStaticDir(site string) string {
 }
 
 // siteRoot 是站点根目录（脚本、jsconfig、d.ts 都在这下面）。
-func (s *Server) siteRoot(r *http.Request) string { return s.siteRootOf(s.currentSite(r)) }
+//
+// ?site=<名> 允许控制台按站点名读写脚本：副站点没有自己的控制台（8081 的 /
+// 只回一句站点名），想编辑它的脚本就只能由主站点的控制台代劳。只认主站点上
+// 的请求 —— 控制台本来也只在主站点，副站点即使被直接访问也拿不到这个口子。
+func (s *Server) siteRoot(r *http.Request) string {
+	name := s.currentSite(r)
+	if q := strings.TrimSpace(r.URL.Query().Get("site")); q != "" &&
+		strings.EqualFold(name, s.mainSiteName()) && s.knownSite(q) {
+		name = q
+	}
+	return s.siteRootOf(name)
+}
+
+// knownSite 判断这个站点名在配置里存在（同时也是路径穿越的第一道闸：
+// 站点名由 siteNameRe 约束，只会是小写字母/数字/下划线）。
+func (s *Server) knownSite(name string) bool {
+	if s.Config == nil {
+		return false
+	}
+	// SiteByName 是指针方法：先落到变量上再调（Get 返回的是值，直接调用不可寻址）
+	conf := s.Config.Get()
+	_, ok := conf.SiteByName(name)
+	return ok
+}
 
 // siteStaticRoot 是站点的静态目录：<站点根>/wwwroot。
 func (s *Server) siteStaticRoot(r *http.Request) string { return s.SiteStaticDir(s.currentSite(r)) }

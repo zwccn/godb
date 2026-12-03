@@ -1104,13 +1104,34 @@ function jswRenderTree() {
        静态   —— 原样发给浏览器，访问 /<路径>
      混在一棵树里最容易问「为什么我改了 html 页面没变」—— 因为那压根不是脚本。
      分两段，标题就写清楚谁执行。 */
-  // 每段 = 标题 + 自己的滚动区；两段各占一半高度
-  const section = (title, hint) => {
+  /* 每段 = 标题 + 自己的滚动区；两段各占一半高度。
+     helpOnly：说明收到「?」后面，默认不占地方（静态段的那句太长，
+     常驻会把整个树往下推）。点一下展开，再点收起，hover 也有原生提示。 */
+  const section = (title, hint, helpOnly) => {
     const group = el('div', 'jsw-group');
     const sec = el('div', 'jsw-sec');
-    sec.appendChild(el('div', 'jsw-sec-title', title));
-    sec.appendChild(el('div', 'jsw-sec-hint', hint));
+    const row = el('div', 'jsw-sec-row');
+    row.appendChild(el('div', 'jsw-sec-title', title));
+
+    const hintEl = el('div', 'jsw-sec-hint' + (helpOnly ? ' hidden' : ''), hint);
+    if (helpOnly) {
+      const help = el('button', 'jsw-help', '?');
+      help.type = 'button';
+      help.title = hint;
+      help.setAttribute('aria-label', hint);
+      help.setAttribute('aria-expanded', 'false');
+      help.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = hintEl.classList.contains('hidden');
+        hintEl.classList.toggle('hidden', !open);
+        help.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+      row.appendChild(help);
+    }
+    sec.appendChild(row);
+    if (hint) sec.appendChild(hintEl);
     group.appendChild(sec);
+
     const list = el('div', 'jsw-group-list');
     group.appendChild(list);
     box.appendChild(group);
@@ -1179,7 +1200,8 @@ function jswRenderTree() {
   }
 
   const statics = jsw.statics || [];
-  const staticList = section('静态文件', '原样发给浏览器 · 访问 /wwwroot/ 下的路径（/ 默认给 index.html）');
+  const staticList = section('静态文件',
+    '原样发给浏览器 · 访问 /wwwroot/ 下的路径（/ 默认给 index.html）', true);
   if (statics.length) {
     walk(buildTree(statics, staticDirs(statics)), 0, staticList);
   } else {

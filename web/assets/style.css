@@ -8575,3 +8575,20 @@ body[data-nav="off"] .er { left: 0; }
   color: var(--text-3);
   line-height: 1.35;
 }
+
+/* 段标题右侧的「?」：说明收在这里，默认不占地方 */
+.jsw-sec-row { display: flex; align-items: center; gap: 6px; }
+.jsw-help {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0.5px solid var(--border);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  font-size: calc(10px * var(--fs));
+  line-height: 1;
+  cursor: pointer;
+}
+.jsw-help:hover { color: var(--text); border-color: var(--text-3); }
+.jsw-help[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }

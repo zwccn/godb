@@ -24,18 +24,18 @@
     sites = list;
     TREE.textContent = '';
 
-    TREE.appendChild(item('概览', { id: 'home', run: () => window.openHome && window.openHome() }));
-
-    /* 数据库管理：工作台 / 监控 / 模型图。
-       监控不再展开子项 —— 它自己的页内就有五个页签，树里再列一遍等于两套导航，
-       而且一屏塞十几个节点，找东西反而慢。点它就进监控（默认概览那页）。 */
+    /* 数据库管理：概览 / 工作台 / 监控 / 模型图。
+       概览放在这儿而不是顶级：它那一屏讲的全是库的事（排队、锁、QPS、存储），
+       和「站点管理」并列在顶级反而像另一类东西。
+       监控不展开子项 —— 页内已有五个页签，树里再列一遍等于两套导航。 */
     TREE.appendChild(item('数据库管理', {
       id: 'db', group: true,
-      title: '工作台 · 监控 · 模型图',
+      title: '概览 · 工作台 · 监控 · 模型图',
       run: () => window.goWork && window.goWork(),
     }));
     const dbSub = document.createElement('div');
     dbSub.className = 'sn-sub';
+    dbSub.appendChild(item('概览', { id: 'home', run: () => window.openHome && window.openHome() }));
     dbSub.appendChild(item('工作台', { id: 'work', run: () => window.goWork && window.goWork() }));
     dbSub.appendChild(item('监控', {
       id: 'mon',
@@ -111,7 +111,8 @@
     }
     // 分组：只要落在它这一支里就标主色（不加底色，真正位置交给子项背景）
     const dbGroup = TREE.querySelector('[data-id="db"]');
-    if (dbGroup) dbGroup.classList.toggle('on', cur === 'work' || cur === 'mon' || cur === 'er');
+    if (dbGroup) dbGroup.classList.toggle('on',
+      cur === 'home' || cur === 'work' || cur === 'mon' || cur === 'er');
     const jsGroup = TREE.querySelector('[data-id="jsapp"]');
     if (jsGroup) jsGroup.classList.toggle('on', cur === 'jsapp');
   }

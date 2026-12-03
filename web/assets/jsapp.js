@@ -1590,15 +1590,18 @@ function jswEnsureBoxes() {
     jswEl.panelBody.appendChild(d);
     return d;
   };
-  const runBox = mk();
-  runBox.appendChild(jswRunForm());
-  jswBoxes = { problems: mk(), output: mk(), run: runBox };
+  // 「输出」= 请求栏（方法/查询串/正文/运行）+ 结果（原始 / 浏览器）。
+  // 以前分成「输出」和「试运行」两个页签：一个放结果、一个放请求，
+  // 点了运行还要切页签才看得到 —— 一次操作拆成两处，没必要。
+  const outputBox = mk();
+  outputBox.appendChild(jswRunForm());
+  jswBoxes = { problems: mk(), output: outputBox };
   return jswBoxes;
 }
 
 function jswRenderPanel() {
   const boxes = jswEnsureBoxes();
-  for (const k of ['problems', 'output', 'run']) {
+  for (const k of ['problems', 'output']) {
     boxes[k].classList.toggle('hidden', jsw.panel !== k);
   }
 
@@ -1629,21 +1632,7 @@ function jswRenderPanel() {
     }
   }
 
-  // 输出：上一次试运行的结果
-  const obox = boxes.output;
-  obox.innerHTML = '';
-  const out = jsw.runOut;
-  if (!out) {
-    obox.appendChild(el('div', 'jsa-empty', '还没有运行记录。切到「试运行」跑一次。'));
-  } else {
-    obox.appendChild(el('div', 'jsw-out-meta' + (out.ok ? ' ok' : ' bad'),
-      out.method + ' ' + out.path + ' → ' + out.status + ' · ' + out.ms + ' ms'
-      + (out.truncated ? ' · 响应已截断' : '')));
-    const pre = document.createElement('pre');
-    pre.className = 'jsw-out-body';
-    pre.textContent = out.body;
-    obox.appendChild(pre);
-  }
+  // 输出面板里就放着请求栏和结果，切页签不重建 —— 输入框里填的查询串要留住
 }
 
 let jswRunFormEl = null;
@@ -1676,7 +1665,7 @@ function jswShowRunView(which, form) {
   const panel = document.querySelector('.jsw-panel');
   if (panel) panel.classList.toggle('jsw-panel-tall', preview);
   btn.classList.remove('hidden');
-  btn.textContent = preview ? '源码' : '预览';
+  btn.textContent = preview ? '原始' : '浏览器';
   btn.dataset.next = preview ? 'source' : 'preview';
 }
 
@@ -1742,7 +1731,7 @@ function jswRunForm() {
   frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups');
   outWrap.appendChild(frame);
 
-  const viewBtn = el('button', 'jsf-view-btn hidden', '源码');
+  const viewBtn = el('button', 'jsf-view-btn hidden', '浏览器');
   viewBtn.id = 'jsfileRunView';
   viewBtn.type = 'button';
   viewBtn.title = '在预览和源码之间切换';
@@ -1838,7 +1827,7 @@ async function jswRun(path) {
     jswShowRunView(isHtml ? 'preview' : 'source', form);
     // 切到「试运行」而不是「输出」：预览（iframe）在试运行面板里，
     // 切到输出只能看到一段文本，预览白做了。
-    jswSetPanel('run');
+    jswSetPanel('output');
   } catch (e) {
     meta.textContent = '运行失败：' + e.message;
     meta.className = 'jsf-run-meta bad';
@@ -1971,7 +1960,7 @@ function jswEditorMenu(cm, tab, ev) {
     { label: '全选', hint: 'Ctrl+A', run: () => cm.execCommand('selectAll') },
     { sep: true },
     { label: '保存', hint: 'Ctrl+S', disabled: !canEdit || !tab.dirty, run: () => jswSave(tab.path) },
-    { label: '运行', hint: 'Ctrl+Enter', run: () => { jswSetPanel('run'); jswRun(tab.path); } },
+    { label: '运行', hint: 'Ctrl+Enter', run: () => { jswSetPanel('output'); jswRun(tab.path); } },
     { sep: true },
     { label: '关闭标签', hint: 'Ctrl+W', run: () => jswCloseTab(tab.path) },
   ];
@@ -2042,7 +2031,7 @@ document.getElementById('btnJSFileSave').addEventListener('click', () => {
 });
 document.getElementById('btnJSFileRun').addEventListener('click', () => {
   if (!jsw.active) { toast('先打开一个文件', true); return; }
-  jswSetPanel('run');
+  jswSetPanel('output');
   jswRun(jsw.active);
 });
 document.getElementById('btnJSFileMaybe').addEventListener('click', jswSaveAll);
@@ -2068,7 +2057,7 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   if (!jsw.active) { toast('先打开一个文件', true); return; }
-  jswSetPanel('run');
+  jswSetPanel('output');
   jswRun(jsw.active);
 }, true);
 

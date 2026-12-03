@@ -63,19 +63,8 @@
       title: '左边站点列表，右边该站点的内容',
       run: () => window.openJSAppWork && window.openJSAppWork(),
     }));
-    if (!list.length) {
-      sub.appendChild(item('（没有站点）', { add: true, run: () => {} }));
-    }
-    for (const st of list) {
-      sub.appendChild(item(st.name, {
-        id: 'site:' + st.name,
-        title: (st.addr || '') + (st.running ? '' : ' · 未运行') + (st.main ? ' · 主站点' : ''),
-        run: () => {
-          if (window.openJSAppSite) window.openJSAppSite(st.name);
-          else if (window.openJSApp) window.openJSApp();
-        },
-      }));
-    }
+    /* 站点名不再列在树上：它们已经由「工作台」左栏负责（那一栏还带「新增站点」）。
+       树里再列一遍就是同一份清单出现两次，而且站点一多，树会长得没法看。 */
     TREE.appendChild(sub);
 
     TREE.appendChild(item('设置', { id: 'settings', run: () => window.openSettings && window.openSettings() }));

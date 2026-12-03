@@ -602,6 +602,10 @@ function renderSitesOverview(body) {
 function renderSiteHome(body, d) {
   if (!body) return;
   const cur = jsaSelSite();
+  // 左栏（站点列表）只有站点视图要；概览自己就是一张站点表。
+  // 首次渲染不走 jsaPaint，所以这里也得管一次。
+  const navEl0 = document.getElementById('jsaNav');
+  if (navEl0) navEl0.classList.toggle('off', !cur.name);
   if (!cur.name) { renderSitesOverview(body); return; }
 
   // 改完端口 / 启停之后重新拉一次站点表，保留左边的选中，不整页刷新

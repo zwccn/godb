@@ -8530,3 +8530,19 @@ body[data-nav="off"] .er { left: 0; }
 
 /* 概览视图：不要左侧站点列表（那一页自己就是站点表） */
 .jsa-nav.off { display: none; }
+
+/* 文件树的两段：脚本（服务端执行）/ 静态文件（发给浏览器） */
+.jsw-sec { margin: 10px 8px 4px; }
+.jsw-sec:first-child { margin-top: 2px; }
+.jsw-sec-title {
+  font-size: calc(11px * var(--fs));
+  font-weight: 500;
+  letter-spacing: .06em;
+  color: var(--text-2);
+}
+.jsw-sec-hint {
+  margin-top: 2px;
+  font-size: calc(10px * var(--fs));
+  color: var(--text-3);
+  line-height: 1.35;
+}

@@ -243,6 +243,16 @@ async function segJsapp(cdp) {
   check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
   check('编辑页：有「返回」按钮', ed.back === true);
 
+  // 文件树分成两段：脚本（服务端执行）/ 静态文件（发给浏览器）
+  const secs = await cdp.eval(`(() => ({
+    titles: [...document.querySelectorAll('.jsw-sec-title')].map(x => x.textContent),
+    hints: [...document.querySelectorAll('.jsw-sec-hint')].map(x => x.textContent),
+  }))()`);
+  check('编辑页：文件树分「脚本 / 静态文件」两段并说明谁执行',
+    secs.titles.includes('脚本') && secs.titles.includes('静态文件')
+    && /服务端执行/.test(secs.hints.join(' ')) && /发给浏览器/.test(secs.hints.join(' ')),
+    secs.titles.join(' / '));
+
   // （链式补全的 UI 验证要真的打开一个文件，openScriptFile 在编辑页已打开时会卡住，
   //   这里不测；逻辑由 gojs-hint 的正则单测 + 手工确认覆盖。）
   // 切到 blog：右侧要换成 blog 的数据，点「内容」进去也该是 blog 的文件

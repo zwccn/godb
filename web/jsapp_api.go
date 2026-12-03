@@ -3,10 +3,10 @@ package web
 import (
 	"net/http"
 	"os"
-	"regexp"
-	"strconv"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,9 +44,12 @@ type jsappOverview struct {
 }
 
 type jsappView struct {
-	Enabled  bool           `json:"enabled"`
-	WebRoot  string         `json:"webRoot"`
-	Scripts  []jsappScript  `json:"scripts"`
+	Enabled bool          `json:"enabled"`
+	WebRoot string        `json:"webRoot"`
+	Scripts []jsappScript `json:"scripts"`
+	// Statics 是 wwwroot/ 下的静态文件（原样发给浏览器）。它们不参与脚本路由，
+	// 但内容管理要能看能改 —— 否则建了静态站点却只能去磁盘上改 HTML。
+	Statics  []jsappScript  `json:"statics"`
 	Overview jsappOverview  `json:"overview"`
 	Recent   []jsRecord     `json:"recent"`
 	ByScript []jsScriptStat `json:"byScript"`
@@ -84,6 +87,7 @@ func (s *Server) handleJSAppStats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fillJSAppView(v jsappView) jsappView {
 	if v.CanOpen {
 		v.Scripts, v.Dirs = listScripts(v.WebRoot)
+		v.Statics = listStatics(v.WebRoot)
 	}
 	v.Overview.Scripts = len(v.Scripts)
 
@@ -123,6 +127,56 @@ func (s *Server) fillJSAppView(v jsappView) jsappView {
 // 只收 .js（d.ts、json、css 都在 wwwroot 那边，列出来只是噪音）；
 // 不递归进隐藏目录（.git 之类）。两份结果都按路径排序，
 // 保证刷新两次看到的顺序一致 —— 树的顺序跳来跳去比不显示还烦。
+
+// listStatics 列出 wwwroot/ 下的文件：HTML、CSS、前端 JS、图片……
+//
+// 和 listScripts 是两回事：那边是"服务端执行"的接口，这边是"原样发给浏览器"
+// 的资源。分开放，内容管理里才好说清楚某一行点开是干嘛的。
+func listStatics(root string) []jsappScript {
+	if root == "" {
+		return nil
+	}
+	dir := filepath.Join(root, "wwwroot")
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return nil
+	}
+	var out []jsappScript
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if strings.HasPrefix(name, ".") && p != dir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		st, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		// 浏览器看到的地址：去掉 wwwroot 前缀，根就是 /
+		urlPath := "/" + strings.TrimPrefix(strings.TrimPrefix(rel, "wwwroot"), "/")
+		out = append(out, jsappScript{
+			Path:  rel,
+			URL:   urlPath,
+			Size:  st.Size(),
+			MTime: st.ModTime().Format(time.RFC3339),
+		})
+		return nil
+	})
+	return out
+}
+
 func listScripts(root string) ([]jsappScript, []string) {
 	var out []jsappScript
 	var dirs []string
@@ -410,11 +464,11 @@ func etagOf(st os.FileInfo) string {
 
 // jsappColumn 是补全/悬停需要的一列。
 type jsappColumn struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
+	Name string `json:"name"`
+	Type string `json:"type"`
 	// 不加 omitempty：false 也要显式下发，前端用它决定提示里写不写"可空"。
 	// 省掉 false 会让前端拿不到字段、只能靠 undefined 判断，容易写成"看起来都对"的错。
-	NotNull bool   `json:"notNull"`
+	NotNull bool `json:"notNull"`
 }
 
 // jsappVar 描述一个变量指向的行形状。
@@ -549,7 +603,6 @@ func chainTables(content string) map[string]string {
 	}
 	return out
 }
-
 
 // resolveRequires 把每个 require 落到具体文件，并带出它的导出名。
 //

@@ -1054,6 +1054,7 @@ async function jswRefresh(rerender = true) {
     return;
   }
   jsw.scripts = d.scripts || [];
+  jsw.statics = d.statics || [];
   jsw.dirs = d.dirs || [];
   jsw.host = d.webRoot || '';
   jsw.canEdit = true;
@@ -1068,26 +1069,48 @@ async function jswRefresh(rerender = true) {
 
 /* ---- 文件树 ---- */
 
-function buildTree() {
+function buildTree(files, dirs) {
   const root = { name: 'web', path: '', kids: [], files: [] };
   const byPath = { '': root };
-  for (const dir of jsw.dirs) {
+  for (const dir of (dirs || [])) {
     const parent = dir.indexOf('/') >= 0 ? dir.slice(0, dir.lastIndexOf('/')) : '';
     const node = { name: dir.slice(dir.lastIndexOf('/') + 1), path: dir, kids: [], files: [] };
     (byPath[parent] || root).kids.push(node);
     byPath[dir] = node;
   }
-  for (const sc of jsw.scripts) {
+  for (const sc of (files || [])) {
     const parent = sc.path.indexOf('/') >= 0 ? sc.path.slice(0, sc.path.lastIndexOf('/')) : '';
     (byPath[parent] || root).files.push(sc);
   }
   return root;
 }
 
+// 静态文件的目录清单从路径里现推（后端只给文件，不给目录）
+function staticDirs(files) {
+  const set = new Set();
+  for (const f of files) {
+    const parts = f.path.split('/');
+    for (let i = 1; i < parts.length; i++) set.add(parts.slice(0, i).join('/'));
+  }
+  return [...set].sort();
+}
+
 function jswRenderTree() {
   const box = jswEl.tree;
   box.innerHTML = '';
-  const root = buildTree();
+
+  /* 两类文件在同一个编辑器里，但跑的地方不一样：
+       脚本   —— 服务端执行，访问 /app/<路径>
+       静态   —— 原样发给浏览器，访问 /<路径>
+     混在一棵树里最容易问「为什么我改了 html 页面没变」—— 因为那压根不是脚本。
+     分两段，标题就写清楚谁执行。 */
+  const section = (title, hint) => {
+    const sec = el('div', 'jsw-sec');
+    sec.appendChild(el('div', 'jsw-sec-title', title));
+    sec.appendChild(el('div', 'jsw-sec-hint', hint));
+    box.appendChild(sec);
+    return sec;
+  };
 
   const walk = (node, depth) => {
     const pad = 8 + depth * 12;
@@ -1142,10 +1165,20 @@ function jswRenderTree() {
       box.appendChild(row);
     }
   };
-  walk(root, 0);
 
+  section('脚本', '服务端执行 · 访问 /app/ 下的路径');
+  const root = buildTree(jsw.scripts, jsw.dirs);
+  walk(root, 0);
   if (!jsw.scripts.length && !jsw.dirs.length) {
-    box.appendChild(el('div', 'jsa-empty', '这里还没有文件。右上角 + 新建一个。'));
+    box.appendChild(el('div', 'jsa-empty', '还没有脚本。右上角 + 新建一个。'));
+  }
+
+  const statics = jsw.statics || [];
+  section('静态文件', '原样发给浏览器 · 访问 / 下的路径');
+  if (statics.length) {
+    walk(buildTree(statics, staticDirs(statics)), 0);
+  } else {
+    box.appendChild(el('div', 'jsa-empty', '还没有静态文件（放一个 index.html 就是站点首页）。'));
   }
   // 侧栏只有 232px：字写长了会折成两行，反而看不清
   jswEl.sideFoot.textContent = jsw.scripts.length + ' 脚本'
@@ -1266,9 +1299,10 @@ function jswCreateEditor(tab) {
       jswRenderTree();
       jswSyncHead();
     }
-    // 300ms 防抖：边打字边验，但不至于每敲一个键发一次请求
+    // 300ms 防抖：边打字边验，但不至于每敲一个键发一次请求。
+    // 静态文件（html/css）不跑脚本检查 —— 拿 JS 的规矩去校验 HTML 只会报一堆假错。
     clearTimeout(tab.timer);
-    tab.timer = setTimeout(() => jswCheck(tab.path), 300);
+    if (/\.js$/.test(tab.path)) tab.timer = setTimeout(() => jswCheck(tab.path), 300);
   });
 
   tab.cm = cm;

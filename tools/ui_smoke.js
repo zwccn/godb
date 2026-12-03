@@ -190,8 +190,19 @@ async function segJsapp(cdp) {
     /who\.js/.test(btree) && !/topics/.test(btree),
     btree.replace(/\s+/g, ' ').trim().slice(0, 70));
   await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
-  await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
-  await sleep(200);
+  // 顶栏切换：Web 站点是全屏覆盖层，点总览 / 工作台必须能切走
+  // （之前 goWork/goOverview 没管它，点了像没反应）
+  await cdp.eval(`document.getElementById('btnOverview').click()`);
+  await sleep(400);
+  const ov = await cdp.eval(`document.getElementById('jsappPanel').classList.contains('hidden')`);
+  check('顶栏：Web 站点里点「总览」能切走', ov === true, ov ? '已收起' : '还盖着');
+
+  await go(cdp, '#jsapp');
+  await waitFor(cdp, `!document.getElementById('jsappPanel').classList.contains('hidden')`, 'Web 站点');
+  await cdp.eval(`document.getElementById('btnHome').click()`);
+  await sleep(400);
+  const wk = await cdp.eval(`document.getElementById('jsappPanel').classList.contains('hidden')`);
+  check('顶栏：Web 站点里点「工作台」能切走', wk === true, wk ? '已收起' : '还盖着');
 }
 
 async function segMonitor(cdp) {

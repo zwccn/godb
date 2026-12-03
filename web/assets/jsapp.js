@@ -169,8 +169,22 @@ async function openJSApp() {
 }
 
 function closeJSApp() {
+  // 编辑页可能还压在上面（Web 站点 → 内容 → 编辑页）。一起收掉，
+  // 否则只藏了外层，编辑页还盖着整屏，看起来像"点了没反应"。
+  if (!jswEl.panel.classList.contains('hidden')) {
+    closeWorkspace();               // 有未保存改动时它自己会问一句
+    if (!jswEl.panel.classList.contains('hidden')) return; // 用户选了「不关」
+  }
   jsappPanel.classList.add('hidden');
   syncTopNav();
+}
+
+// closeJSAppIfOpen 给顶栏用：Web 站点是整页覆盖层，切去工作台/总览/监控之前
+// 必须先把它收掉，否则点什么都盖在它底下。返回 true 表示"可以继续切"。
+function closeJSAppIfOpen() {
+  if (jsappPanel.classList.contains('hidden')) return true;
+  closeJSApp();
+  return jsappPanel.classList.contains('hidden');
 }
 
 // kpi 是概览顶部那张大数字卡：数字大、标签小，一眼看到"哪个不对"
@@ -1738,6 +1752,7 @@ window.openJSApp = openJSApp;
 // 而顶层 const/let 不进 window。
 Object.defineProperty(window, 'jsappData', { get: () => jsappData });
 window.closeJSApp = closeJSApp;
+window.closeJSAppIfOpen = closeJSAppIfOpen;
 window.openWorkspace = openWorkspace;
 window.closeWorkspace = closeWorkspace;
 window.openScriptFile = openWorkspace; // 旧名字：等号同义（打开工作区并定位到该文件）

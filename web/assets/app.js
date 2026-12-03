@@ -2630,6 +2630,8 @@ function syncTopNav() {
 
 function toggleMonitor(force) {
   const want = force === undefined ? !monOpen : force;
+  // 打开监控之前同样要收掉 Web 站点（它和监控都是全屏覆盖层）
+  if (want && window.closeJSAppIfOpen && !window.closeJSAppIfOpen()) return;
   // 设置和监控是同级页面，不能叠在一起（两层都是 fixed 覆盖全屏）。
   // 有未保存改动时 closeSettings 会问一句，用户选「不关」就放弃这次切换。
   if (want && !settingsPanel.classList.contains('hidden')) {
@@ -6312,6 +6314,8 @@ document.getElementById('btnMonitor').addEventListener('click', () => {
 // 设置里有没保存的改动时交给 closeSettings 自己拦（它会弹确认），别抢焦点。
 // （「首页」是总览大屏，见下面的 goOverview；这个函数只管工作台那页的按钮。）
 function goWork() {
+  // Web 站点是整页覆盖层：不先收掉它，后面的切换全被盖住（点了像没反应）。
+  if (window.closeJSAppIfOpen && !window.closeJSAppIfOpen()) return;
   // 先问设置页（有未保存改动时它可能拒绝关闭），确认真关了再动别的 ——
   // 原来是先关监控再问，用户选「不关」就会留下「监控关了、设置还开着」的中间态。
   if (!settingsPanel.classList.contains('hidden')) {
@@ -6331,6 +6335,8 @@ document.getElementById('btnHome').addEventListener('click', goWork);
 // 没反应、监控还开着」——「总览」按钮有时点不动就是这个原因（从总览点进监控，
 // homeOpen 仍是 true）。所以这里统一按「先收掉覆盖层，再确保首页在最前」来写。
 function goOverview() {
+  // Web 站点是整页覆盖层：不先收掉它，后面的切换全被盖住（点了像没反应）。
+  if (window.closeJSAppIfOpen && !window.closeJSAppIfOpen()) return;
   if (!settingsPanel.classList.contains('hidden')) {
     closeSettings();
     if (!settingsPanel.classList.contains('hidden')) return; // 用户选了「不关」

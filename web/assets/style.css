@@ -7427,11 +7427,15 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
+  /* 允许换行：结果区（预览/源码）要独占一行。不换行的话它会被挤在
+     方法/查询串/按钮后面，变成右下角一个小方块。 */
+  flex-wrap: wrap;
   gap: 8px;
   padding: 7px 12px;
   border-top: 1px solid var(--border);
   background: var(--bg-2);
 }
+#jsfilePanel .jsf-out-wrap { flex: 1 1 100%; margin-top: 4px; }
 #jsfilePanel .jsf-run-method,
 #jsfilePanel .jsf-run-input {
   padding: 5px 8px;
@@ -8592,3 +8596,31 @@ body[data-nav="off"] .er { left: 0; }
 }
 .jsw-help:hover { color: var(--text); border-color: var(--text-3); }
 .jsw-help[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+
+/* 试运行结果：预览（iframe）与源码共用一个位置 */
+.jsf-out-wrap { position: relative; display: flex; flex-direction: column; min-height: 0; }
+.jsf-run-frame {
+  width: 100%;
+  min-height: 260px;
+  flex: 1 1 auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+.jsf-view-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  padding: 2px 8px;
+  font-size: calc(11px * var(--fs));
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-1);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.jsf-view-btn:hover { color: var(--text); border-color: var(--text-3); }
+
+/* 预览网页时把底部面板加高（默认 176px 只够几行输出） */
+.jsw-panel.jsw-panel-tall { flex: 0 0 clamp(260px, 48vh, 520px); }

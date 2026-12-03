@@ -1648,6 +1648,38 @@ function jswRenderPanel() {
 
 let jswRunFormEl = null;
 
+
+/* jsaRunUrl 把脚本路径翻成「浏览器能直接打开的地址」：
+   api/users.js → <站点>/app/api/users；wwwroot/index.html → <站点>/wwwroot/index.html */
+function jsaRunUrl(path) {
+  const site = jsaSites.find((x) => x.name === jswSite)
+    || jsaSites.find((x) => String(x.port) === String(location.port)) || jsaSites[0] || {};
+  const base = site.addr ? location.protocol + '//' + site.addr : '';
+  if (/^wwwroot\//i.test(path)) {
+    return base + '/' + path;
+  }
+  return base + '/app/' + path.replace(/\.js$/i, '');
+}
+
+/* jswShowRunView 在「预览」和「源码」之间切；按钮文案显示的是「切过去」 */
+function jswShowRunView(which, form) {
+  const f = form || jswRunForm();
+  const frame = f.querySelector('#jsfileRunFrame');
+  const out = f.querySelector('#jsfileRunOut');
+  const btn = f.querySelector('#jsfileRunView');
+  if (!frame || !out || !btn) return;
+  const preview = which === 'preview';
+  frame.classList.toggle('hidden', !preview);
+  out.classList.toggle('hidden', preview);
+  // 预览要地方：底部面板默认 176px，塞一个网页什么都看不见。
+  // 切回源码时复原，不占编辑器的空间。
+  const panel = document.querySelector('.jsw-panel');
+  if (panel) panel.classList.toggle('jsw-panel-tall', preview);
+  btn.classList.remove('hidden');
+  btn.textContent = preview ? '源码' : '预览';
+  btn.dataset.next = preview ? 'source' : 'preview';
+}
+
 function jswRunForm() {
   if (jswRunFormEl) return jswRunFormEl;
   const box = el('div', 'jsf-run');
@@ -1692,10 +1724,34 @@ function jswRunForm() {
   meta.className = 'jsf-run-meta';
   box.appendChild(meta);
 
+  /* 结果区两副面孔，默认按响应的 Content-Type 自动选：
+       text/html → 预览（iframe，看到的就是浏览器看到的样子）
+       其它      → 源码（JSON / 文本，调试接口看这个）
+     右上角一个「预览 / 源码」小按钮，随时能翻。静态文件和返回网页的接口
+     用预览更直观，而 JSON 接口看状态码和结构仍然要源码。 */
+  const outWrap = el('div', 'jsf-out-wrap');
   const out = document.createElement('pre');
   out.id = 'jsfileRunOut';
   out.className = 'jsf-run-out hidden';
-  box.appendChild(out);
+  outWrap.appendChild(out);
+
+  const frame = document.createElement('iframe');
+  frame.id = 'jsfileRunFrame';
+  frame.className = 'jsf-run-frame hidden';
+  frame.title = '预览';
+  frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups');
+  outWrap.appendChild(frame);
+
+  const viewBtn = el('button', 'jsf-view-btn hidden', '源码');
+  viewBtn.id = 'jsfileRunView';
+  viewBtn.type = 'button';
+  viewBtn.title = '在预览和源码之间切换';
+  outWrap.appendChild(viewBtn);
+  box.appendChild(outWrap);
+
+  viewBtn.addEventListener('click', () => {
+    jswShowRunView(viewBtn.dataset.next || 'preview', box);
+  });
 
   // 回车直接跑：查询串/请求体里敲回车就是「试一下」
   for (const inp of [query, bodyIn]) {
@@ -1734,6 +1790,8 @@ async function jswRun(path) {
   const body = withBody ? form.querySelector('#jsfileRunBody').value : '';
   const meta = form.querySelector('#jsfileRunMeta');
   const out = form.querySelector('#jsfileRunOut');
+  let frame = form.querySelector('#jsfileRunFrame');
+  let viewBtn = form.querySelector('#jsfileRunView');
   const btn = form.querySelector('#btnJSFileRun2');
 
   btn.disabled = true;
@@ -1754,12 +1812,33 @@ async function jswRun(path) {
     meta.textContent = d.status + ' · ' + (d.ms < 1 ? '<1' : Math.round(d.ms)) + ' ms'
       + (d.truncated ? ' · 响应已截断' : '');
     meta.className = 'jsf-run-meta ' + (ok ? 'ok' : 'bad');
-    const text = prettyRunBody(d.body);
-    out.textContent = text;
-    out.classList.remove('hidden');
-    jsw.runOut = { path: tab.path, method: method, status: d.status, ms: d.ms, body: text, ok: ok, truncated: d.truncated };
-    // 跑完顺手切到「输出」：结果就是这一下的重点
-    jswSetPanel('output');
+
+    const raw = String(d.body == null ? '' : d.body);
+    const ctype = String(d.contentType || '');
+    // 判定是不是网页：后端给了类型就以类型为准，没给就看正文长相
+    const isHtml = /text\/html/i.test(ctype) || (!ctype && /^\s*<(!doctype|html|body|div|p|h\d|script)/i.test(raw));
+    frame = form.querySelector('#jsfileRunFrame');
+    viewBtn = form.querySelector('#jsfileRunView');
+    if (isHtml && method === 'GET' && !body) {
+      // GET 且无正文：直接指向真实地址 —— css/img/相对链接都能正常加载
+      frame.src = jsaRunUrl(tab.path);
+      frame.removeAttribute('srcdoc');
+    } else if (isHtml) {
+      // 有方法/正文时没法用真实地址（iframe 发不了 POST），退回 srcdoc：
+      // 结构能看，相对资源会 404 —— 这比"看不到"强，但要心里有数
+      frame.removeAttribute('src');
+      frame.srcdoc = raw;
+    }
+    jsw.runOut = {
+      path: tab.path, method: method, status: d.status, ms: d.ms,
+      body: raw, ok: ok, truncated: d.truncated, isHtml: !!isHtml,
+      url: isHtml && method === 'GET' && !body ? jsaRunUrl(tab.path) : '',
+    };
+    out.textContent = prettyRunBody(raw);
+    jswShowRunView(isHtml ? 'preview' : 'source', form);
+    // 切到「试运行」而不是「输出」：预览（iframe）在试运行面板里，
+    // 切到输出只能看到一段文本，预览白做了。
+    jswSetPanel('run');
   } catch (e) {
     meta.textContent = '运行失败：' + e.message;
     meta.className = 'jsf-run-meta bad';

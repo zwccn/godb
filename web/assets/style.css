@@ -8507,3 +8507,7 @@ body[data-nav="off"] .er { left: 0; }
 /* 分组（数据库管理 / 站点管理）只是分类标题：不给手型、不响应 hover */
 .sn-item.sn-static { cursor: default; }
 .sn-item.sn-static:hover { background: transparent; }
+
+/* 站点页的「内容管理」按钮：图标 + 文字，别做成光秃秃的小图标 */
+.jsa-editbtn { display: inline-flex; align-items: center; gap: 6px; }
+.jsa-editbtn svg { flex: 0 0 auto; }

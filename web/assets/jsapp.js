@@ -631,12 +631,13 @@ function renderSiteHome(body, d) {
   const ops = el('div', 'jsa-home-ops');
   // 「打开站点」是显式动作：换端口意味着换一套会话与当前库，
   // 所以点左边只切视图，真要去那个站点得按这个按钮
-  // 编辑：脚本列表不在这里铺开，一个图标直达编辑器
-  const editBtn = el('button', 'jsa-ico');
+  // 内容管理：进编辑器改脚本。以前是个光秃秃的铅笔小图标，小到没人注意 ——
+  // 而这恰恰是这个页面最主要的去处，得用带文字的按钮。
+  const editBtn = el('button', 'btn btn-sm jsa-editbtn');
   editBtn.type = 'button';
-  editBtn.title = '编辑脚本：左边文件列表，右边编辑器';
-  editBtn.setAttribute('aria-label', '编辑脚本');
-  editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10a2.5 2.5 0 0 0-3.5-3.5L4.5 16.5 4 20z"></path><path d="M13.5 6.5l4 4"></path></svg>';
+  editBtn.title = '内容管理：左边文件列表，右边编辑器';
+  editBtn.setAttribute('aria-label', '内容管理');
+  editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10a2.5 2.5 0 0 0-3.5-3.5L4.5 16.5 4 20z"></path><path d="M13.5 6.5l4 4"></path></svg><span>内容管理</span>';
   editBtn.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
   ops.appendChild(editBtn);
 

@@ -3549,7 +3549,7 @@ class CDP {
           name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
           kpis: document.querySelectorAll('.jsa-kpi').length,
           srows: document.querySelectorAll('.jsa-srow').length,
-          iconEdit: !!document.querySelector('.jsa-ico[aria-label="编辑脚本"]'),
+          iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
           iconSet: !!document.querySelector('.jsa-ico[aria-label="站点设置"]'),
           setCards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
         };

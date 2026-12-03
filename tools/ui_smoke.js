@@ -177,7 +177,7 @@ async function segJsapp(cdp) {
       contentLink: !!card('内容').classList && card('内容').classList.contains('jsa-card-link'),
       hasTable: !!document.querySelector('.jsa-ctable'),
       srows: document.querySelectorAll('.jsa-srow').length,
-      iconEdit: !!document.querySelector('.jsa-ico[aria-label="编辑脚本"]'),
+      iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
       iconSet: !!document.querySelector('.jsa-ico[aria-label="站点设置"]'),
       workspaceBtn: !!document.getElementById('btnJSAppWorkspace'),
       siteBtn: !!document.getElementById('btnJSAppSites'),
@@ -208,18 +208,18 @@ async function segJsapp(cdp) {
     return {
       name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
       cards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
-      iconEdit: !!document.querySelector('.jsa-ico[aria-label="编辑脚本"]'),
+      iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
       srows: document.querySelectorAll('.jsa-home .jsa-srow').length,
       statsHidden: !stat || stat.hidden,
     };
   })()`);
   check('站点页：设置区里有 端口/访问范围/SSL',
     ['端口', '访问范围', 'SSL / HTTPS'].every(k => d2.cards.includes(k)), d2.cards.join(' · '));
-  check('站点页：不铺脚本表、头部有编辑图标', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
+  check('站点页：不铺脚本表、头部有内容管理按钮', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
   check('站点页：不显示全局统计（避免误读成这个站点的调用数）', d2.statsHidden === true);
 
   // 点铅笔 → 编辑页
-  await cdp.eval(`document.querySelector('.jsa-ico[aria-label="编辑脚本"]').click()`);
+  await cdp.eval(`document.querySelector('.jsa-editbtn[aria-label="内容管理"]').click()`);
   const opened = await waitFor(cdp,
     `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
   await waitFor(cdp, `document.getElementById('jswTree') && document.getElementById('jswTree').children.length >= 1`,
@@ -230,7 +230,7 @@ async function segJsapp(cdp) {
     title: (document.querySelector('#jsfilePanel .mon-title') || {}).textContent || '',
     back: !!document.getElementById('btnJSFileBack'),
   }))()`);
-  check('站点主页：点铅笔图标进入编辑页', !!opened);
+  check('站点主页：点内容管理进入编辑页', !!opened);
   check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
   check('JS 应用：编辑页标题是「编辑」且有「← 站点」', /编辑/.test(ed.title) && ed.back === true);
 
@@ -246,13 +246,13 @@ async function segJsapp(cdp) {
   check('站点页：切到 blog 后不显示全局统计',
     /blog/.test(bd.name) && bd.statsHidden === true, bd.name + ' · 统计' + (bd.statsHidden ? '隐藏' : '仍在'));
 
-  await cdp.eval(`document.querySelector('.jsa-ico[aria-label="编辑脚本"]').click()`);
+  await cdp.eval(`document.querySelector('.jsa-editbtn[aria-label="内容管理"]').click()`);
   await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
   await waitFor(cdp,
     `document.getElementById('jswTree') && document.getElementById('jswTree').textContent.indexOf('who') >= 0`,
     'blog 的文件树', 6000);
   const btree = await cdp.eval(`document.getElementById('jswTree') ? document.getElementById('jswTree').textContent : ''`);
-  check('站点主页：点 blog 的铅笔图标进的是 blog 的文件（带 ?site=）',
+  check('站点主页：点 blog 的内容管理进的是 blog 的文件（带 ?site=）',
     /who\.js/.test(btree) && !/topics/.test(btree),
     btree.replace(/\s+/g, ' ').trim().slice(0, 70));
   await cdp.eval(`document.getElementById('btnJSFileClose').click()`);

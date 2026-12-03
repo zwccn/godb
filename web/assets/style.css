@@ -8023,6 +8023,8 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   display: flex;
 }
 .jsa-nav {
+  /* 站点列表已经搬到全局左树（连接树），这里再放一条就是两个站点列表。 */
+  display: none;
   flex: 0 0 auto;
   width: 238px;
   min-height: 0;
@@ -8285,3 +8287,65 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   background: color-mix(in srgb, var(--accent) 7%, var(--bg-1));
 }
 .jsa-card-link .jsa-card-sub { color: var(--accent); }
+
+/* ---------- 全局左树（IIS「连接」树形态） ----------
+
+   以前七个入口平铺在顶栏，数据库和站点混在一条线上；现在收成一条树：
+   数据库那几项 + Web 站点（展开就是站点列表）+ 设置。
+   正文整体右移 196px，固定定位的面板（.mon）跟着 left 偏移；
+   总览和编辑页要满宽 —— 那时 body[data-nav="off"] 让树让位。 */
+:root { --sidenav-w: 196px; }
+
+body { padding-left: var(--sidenav-w); }
+body[data-nav="off"] { padding-left: 0; }
+body[data-nav="off"] .shell-nav { display: none; }
+
+.mon { left: var(--sidenav-w); }
+body[data-nav="off"] .mon { left: 0; }
+
+.shell-nav {
+  position: fixed;
+  top: 52px;
+  left: 0;
+  bottom: 0;
+  width: var(--sidenav-w);
+  border-right: 0.5px solid var(--border);
+  background: var(--bg-1);
+  display: flex;
+  flex-direction: column;
+  z-index: 36;
+}
+.sn-head {
+  flex: 0 0 auto;
+  padding: 9px 12px 5px;
+  font-size: calc(10.5px * var(--fs));
+  letter-spacing: .06em;
+  color: var(--text-3);
+}
+.sn-tree {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 0 6px 12px;
+}
+.sn-item {
+  display: flex;
+  align-items: center;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: calc(12.5px * var(--fs));
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sn-item:hover { background: var(--bg-2); color: var(--text); }
+.sn-item.on { background: var(--hint-active-bg); color: var(--text); font-weight: 500; }
+.sn-group { color: var(--text); font-weight: 500; margin-top: 8px; }
+.sn-add { color: var(--text-3); }
+.sn-sub {
+  margin-left: 11px;
+  padding-left: 7px;
+  border-left: 0.5px solid var(--border);
+}

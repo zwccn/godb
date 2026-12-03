@@ -1748,6 +1748,15 @@ for (const b of document.querySelectorAll('.jsw-ptab')) {
 
 // 供 app.js / ui_check.js 用
 window.openJSApp = openJSApp;
+// 左树点站点：打开 Web 站点并直接落到那个站点
+window.openJSAppSite = async (name) => {
+  await openJSApp();
+  if (name && jsaSites.some((x) => x.name === name)) {
+    jsaSel = name;
+    jsaPaint();
+  }
+};
+window.jsappSite = () => jsaSel || '';
 // 概览数据挂到 window 上：回归脚本要拿它核对"卡片数 = 脚本数"，
 // 而顶层 const/let 不进 window。
 Object.defineProperty(window, 'jsappData', { get: () => jsappData });

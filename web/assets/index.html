@@ -39,6 +39,10 @@ try {
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<nav id="shellNav" class="shell-nav" aria-label="功能导航">
+  <div class="sn-head">连接</div>
+  <div class="sn-tree" id="snTree" role="tree"></div>
+</nav>
 <header class="topbar">
   <!-- 只有窄屏（≤720px）才显示：把左边表结构栏当抽屉拉开 -->
   <button id="btnSidebar" class="icon-btn sidebar-toggle" type="button"
@@ -1548,5 +1552,6 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 <script src="/sql-format.js"></script>
 <script src="/app.js"></script>
 <script src="/jsapp.js"></script>
+<script src="/nav.js"></script>
 </body>
 </html>

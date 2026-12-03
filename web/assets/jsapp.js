@@ -1415,6 +1415,9 @@ function jswPreviewStatic(tab) {
   // 带个时间戳：浏览器会缓存同一地址，改完保存还看到旧样子
   frame.removeAttribute('srcdoc');
   frame.src = jsaRunUrl(tab.path) + '?t=' + Date.now();
+  // 「原始」看的是手里这份源码（编辑器里的，含未保存的改动）——
+  // 预览看的是磁盘上那份（iframe 必须走真实地址），两者在这里正好互补。
+  if (out) out.textContent = tab.cm ? tab.cm.getValue() : '';
   out.classList.add('hidden');
   if (meta) {
     meta.textContent = '预览 ' + tab.path;
@@ -1789,13 +1792,20 @@ function jswRunForm() {
 }
 
 async function jswRun(path) {
-  const bar0 = document.getElementById('jsfileRunBar');
-  if (bar0) bar0.classList.remove('static-mode');
   const tab = jswTab(path);
   if (!tab) {
     toast('先打开一个文件', true);
     return;
   }
+  // 静态文件没有「服务端执行」这回事：它只是被原样发给浏览器。
+  // 真去请求 /app/wwwroot/x.html 只会得到「404 没有这个脚本」—— 对用户来说
+  // 那是句莫名其妙的报错。这里直接按地址预览。
+  if (/^wwwroot\//i.test(tab.path)) {
+    jswPreviewStatic(tab);
+    return;
+  }
+  const bar0 = document.getElementById('jsfileRunBar');
+  if (bar0) bar0.classList.remove('static-mode');
   if (!tab.canEdit) {
     toast('远程会话不能运行脚本（改与运行都只允许本机）', true);
     return;

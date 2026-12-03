@@ -8488,3 +8488,15 @@ body[data-nav="off"] .er { left: 0; }
   background: var(--bg-1);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
 }
+
+/* 副站点没有运行统计可看，站点信息直接内联铺开 —— 这时不能用绝对定位，
+   否则浮层会盖住下面的「删除这个站点」和说明文字。 */
+.jsa-set-pop.inline {
+  position: static;
+  width: auto;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}

@@ -739,7 +739,9 @@ function renderSiteHome(body, d) {
   grid.appendChild(cAcc);
 
   // 端口 / 访问范围 / SSL / 访问控制：配一次就不动，收在齿轮后面，不占主页视线。
-  const pop = el('div', 'jsa-set-pop hidden');
+  // 副站点没有运行统计可看（计数是进程级的），主页会空得只剩一句说明 ——
+  // 那种情况下把站点信息直接铺开，别让人对着空白猜。
+  const pop = el('div', 'jsa-set-pop' + (isHome ? ' hidden' : ' inline'));
   pop.appendChild(grid);
   box.appendChild(pop);
   setBtn.addEventListener('click', (e) => {

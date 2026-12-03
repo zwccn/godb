@@ -96,17 +96,20 @@
 
   function sync() {
     const cur = currentId();
-    // 树常驻：只有编辑页让位（编辑器要宽度，而且它自己左栏就是文件树）。
-    // 模型图也曾让位过，但从树里点进去、树就消失，等于把导航弄没了。
-    const show = !vis('jsfilePanel');
+    // 树全程常驻：连编辑页也不收。从树点进站点、再到内容，树一消失就
+    // 回不去（只能先关编辑页），用户会以为导航坏了。
+    const show = true;
     const want = show ? 'on' : 'off';
     if (document.body.dataset.nav !== want) document.body.dataset.nav = want;
 
     const site = window.jsappSite && window.jsappSite();
+    // 编辑页也算「站点管理」这一支：否则进到编辑页，树上一个都不亮，
+    // 看不出自己在哪个站点里。
+    const inJs = cur === 'jsapp' || cur === 'jsfile';
     for (const el of TREE.querySelectorAll('.sn-item')) {
       const id = el.dataset.id || '';
       let on = id === cur;
-      if (cur === 'jsapp' && site && id === 'site:' + site) on = true;
+      if (inJs && site && id === 'site:' + site) on = true;
       el.classList.toggle('on', on);
     }
     // 分组：只要落在它这一支里就标主色（不加底色，真正位置交给子项背景）
@@ -114,7 +117,7 @@
     if (dbGroup) dbGroup.classList.toggle('on',
       cur === 'home' || cur === 'work' || cur === 'mon' || cur === 'er');
     const jsGroup = TREE.querySelector('[data-id="jsapp"]');
-    if (jsGroup) jsGroup.classList.toggle('on', cur === 'jsapp');
+    if (jsGroup) jsGroup.classList.toggle('on', inJs);
   }
 
   setInterval(sync, 250);

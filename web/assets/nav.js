@@ -16,7 +16,9 @@
     d.textContent = label;
     d.dataset.id = opts.id || '';
     if (opts.title) d.title = opts.title;
-    d.addEventListener('click', opts.run);
+    // 分组只是分类标题，不绑事件也不给手型 —— 点了没反应比能点更明确
+    if (opts.run) d.addEventListener('click', opts.run);
+    else if (opts.group) d.classList.add('sn-static');
     return d;
   }
 
@@ -31,7 +33,6 @@
     TREE.appendChild(item('数据库管理', {
       id: 'db', group: true,
       title: '概览 · 工作台 · 监控 · 模型图',
-      run: () => window.goWork && window.goWork(),
     }));
     const dbSub = document.createElement('div');
     dbSub.className = 'sn-sub';
@@ -49,10 +50,14 @@
     TREE.appendChild(item('站点管理', {
       id: 'jsapp', group: true,
       title: '站点、脚本与编辑',
-      run: () => (window.openJSAppOverview || window.openJSApp) && window.openJSAppOverview(),
     }));
     const sub = document.createElement('div');
     sub.className = 'sn-sub';
+    sub.appendChild(item('概览', {
+      id: 'jsite',
+      title: '全部站点与运行统计',
+      run: () => window.openJSAppOverview && window.openJSAppOverview(),
+    }));
     if (!list.length) {
       sub.appendChild(item('（没有站点）', { add: true, run: () => {} }));
     }
@@ -110,6 +115,8 @@
       const id = el.dataset.id || '';
       let on = id === cur;
       if (inJs && site && id === 'site:' + site) on = true;
+      // 站点管理底下的「概览」：打开它但没选中具体站点时亮它
+      if (cur === 'jsapp' && !site && id === 'jsite') on = true;
       el.classList.toggle('on', on);
     }
     // 分组：只要落在它这一支里就标主色（不加底色，真正位置交给子项背景）

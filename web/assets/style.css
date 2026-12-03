@@ -7768,7 +7768,13 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   flex-direction: column;
   overflow: hidden;
 }
-.jsw-group + .jsw-group { border-top: 1px solid var(--border-soft); margin-top: 4px; padding-top: 4px; }
+.jsw-group + .jsw-group {
+  /* 两段之间的分界：用 --border（不是 -soft），一像素也要看得见，
+     否则上面那段内容少的时候只剩一片空白，分不清是两段还是一段。 */
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  padding-top: 6px;
+}
 .jsw-group-list {
   flex: 1 1 auto;
   min-height: 0;

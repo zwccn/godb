@@ -188,7 +188,7 @@ async function segJsapp(cdp) {
   check('站点主页：设置区里有 端口/访问范围/SSL',
     ['端口', '访问范围', 'SSL / HTTPS'].every(k => d.cards.includes(k)), d.cards.join(' · '));
   check('站点主页：不铺脚本表（编辑走图标）', d.srows === 0, d.srows + ' 行');
-  check('站点主页：头部有编辑与设置两个图标', d.iconEdit === true && d.iconSet === true);
+  check('站点主页：头部有编辑图标', d.iconEdit === true);
   check('JS 应用：主页不再直接摊脚本表', d.hasTable === false);
   check('JS 应用：顶部没有「工作区」「站点」按钮', !d.workspaceBtn && !d.siteBtn);
 

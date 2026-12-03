@@ -7322,10 +7322,11 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 
 /* ---- JS 应用页（/api/jsapp）----
    只读页：脚本清单 + 运行统计。风格跟设置页同一套（.set-inner 限宽居中）。 */
+/* 统计区只是个包裹层：里面依次是 KPI 行和趋势图，不能让它自己变成栅格
+   （那样 KPI 和趋势图会并排，两个都挤成窄条）。 */
 .jsa-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
   margin: 4px 0 16px;
 }
 .jsa-card {
@@ -7531,7 +7532,9 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 /* ---- 顶部大数字 ---- */
 .jsa-kpis {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  /* 6 个数字卡：宽屏一行放得下，窄屏自动降到 3 列 / 2 列，
+     固定 6 列会把「累计调用」这种四字标签挤成竖排。 */
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }

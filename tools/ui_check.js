@@ -3557,8 +3557,8 @@ class CDP {
       check('站点主页：主体是运行统计（KPI 在），脚本不铺成表',
         !!homeUi && /default/.test(homeUi.name) && homeUi.kpis >= 4 && homeUi.srows === 0,
         homeUi ? `${homeUi.kpis} 张 KPI · ${homeUi.srows} 行脚本表` : '没有站点主页');
-      check('站点主页：头部有编辑 / 设置两个图标，设置浮层里是端口与访问范围',
-        !!homeUi && homeUi.iconEdit && homeUi.iconSet && homeUi.setCards.includes('端口')
+      check('站点主页：站点信息（端口 / 访问范围）与编辑图标都在页上',
+        !!homeUi && homeUi.iconEdit && homeUi.setCards.includes('端口')
           && homeUi.setCards.includes('访问范围'),
         homeUi ? homeUi.setCards.join(' · ') : '');
     }

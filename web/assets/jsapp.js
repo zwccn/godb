@@ -584,14 +584,6 @@ function renderSiteHome(body, d) {
   editBtn.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
   ops.appendChild(editBtn);
 
-  // 设置：端口 / 访问范围 / SSL / 访问控制，点开是个浮层
-  const setBtn = el('button', 'jsa-ico');
-  setBtn.type = 'button';
-  setBtn.title = '站点设置：端口 / 访问范围 / SSL / 访问控制';
-  setBtn.setAttribute('aria-label', '站点设置');
-  setBtn.setAttribute('aria-expanded', 'false');
-  setBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"></path></svg>';
-  ops.appendChild(setBtn);
 
   if (cur.running && String(cur.port) !== String(location.port)) {
     const open = el('button', 'btn btn-sm', '打开站点');
@@ -741,21 +733,10 @@ function renderSiteHome(body, d) {
   // 端口 / 访问范围 / SSL / 访问控制：配一次就不动，收在齿轮后面，不占主页视线。
   // 副站点没有运行统计可看（计数是进程级的），主页会空得只剩一句说明 ——
   // 那种情况下把站点信息直接铺开，别让人对着空白猜。
-  const pop = el('div', 'jsa-set-pop' + (isHome ? ' hidden' : ' inline'));
-  pop.appendChild(grid);
-  box.appendChild(pop);
-  setBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const open = pop.classList.contains('hidden');
-    pop.classList.toggle('hidden', !open);
-    setBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-  });
-  document.addEventListener('pointerdown', (e) => {
-    if (pop.classList.contains('hidden')) return;
-    if (pop.contains(e.target) || setBtn.contains(e.target)) return;
-    pop.classList.add('hidden');
-    setBtn.setAttribute('aria-expanded', 'false');
-  }, true);
+  /* 站点信息（端口 / 访问范围 / SSL / 访问控制）两个站点一样铺开。
+     曾经主站点把它收在齿轮后面、副站点直接铺开，结果同一个页面在两种站点
+     下长得完全不同 —— 一致性比「刚好塞满」重要。 */
+  box.appendChild(grid);
 
   // 删除是危险动作，单独一条，离普通配置远一点。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。

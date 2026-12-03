@@ -6353,6 +6353,17 @@ function goOverview() {
   syncTopNav();
 }
 document.getElementById('btnOverview').addEventListener('click', goOverview);
+document.getElementById('btnHomeToWork').addEventListener('click', () => {
+  closeHome();
+  if (window.closeJSAppIfOpen) window.closeJSAppIfOpen();
+  goWork();
+});
+document.getElementById('btnHomeToSites').addEventListener('click', () => {
+  closeHome();
+  if (window.closeJSAppIfOpen) window.closeJSAppIfOpen();
+  if (window.openJSApp) window.openJSApp();
+});
+
 document.getElementById('btnHomeToMonitor').addEventListener('click', () => {
   closeHome();
   toggleMonitor(true);

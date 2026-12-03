@@ -125,7 +125,7 @@ async function segOverview(cdp) {
     const items = [...document.querySelectorAll('#snTree .sn-item')].map(x => x.textContent.trim());
     const navEl = document.getElementById('shellNav');
     const shown = navEl && getComputedStyle(navEl).display !== 'none';
-    return { items, shown, pad: getComputedStyle(document.body).paddingLeft };
+    return { items, shown, pad: getComputedStyle(document.querySelector('.layout')).paddingLeft };
   })()`);
   check('左树：概览 / 数据库管理（工作台·监控·模型图）/ 站点管理 / 设置',
     ['概览', '数据库管理', '工作台', '监控', '模型图', '站点管理', '设置'].every(k => nav.items.includes(k)),

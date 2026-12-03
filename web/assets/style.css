@@ -8296,9 +8296,11 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
    总览和编辑页要满宽 —— 那时 body[data-nav="off"] 让树让位。 */
 :root { --sidenav-w: 196px; }
 
-body { padding-left: var(--sidenav-w); }
-body[data-nav="off"] { padding-left: 0; }
+/* 顶栏跟着品牌区一起从最左边开始（GoDB 字标贴左），只有正文区让出左树宽度。
+   原来把 padding 加在 body 上，结果顶栏整体右移 196px，字标缩到中间去了。 */
 body[data-nav="off"] .shell-nav { display: none; }
+.layout { padding-left: var(--sidenav-w); }
+body[data-nav="off"] .layout { padding-left: 0; }
 
 .mon { left: var(--sidenav-w); }
 body[data-nav="off"] .mon { left: 0; }
@@ -8315,17 +8317,10 @@ body[data-nav="off"] .mon { left: 0; }
   flex-direction: column;
   z-index: 36;
 }
-.sn-head {
-  flex: 0 0 auto;
-  padding: 9px 12px 5px;
-  font-size: calc(10.5px * var(--fs));
-  letter-spacing: .06em;
-  color: var(--text-3);
-}
 .sn-tree {
   flex: 1 1 auto;
   overflow: auto;
-  padding: 0 6px 12px;
+  padding: 8px 6px 12px;
 }
 .sn-item {
   display: flex;

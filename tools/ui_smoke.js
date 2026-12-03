@@ -185,14 +185,40 @@ async function segJsapp(cdp) {
   })()`);
   check('JS 应用：左栏列出站点', d.sites.length >= 1, d.sites.join(' / '));
   check('JS 应用：左栏不再挂文件', d.filesInNav === 0, d.filesInNav + ' 个');
-  check('站点主页：设置区里有 端口/访问范围/SSL',
-    ['端口', '访问范围', 'SSL / HTTPS'].every(k => d.cards.includes(k)), d.cards.join(' · '));
-  check('站点主页：不铺脚本表（编辑走图标）', d.srows === 0, d.srows + ' 行');
-  check('站点主页：头部有编辑图标', d.iconEdit === true);
-  check('JS 应用：主页不再直接摊脚本表', d.hasTable === false);
   check('JS 应用：顶部没有「工作区」「站点」按钮', !d.workspaceBtn && !d.siteBtn);
 
-  // 点内容卡 → 编辑页
+  // 进来先落在「全部站点」：统计是所有站点合计的，不该挂在某个站点下面
+  const siteOv = await cdp.eval(`(() => ({
+    title: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+    rows: document.querySelectorAll('.jsa-stable .jsa-srow:not(.jsa-shead)').length,
+    stats: (() => { const s = document.querySelector('.jsa-stats'); return !!s && !s.hidden; })(),
+    kpis: document.querySelectorAll('.jsa-kpi').length,
+  }))()`);
+  check('站点管理：默认落在「全部站点」，列出所有站点',
+    /全部站点/.test(siteOv.title) && siteOv.rows >= 2, `${siteOv.title} · ${siteOv.rows} 行`);
+  check('站点管理：统计在总览层（所有站点合计），5 张 KPI',
+    siteOv.stats === true && siteOv.kpis === 5, `${siteOv.kpis} 张 · 统计${siteOv.stats ? '显示' : '隐藏'}`);
+
+  // 点一行 → 该站点的配置页（这里不该再出现全局统计）
+  await cdp.eval(`document.querySelector('.jsa-srow:not(.jsa-shead)').click()`);
+  await sleep(500);
+  const d2 = await cdp.eval(`(() => {
+    const cards = [...document.querySelectorAll('.jsa-home .jsa-card')];
+    const stat = document.querySelector('.jsa-stats');
+    return {
+      name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+      cards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
+      iconEdit: !!document.querySelector('.jsa-ico[aria-label="编辑脚本"]'),
+      srows: document.querySelectorAll('.jsa-home .jsa-srow').length,
+      statsHidden: !stat || stat.hidden,
+    };
+  })()`);
+  check('站点页：设置区里有 端口/访问范围/SSL',
+    ['端口', '访问范围', 'SSL / HTTPS'].every(k => d2.cards.includes(k)), d2.cards.join(' · '));
+  check('站点页：不铺脚本表、头部有编辑图标', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
+  check('站点页：不显示全局统计（避免误读成这个站点的调用数）', d2.statsHidden === true);
+
+  // 点铅笔 → 编辑页
   await cdp.eval(`document.querySelector('.jsa-ico[aria-label="编辑脚本"]').click()`);
   const opened = await waitFor(cdp,
     `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
@@ -215,11 +241,10 @@ async function segJsapp(cdp) {
   await sleep(400);
   const bd = await cdp.eval(`(() => ({
     name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
-    note: (document.querySelector('.jsa-stats-note') || {}).textContent || '',
+    statsHidden: (() => { const el = document.querySelector('.jsa-stats'); return !el || el.hidden; })(),
   }))()`);
-  check('站点主页：切到 blog 后统计换成说明（不冒充 default 的调用数）',
-    /blog/.test(bd.name) && /只对当前控制台站点/.test(bd.note) && /2 个脚本/.test(bd.note),
-    bd.name + ' · ' + (bd.note || '').slice(0, 50));
+  check('站点页：切到 blog 后不显示全局统计',
+    /blog/.test(bd.name) && bd.statsHidden === true, bd.name + ' · 统计' + (bd.statsHidden ? '隐藏' : '仍在'));
 
   await cdp.eval(`document.querySelector('.jsa-ico[aria-label="编辑脚本"]').click()`);
   await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);

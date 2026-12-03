@@ -334,7 +334,9 @@ let jsaSel = '';
 let jsaData = null;
 
 function jsaSelSite() {
-  return jsaSites.find(x => x.name === jsaSel) || jsaSites[0] || {};
+  // 空 = 站点管理总览。以前这里兜底到第一个站点，所以「没选中」和
+  // 「选了 default」分不出来 —— 汇总页就无处安放。
+  return jsaSites.find(x => x.name === jsaSel) || {};
 }
 
 // 重新拉站点表并重画（选中保持不变）
@@ -355,19 +357,16 @@ function jsaPaint() {
      没有「blog 站点的调用次数」这种口径。所以切到别的站点时不能拿当前的数字
      冒充它 —— 那比不显示更糟。这里换成一句说明 + 它自己的脚本数。 */
   const cur = jsaSelSite();
-  const isHome = String(cur.port) === String(location.port);
   const stat = body.querySelector('.jsa-stats');
   if (stat) {
+    // 统计是所有站点合计的：只在「全部站点」这一层显示。
+    // 进了某个站点就收起来 —— 挂在那儿一定会被读成「这个站点的调用数」。
+    const showStats = !cur.name;
+    stat.hidden = !showStats;
     stat.textContent = '';
-    if (isHome) {
-      if (window.__jsaStatsNodes) {
-        stat.appendChild(window.__jsaStatsNodes.kpis);
-        stat.appendChild(window.__jsaStatsNodes.trend);
-      }
-    } else {
-      stat.appendChild(el('div', 'jsa-stats-note',
-        '运行统计只对当前控制台站点有效（它读的是这个进程的调用计数）。'
-        + cur.name + ' 有 ' + (cur.scripts || 0) + ' 个脚本。'));
+    if (showStats && window.__jsaStatsNodes) {
+      stat.appendChild(window.__jsaStatsNodes.kpis);
+      stat.appendChild(window.__jsaStatsNodes.trend);
     }
   }
   renderJSAppNav(jsaData, jsaSites);
@@ -540,10 +539,61 @@ function dateText(iso) {
   return mm + '-' + dd + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
+/* renderSitesOverview 是「站点管理」自己的主页：所有站点一张表。
+   运行统计（调用 / 错误 / 趋势）是全进程合计、跨所有站点的，放它下面才说得通；
+   放在某个站点页里，看的人会以为那是这个站点的数字。 */
+function renderSitesOverview(body) {
+  body.querySelectorAll('.jsa-home').forEach((n) => n.remove());
+
+  const box = el('div', 'jsa-home');
+
+  const head = el('div', 'jsa-home-head');
+  const t = el('div', 'jsa-home-title');
+  t.appendChild(el('div', 'jsa-home-name', '全部站点'));
+  t.appendChild(el('div', 'jsa-home-addr',
+    jsaSites.length + ' 个站点 · 统计为所有站点合计'));
+  head.appendChild(t);
+  box.appendChild(head);
+
+  const wrap = el('div', 'jsa-scripts');
+  const hd = el('div', 'jsa-scripts-head');
+  const title = el('div', 'jsa-scripts-title', '站点');
+  title.appendChild(el('span', 'jsa-scripts-n', ' · ' + jsaSites.length + ' 个'));
+  hd.appendChild(title);
+  wrap.appendChild(hd);
+
+  const list = el('div', 'jsa-scripts-body');
+  const table = el('div', 'jsa-stable');
+  const th = el('div', 'jsa-srow jsa-shead');
+  th.appendChild(el('div', 'c-name', '站点'));
+  th.appendChild(el('div', 'c-url', '地址'));
+  th.appendChild(el('div', 'c-size', '脚本'));
+  th.appendChild(el('div', 'c-time', '状态'));
+  table.appendChild(th);
+
+  for (const site of jsaSites) {
+    const row = el('div', 'jsa-srow');
+    row.appendChild(el('div', 'c-name', site.name + (site.main ? ' · 控制台' : '')));
+    row.appendChild(el('div', 'c-url', site.addr || ''));
+    row.appendChild(el('div', 'c-size', String(site.scripts || 0)));
+    row.appendChild(el('div', 'c-time', site.running ? '运行中' : '未运行'));
+    row.addEventListener('click', () => {
+      jsaSel = site.name;
+      jsaPaint();
+    });
+    table.appendChild(row);
+  }
+  list.appendChild(table);
+  wrap.appendChild(list);
+  box.appendChild(wrap);
+
+  body.insertBefore(box, body.firstChild);
+}
+
 function renderSiteHome(body, d) {
   if (!body) return;
   const cur = jsaSelSite();
-  if (!cur.name) return;
+  if (!cur.name) { renderSitesOverview(body); return; }
 
   // 改完端口 / 启停之后重新拉一次站点表，保留左边的选中，不整页刷新
   const refresh = async () => {
@@ -778,8 +828,8 @@ function renderJSApp(d) {
     // 那是这行唯一别处看不到的信息（文件到底躺在哪个磁盘目录）。
     jsaSites = sites;
     jsaData = d;
-    // 首次进来默认选当前端口对应的站点（当前端口找不到就退回主站点）
-    if (!jsaSel || !sites.some(x => x.name === jsaSel)) jsaSel = cur.name || '';
+    // 进来先落在「全部站点」：统计是所有站点合计的，放某站点下面会误导。
+    if (jsaSel && !sites.some(x => x.name === jsaSel)) jsaSel = '';
     renderJSAppNav(d, sites);
     renderSiteHome(document.getElementById('jsappBody'), d);
   }).catch(() => renderJSAppNav(d, []));
@@ -788,7 +838,9 @@ function renderJSApp(d) {
   // ---- 顶部大数字 ----
   const errRate = o.calls ? (o.errors / o.calls) * 100 : 0;
   const kpis = el('div', 'jsa-kpis');
-  kpis.appendChild(kpi('脚本', o.scripts || 0, 'web/ 下的 .js'));
+  // 「脚本」这张卡不进全局统计：后端给的是当前站点的脚本数，混在一排
+  // 全局数字里会被读成「所有站点一共这么多脚本」。站点表里已有逐站数量。
+
   kpis.appendChild(kpi('累计调用', o.calls || 0, '本次启动以来'));
   kpis.appendChild(kpi('错误', o.errors || 0,
     o.calls ? (Math.round(errRate * 10) / 10) + '% 的请求失败' : '还没有请求', (o.errors || 0) > 0));
@@ -1863,6 +1915,11 @@ window.openJSAppSite = async (name) => {
   }
 };
 window.jsappSite = () => jsaSel || '';
+// 左树点「站点管理」：回到全部站点（不落在某个站点上）
+window.openJSAppOverview = async () => {
+  jsaSel = '';
+  await openJSApp();
+};
 // 概览数据挂到 window 上：回归脚本要拿它核对"卡片数 = 脚本数"，
 // 而顶层 const/let 不进 window。
 Object.defineProperty(window, 'jsappData', { get: () => jsappData });

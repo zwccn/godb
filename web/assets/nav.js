@@ -49,7 +49,7 @@
     TREE.appendChild(item('站点管理', {
       id: 'jsapp', group: true,
       title: '站点、脚本与编辑',
-      run: () => window.openJSApp && window.openJSApp(),
+      run: () => (window.openJSAppOverview || window.openJSApp) && window.openJSAppOverview(),
     }));
     const sub = document.createElement('div');
     sub.className = 'sn-sub';

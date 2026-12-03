@@ -7911,3 +7911,38 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   .jsw-side { flex-basis: 170px; }
   .jsa-slow-name { flex-basis: 140px; }
 }
+
+/* ---- 专注模式：只留编辑器（顶栏、资源管理器、底部面板都收起来） ---- */
+html[data-jsw-zen="1"] .topbar { display: none; }
+html[data-jsw-zen="1"] #jsfilePanel.mon { top: 0; }
+html[data-jsw-zen="1"] .jsw-side,
+html[data-jsw-zen="1"] .jsw-panel { display: none; }
+html[data-jsw-zen="1"] .jsw-tabs { background: var(--bg); }
+/* 专注时头栏还在（保存/运行/退出都在那儿），但压薄一点，少占一行 */
+html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
+
+/* 通用确认框里的要点列表：一条一行，前面带一个短横 */
+.ask-list {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--fs));
+  line-height: 1.75;
+}
+.ask-list li { margin: 2px 0; }
+
+/* 空趋势图矮一档：96px 的空格子只会让整页看着空 */
+.jsa-trend-wrap.empty .jsa-trend { height: 62px; }
+
+/* 慢接口与最近请求并排（单栏排右半边会空一大片） */
+.jsa-cols {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(460px, 1.6fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 4px;
+}
+.jsa-col { min-width: 0; }
+@media (max-width: 1100px) {
+  .jsa-cols { grid-template-columns: 1fr; }
+}

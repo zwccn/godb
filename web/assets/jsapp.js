@@ -182,6 +182,13 @@ function kpi(label, value, note, bad) {
   return box;
 }
 
+// ms 是整数毫秒，真实的"很快"会被截成 0。写成 <1 比 0 诚实
+// （0 ms 看起来像"没跑"，<1 ms 才是"跑了但很快"）。
+function msText(ms, calls) {
+  if (!ms) return calls ? '<1 ms' : '—';
+  return ms + ' ms';
+}
+
 function hhmm(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '';
@@ -234,39 +241,14 @@ function trendChart(trend) {
   return wrap;
 }
 
-// endpointCard 是一个接口的卡片：路径 + 说明 + 三个数。
-// 点一下进工作区打开它的源码 —— 从"看到问题"到"改"只差一次点击。
-function endpointCard(sc, st, onOpen) {
-  const card = el('div', 'jsa-ep');
-  const top = el('div', 'jsa-ep-top');
-  top.appendChild(el('span', 'jsa-ep-url', sc.url));
-  // lib/ 下的不是接口，是被 require 的模块：别让人以为它该被请求
-  if (sc.path.indexOf('lib/') === 0) {
-    top.appendChild(el('span', 'jsa-ep-badge', '模块'));
-  }
-  if (st && st.errors) top.appendChild(el('span', 'jsa-ep-badge bad', '错 ' + st.errors));
-  card.appendChild(top);
-
-  const sum = el('div', 'jsa-ep-sum', sc.summary || '（没有说明：文件开头写一行 // 说明）');
-  if (sc.summary) sum.title = sc.summary;
-  card.appendChild(sum);
-
-  const meta = el('div', 'jsa-ep-meta');
-  meta.appendChild(el('span', 'jsa-ep-file', sc.path));
-  const nums = el('span', 'jsa-ep-nums');
-  nums.appendChild(el('span', '', (st && st.calls ? st.calls : 0) + ' 次'));
-  if (st && st.maxMs) nums.appendChild(el('span', '', '最慢 ' + st.maxMs + ' ms'));
-  meta.appendChild(nums);
-  card.appendChild(meta);
-
-  card.addEventListener('click', () => onOpen(sc.path));
-  return card;
-}
-
-function slowBars(list) {
+function slowBars(list, calls) {
   const wrap = el('div', 'jsa-slow');
   if (!list.length) {
-    wrap.appendChild(el('div', 'jsa-empty', '还没有调用记录 —— 访问一次 /app/* 就会出现在这里。'));
+    // 区分两种情况：一次都没调，和"调了但每次都不足 1 毫秒"——
+    // 后者的文案写成"还没有调用记录"是在骗人（上面明明写着 N 次调用）。
+    wrap.appendChild(el('div', 'jsa-empty', calls
+      ? '有调用，但每次都不足 1 毫秒 —— 没有值得看的慢请求。'
+      : '还没有调用记录 —— 访问一次 /app/* 就会出现在这里。'));
     return wrap;
   }
   const max = Math.max(1, ...list.map((x) => x.maxMs || 0));
@@ -329,8 +311,6 @@ function recentTable(recent) {
 function renderJSApp(d) {
   document.getElementById('jsappRoot').textContent = '脚本目录：' + (d.webRoot || '未知');
   const o = d.overview || {};
-  const byPath = {};
-  (d.byScript || []).forEach((x) => { byPath[x.path] = x; });
 
   // ---- 顶部大数字 ----
   const errRate = o.calls ? (o.errors / o.calls) * 100 : 0;
@@ -340,38 +320,40 @@ function renderJSApp(d) {
   kpis.appendChild(kpi('错误', o.errors || 0,
     o.calls ? (Math.round(errRate * 10) / 10) + '% 的请求失败' : '还没有请求', (o.errors || 0) > 0));
   kpis.appendChild(kpi('超时', o.timeouts || 0, '超过 ' + (o.timeoutSec || 5) + ' 秒被中断', (o.timeouts || 0) > 0));
-  kpis.appendChild(kpi('平均耗时', (o.avgMs || 0) + ' ms', 'P95 ' + (o.p95Ms || 0) + ' ms'));
-  kpis.appendChild(kpi('最慢一次', (o.maxMs || 0) + ' ms', '单个请求'));
+  kpis.appendChild(kpi('平均耗时', msText(o.avgMs, o.calls),
+    'P95 ' + msText(o.p95Ms, o.calls)));
+  kpis.appendChild(kpi('最慢一次', msText(o.maxMs, o.calls), '单个请求'));
   jsappBody.appendChild(kpis);
 
   jsappBody.appendChild(trendChart(d.trend));
 
-  // ---- 接口卡片 ----
-  const sec = el('div', 'jsa-sec');
-  sec.appendChild(el('span', 'jsa-sec-title', '接口'));
-  sec.appendChild(el('span', 'jsa-sec-hint', '点卡片打开源码'));
-  jsappBody.appendChild(sec);
-
-  const grid = el('div', 'jsa-eps');
+  // 概览只回答"现在怎么样"：谁在报错、谁慢、刚才发生了什么。
+  // 接口清单不在这里列 —— 那是工作区资源管理器的事，列在统计页会把
+  // 仪表盘挤成一张目录表（也正是最初"页面看着很满"的原因之一）。
   const scripts = d.scripts || [];
   if (!scripts.length) {
-    grid.appendChild(el('div', 'jsa-empty',
-      '还没有脚本。放一个 .js 进 ' + (d.webRoot || 'web/') + ' 它就是一个接口，或者点「工作区」新建。'));
+    jsappBody.appendChild(el('div', 'jsa-empty',
+      '还没有脚本。点右上「工作区」新建一个，或直接放一个 .js 进 ' + (d.webRoot || 'web/') + '。'));
   }
-  for (const sc of scripts) {
-    grid.appendChild(endpointCard(sc, byPath[sc.path], (p) => openWorkspace(p)));
-  }
-  jsappBody.appendChild(grid);
 
-  // ---- 慢接口 ----
-  jsappBody.appendChild(el('div', 'jsa-sec-title', '最慢的 5 个'));
+  // ---- 慢接口 + 最近请求：并排 ----
+  // 一个占左、一个占右。分两行的话，慢接口那栏常常只有两三行，
+  // 右半边会留一大片空白 —— 仪表盘最忌讳"看着像没加载完"。
+  const cols = el('div', 'jsa-cols');
+
+  const left = el('div', 'jsa-col');
+  left.appendChild(el('div', 'jsa-sec-title', '最慢的 5 个'));
   const slow = (d.byScript || []).slice().filter((x) => x.maxMs > 0)
     .sort((a, b) => b.maxMs - a.maxMs).slice(0, 5);
-  jsappBody.appendChild(slowBars(slow));
+  left.appendChild(slowBars(slow, o.calls || 0));
+  cols.appendChild(left);
 
-  // ---- 最近请求 ----
-  jsappBody.appendChild(el('div', 'jsa-sec-title', '最近请求'));
-  jsappBody.appendChild(recentTable(d.recent));
+  const right = el('div', 'jsa-col');
+  right.appendChild(el('div', 'jsa-sec-title', '最近请求'));
+  right.appendChild(recentTable(d.recent));
+  cols.appendChild(right);
+
+  jsappBody.appendChild(cols);
 }
 
 /* ───────────── 工作区 ───────────── */
@@ -416,8 +398,64 @@ function jsHintOptions() {
   };
 }
 
+// askConfirm 是一个轻量确认框（不要求手打名字）。
+// 危险操作走 confirmDanger（删表/清库那套），这里只用于"知道一下"。
+function askConfirm(opt) {
+  const modal = document.getElementById('askModal');
+  document.getElementById('askTitle').textContent = opt.title || '确认';
+  document.getElementById('askDesc').textContent = opt.desc || '';
+  const list = document.getElementById('askList');
+  list.innerHTML = '';
+  for (const line of (opt.lines || [])) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    list.appendChild(li);
+  }
+  list.classList.toggle('hidden', !(opt.lines || []).length);
+  const ok = document.getElementById('askOk');
+  const cancel = document.getElementById('askCancel');
+  ok.textContent = opt.okText || '继续';
+  cancel.textContent = opt.cancelText || '取消';
+  modal.classList.remove('hidden');
+  ok.focus();
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      modal.classList.add('hidden');
+      ok.removeEventListener('click', onOk);
+      cancel.removeEventListener('click', onCancel);
+      document.getElementById('askClose').removeEventListener('click', onCancel);
+      resolve(v);
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    ok.addEventListener('click', onOk);
+    cancel.addEventListener('click', onCancel);
+    document.getElementById('askClose').addEventListener('click', onCancel);
+  });
+}
+
 // openWorkspace 是"进工作区"的统一入口：可选带一个要打开的文件。
+//
+// 从概览进来时先确认一句：工作区里改的是**线上正在跑的代码**，保存就生效。
+// 只在这一层拦（工作区内部切文件不再问）—— 每次开文件都弹一遍就成噪音了。
 async function openWorkspace(path) {
+  if (jswEl.panel.classList.contains('hidden')) {
+    const ok = await askConfirm({
+      title: '进入工作区',
+      desc: '这里改的是正在运行的脚本。',
+      lines: [
+        '保存后立即生效，正在服务的接口下一个请求就用新代码，不用重启。',
+        '保存前会自动备份上一版（.jsapp-backup）；删除会进回收站（.jsapp-trash），能捞回来。',
+      ],
+      okText: '进入工作区',
+      cancelText: '先不进',
+    });
+    if (!ok) return;
+  }
   toggleMonitor(false);
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsappPanel.classList.add('hidden');
@@ -436,9 +474,30 @@ async function openWorkspace(path) {
   jswRenderPanel();
 }
 
+// 专注模式：藏起顶栏、资源管理器与底部面板，编辑器占满窗口。
+// 只动一个 html 属性，CSS 一条规则收放 —— 这样切回来时布局与滚动位置都不用重算。
+function jswZen() {
+  return document.documentElement.dataset.jswZen === '1';
+}
+
+function jswSetZen(on) {
+  if (on) document.documentElement.dataset.jswZen = '1';
+  else delete document.documentElement.dataset.jswZen;
+  const btn = document.getElementById('btnJSFileZen');
+  if (btn) {
+    btn.textContent = on ? '退出专注' : '专注';
+    btn.classList.toggle('on', on);
+  }
+  // 尺寸变了，CodeMirror 得重量一次（否则可见行数算错、光标错位）
+  requestAnimationFrame(() => {
+    for (const t of jsw.tabs) if (t.cm) t.cm.refresh();
+  });
+}
+
 function closeWorkspace() {
   const dirty = jsw.tabs.filter((t) => t.dirty);
   if (dirty.length && !confirm('还有 ' + dirty.length + ' 个文件没保存，确定关闭？')) return;
+  jswSetZen(false);
   jswEl.panel.classList.add('hidden');
   syncTopNav();
   // 回概览：脚本可能改过，统计也可能变了
@@ -508,7 +567,11 @@ function jswRenderTree() {
         jswRenderTree();
       });
       row.addEventListener('contextmenu', (ev) => {
+        // 必须 stopPropagation：app.js 在 document 上挂了"非编辑器区域右键一律
+        // preventDefault + 关菜单"，冒上去会把刚弹出来的菜单立刻收掉（踩过一次，
+        // 表现就是"右键没反应"）。
         ev.preventDefault();
+        ev.stopPropagation();
         jswNodeMenu(ev, kid.path, true);
       });
       box.appendChild(row);
@@ -525,6 +588,7 @@ function jswRenderTree() {
       row.addEventListener('click', () => jswOpen(f.path));
       row.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
+        ev.stopPropagation();
         jswNodeMenu(ev, f.path, false);
       });
       box.appendChild(row);
@@ -535,8 +599,11 @@ function jswRenderTree() {
   if (!jsw.scripts.length && !jsw.dirs.length) {
     box.appendChild(el('div', 'jsa-empty', '这里还没有文件。右上角 + 新建一个。'));
   }
-  jswEl.sideFoot.textContent = jsw.scripts.length + ' 个脚本'
-    + (jsw.dirs.length ? ' · ' + jsw.dirs.length + ' 个目录' : '');
+  // 侧栏只有 232px：字写长了会折成两行，反而看不清
+  jswEl.sideFoot.textContent = jsw.scripts.length + ' 脚本'
+    + (jsw.dirs.length ? ' · ' + jsw.dirs.length + ' 目录' : '')
+    + ' · 右键操作';
+  jswEl.sideFoot.title = '右键文件或目录：新建 / 重命名 / 移动 / 删除';
 }
 
 /* ---- 标签页 ---- */
@@ -1190,8 +1257,8 @@ function jswNodeMenu(ev, path, isDir) {
     items.push({ label: '打开', run: () => jswOpen(path) });
     items.push({ sep: true });
   }
-  items.push({ label: '改名 / 移动…', run: () => jswRename(path) });
-  items.push({ label: '删除', danger: true, run: () => jswDelete(path) });
+  items.push({ label: '重命名 / 移动…', hint: '改路径就是移动', run: () => jswRename(path) });
+  items.push({ label: '删除', hint: '进回收站', danger: true, run: () => jswDelete(path) });
   showCtxMenu(ev.clientX, ev.clientY, items);
 }
 
@@ -1216,6 +1283,15 @@ document.getElementById('btnJSFileRun').addEventListener('click', () => {
   jswRun(jsw.active);
 });
 document.getElementById('btnJSFileMaybe').addEventListener('click', jswSaveAll);
+document.getElementById('btnJSFileZen').addEventListener('click', () => jswSetZen(!jswZen()));
+
+// 专注模式下 Esc 先退专注（捕获阶段抢在 app.js 的全局 Esc 之前）
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !jswZen()) return;
+  if (!document.getElementById('askModal').classList.contains('hidden')) return;
+  jswSetZen(false);
+  e.stopPropagation();
+}, true);
 
 document.getElementById('btnJswNewFile').addEventListener('click', () => jswNewFile(''));
 document.getElementById('btnJswNewDir').addEventListener('click', () => jswNewDir(''));

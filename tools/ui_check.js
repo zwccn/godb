@@ -3519,7 +3519,21 @@ class CDP {
     await cdp.eval(`document.querySelector('#moreMenu #btnJSApp').click()`);
     await waitFor(cdp, `!document.getElementById('jsappPanel').classList.contains('hidden')`, { label: 'JS 应用页' });
     await waitFor(cdp, `typeof openScriptFile === 'function'`, { label: '脚本页就绪' });
-    await cdp.eval(`openScriptFile('index.js')`);
+    // 不 await：确认框没点之前 openWorkspace 一直挂着，await 会把这条断言卡死
+    await cdp.eval(`(() => { openScriptFile('index.js'); return true; })()`);
+    const gate = await waitFor(cdp, `(() => {
+      const m = document.getElementById('askModal');
+      if (!m || m.classList.contains('hidden')) return null;
+      return {
+        title: document.getElementById('askTitle').textContent,
+        lines: document.getElementById('askList').textContent,
+        ok: document.getElementById('askOk').textContent,
+      };
+    })()`, { label: '进工作区确认', timeout: 3000 });
+    check('进工作区先确认：写明改动会实时生效、删除进回收站',
+      !!gate && /进入工作区/.test(gate.title) && /立即生效/.test(gate.lines)
+        && /回收站/.test(gate.lines), gate ? gate.title + ' · ' + gate.lines.slice(0, 60) : '没有确认框');
+    await cdp.eval(`document.getElementById('askOk').click()`);
     await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')
       && !!jsfileCM && jsfileCM.getValue().length > 0`, { label: '打开 index.js' });
     await cdp.eval(`(() => { window.__jsOrig = jsfileCM.getValue(); jsfileCM.setValue(''); jsfileCM.focus(); return true; })()`);
@@ -3722,6 +3736,46 @@ class CDP {
       !!crud && crud.inTree && crud.hasTemplate, JSON.stringify(crud));
     check('工作区：删除后从树里消失（文件进了回收站）', !!crud && crud.gone, JSON.stringify(crud));
 
+    /* 右键菜单：右键是隐藏入口，坏了没人会发现（而且它真的坏过一次 ——
+       document 上的全局右键处理把刚弹出的菜单立刻收掉了）。 */
+    const jswCtx = await cdp.eval(`(() => {
+      const row = [...document.querySelectorAll('.jsw-tree .jsw-file')][0];
+      if (!row) return null;
+      const box = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: box.left + 20, clientY: box.top + 8,
+      }));
+      const menu = document.getElementById('ctxMenu');
+      if (!menu || menu.classList.contains('hidden')) return { open: false, items: [] };
+      const items = [...menu.querySelectorAll('.ctx-item')].map(b => b.textContent.trim());
+      menu.classList.add('hidden');
+      return { open: true, items: items };
+    })()`);
+    check('工作区：右键文件弹出菜单，有重命名/移动与删除',
+      !!jswCtx && jswCtx.open && jswCtx.items.some(t => /重命名/.test(t)) && jswCtx.items.some(t => /删除/.test(t)),
+      jswCtx ? (jswCtx.open ? jswCtx.items.join(' | ') : '菜单没弹出来') : '没有文件行');
+
+    /* 专注模式：顶栏、资源管理器、底部面板都该让位，编辑器占满窗口。
+       先把一个真文件切到前台 —— 上一条测试把新建的测试文件删了，那会儿没有活动标签。 */
+    await cdp.eval(`jswActivate('index.js')`);
+    await waitFor(cdp, `!!document.querySelector('.jsw-ed.on .CodeMirror')`, { label: '活动编辑器' });
+    const zenUi = await cdp.eval(`(() => {
+      const cmH = () => Math.round(document.querySelector('.jsw-ed.on .CodeMirror').getBoundingClientRect().height);
+      const before = cmH();
+      document.getElementById('btnJSFileZen').click();
+      const after = cmH();
+      const sideHidden = getComputedStyle(document.querySelector('.jsw-side')).display === 'none';
+      const panelHidden = getComputedStyle(document.querySelector('.jsw-panel')).display === 'none';
+      const btn = document.getElementById('btnJSFileZen').textContent.trim();
+      document.getElementById('btnJSFileZen').click();
+      return { before: before, after: after, sideHidden: sideHidden, panelHidden: panelHidden,
+               btn: btn, back: cmH() };
+    })()`);
+    check('工作区：专注模式藏起树与面板，编辑器变高；再点一次还原',
+      !!zenUi && zenUi.sideHidden && zenUi.panelHidden && zenUi.after > zenUi.before + 100
+        && /退出专注/.test(zenUi.btn) && Math.abs(zenUi.back - zenUi.before) <= 4,
+      zenUi ? `编辑器 ${zenUi.before}px → ${zenUi.after}px → ${zenUi.back}px · 按钮「${zenUi.btn}」` : '没测到');
+
     // 收尾：关掉两个页面
     await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
     await sleep(250);
@@ -3735,20 +3789,23 @@ class CDP {
       const cards = document.querySelectorAll('.jsa-ep').length;
       const scripts = (window.jsappData && window.jsappData.scripts || []).length;
       const body = document.getElementById('jsappBody');
-      if (kpis !== 6 || bars !== 60 || cards !== scripts || !scripts) return null;
+      if (kpis !== 6 || bars !== 60 || !scripts) return null;
       return {
         w: Math.round(body.getBoundingClientRect().width),
         kpis: kpis, bars: bars, cards: cards, scripts: scripts,
+        slow: document.querySelectorAll('.jsa-slow-row').length,
+        recent: document.querySelectorAll('.jsa-table tbody tr').length,
         overflow: body.scrollWidth - body.clientWidth,
       };
     })()`, { label: '概览渲染', timeout: 6000 });
-    const dw = dash || { w: 0, kpis: 0, bars: 0, cards: 0, scripts: 0, overflow: 99 };
+    const dw = dash || { w: 0, kpis: 0, bars: 0, cards: 0, scripts: 0, slow: 0, recent: 0, overflow: 99 };
     check('概览：宽屏（1440 视口下正文超过 1000px，不跟设置页的 860 限宽）',
       dw.w > 1000 && dw.overflow <= 1, dw.w + 'px · 横向溢出 ' + dw.overflow);
     check('概览：6 张大数字卡 + 60 根趋势柱', dw.kpis === 6 && dw.bars === 60,
       dw.kpis + ' 卡 / ' + dw.bars + ' 柱');
-    check('概览：每个脚本一张接口卡片', dw.cards === dw.scripts && dw.scripts > 0,
-      dw.cards + ' 卡 · ' + dw.scripts + ' 脚本');
+    check('概览：不列接口清单（那是工作区的事，统计页只回答"现在怎么样"）',
+      dw.cards === 0 && dw.slow + dw.recent > 0,
+      dw.cards + ' 张卡片 · 慢接口 ' + dw.slow + ' 行 · 最近请求 ' + dw.recent + ' 行');
 
     await cdp.eval(`document.getElementById('btnJSAppClose').click()`);
     await sleep(300);

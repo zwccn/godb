@@ -966,6 +966,26 @@ try {
   </div>
 </div>
 
+<div id="askModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="确认">
+  <div class="modal-card narrow">
+    <div class="modal-head">
+      <span id="askTitle">确认</span>
+      <button id="askClose" class="icon-btn" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="askDesc" class="cf-desc"></div>
+      <ul id="askList" class="ask-list hidden"></ul>
+    </div>
+    <div class="modal-foot">
+      <span class="modal-hint"></span>
+      <div class="foot-actions">
+        <button id="askCancel" class="btn btn-sm" type="button">取消</button>
+        <button id="askOk" class="btn btn-sm" type="button">继续</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="危险操作确认">
   <div class="modal-card narrow">
     <div class="modal-head">
@@ -1052,6 +1072,7 @@ try {
       <span class="mon-updated" id="jsfileMeta"></span>
     </div>
     <div class="mon-head-actions">
+      <button id="btnJSFileZen" class="btn btn-sm" title="专注：藏起树与底部面板，编辑器占满窗口（Esc 退出）">专注</button>
       <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
       <button id="btnJSFileSave" class="btn btn-sm" title="保存（Ctrl+S）">保存</button>
       <button id="btnJSFileMaybe" class="btn btn-sm hidden" title="工作区里改的其它文件也可以一起保存">全部保存</button>

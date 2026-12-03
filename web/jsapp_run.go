@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"godb/hrtime"
+	"godb/site"
 )
 
 // handleJSAppRun 处理 POST /api/jsapp/run：在编辑器里点「运行」时用。
@@ -78,6 +79,9 @@ type jsRunReq struct {
 	// ContentType 可省。省了按正文长相猜（见 runBodyContentType）：
 	// 编辑器里只有一个正文框，没有选类型的地方，猜错了 Request.Form 就是空的。
 	ContentType string `json:"contentType"`
+	// Site 是脚本所属站点（不带 = 控制台站点）。在 blog 的编辑器里点运行，
+	// 合成的请求必须落到 blog 的根目录，否则跑的是 default 下的同名文件。
+	Site string `json:"site"`
 }
 
 // runBodyContentType 决定试运行正文的 Content-Type。
@@ -141,7 +145,11 @@ func (s *Server) handleJSAppRun(w http.ResponseWriter, r *http.Request) {
 
 	// 合成的请求：方法/查询串/正文换成编辑器里填的，其余（cookie、UA、来源）
 	// 沿用控制台这个请求 —— 脚本里读 Cookie 时才不会莫名其妙全是空。
-	req := r.Clone(r.Context())
+	ctx := r.Context()
+	if in.Site != "" {
+		ctx = site.NewContext(ctx, in.Site)
+	}
+	req := r.Clone(ctx)
 	u := *r.URL
 	u.Path = urlPath
 	u.RawQuery = strings.TrimPrefix(strings.TrimSpace(in.Query), "?")
@@ -179,14 +187,14 @@ func (s *Server) handleJSAppRun(w http.ResponseWriter, r *http.Request) {
 		hdrs[k] = vs[0]
 	}
 	out := map[string]any{
-		"status":   status,
-		"ms":       ms,
-		"path":     urlPath,
-		"method":   method,
-		"headers":  hdrs,
-		"body":     string(rec.buf),
+		"status":    status,
+		"ms":        ms,
+		"path":      urlPath,
+		"method":    method,
+		"headers":   hdrs,
+		"body":      string(rec.buf),
 		"truncated": rec.over,
-		"at":       time.Now().Format("15:04:05"),
+		"at":        time.Now().Format("15:04:05"),
 	}
 	writeJSON(w, http.StatusOK, out)
 }

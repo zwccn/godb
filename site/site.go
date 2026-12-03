@@ -31,3 +31,15 @@ func Of(r *http.Request) string {
 	}
 	return ""
 }
+
+// NewContext 给请求上下文单独打上站点标记。
+//
+// 试运行（/api/jsapp/run）要跑「某个站点」的脚本，而它复用控制台这条请求：
+// 上下文里带的是控制台自己的站点，不改的话在 blog 里点运行，跑的是 default
+// 下的同名文件（不存在或还是旧版），看着像"改了没生效"。
+func NewContext(ctx context.Context, name string) context.Context {
+	if name == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, key{}, name)
+}

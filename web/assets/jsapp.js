@@ -1676,7 +1676,9 @@ async function jswRun(path) {
   meta.textContent = '运行中…';
   meta.className = 'jsf-run-meta';
   try {
-    const d = await jsaApi('/api/jsapp/run', { path: tab.path, method, query, body });
+    // 带上站点：在 blog 的编辑器里点运行，要跑 blog 的脚本（不带就是控制台站点）
+    const d = await jsaApi('/api/jsapp/run',
+      { path: tab.path, method, query, body, site: jswSite || '' });
     if (d && d.error) {
       meta.textContent = d.error;
       meta.className = 'jsf-run-meta bad';

@@ -8452,3 +8452,39 @@ body[data-nav="off"] .er { left: 0; }
 }
 .jsa-set-sum:hover { color: var(--text); }
 .jsa-set .jsa-home-grid { margin-top: 10px; }
+
+/* 站点主页的两个图标（编辑 / 设置）：脚本列表不再铺开，主页只留状态与统计 */
+.jsa-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0.5px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-1);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.jsa-ico:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+  background: var(--bg-2);
+}
+.jsa-ico:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 设置浮层：挂在主页右上角，点外面收起 */
+.jsa-home { position: relative; }
+.jsa-set-pop {
+  position: absolute;
+  right: 0;
+  top: 52px;
+  z-index: 20;
+  width: min(560px, 100%);
+  padding: 12px;
+  border: 0.5px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}

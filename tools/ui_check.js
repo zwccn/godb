@@ -3544,23 +3544,23 @@ class CDP {
        有哪些接口、怎么调，而不是端口号。 */
     {
       const homeUi = await cdp.eval(`(() => {
-        const rows = [...document.querySelectorAll('.jsa-srow:not(.jsa-shead)')];
-        const setSum = document.querySelector('.jsa-set-sum');
         const cards = [...document.querySelectorAll('.jsa-card')];
         return {
           name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
-          scripts: rows.length,
-          first: rows.length ? rows[0].querySelector('.c-url').textContent : '',
-          hasSet: !!setSum && /端口/.test(setSum.textContent),
-          cardKs: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
+          kpis: document.querySelectorAll('.jsa-kpi').length,
+          srows: document.querySelectorAll('.jsa-srow').length,
+          iconEdit: !!document.querySelector('.jsa-ico[aria-label="编辑脚本"]'),
+          iconSet: !!document.querySelector('.jsa-ico[aria-label="站点设置"]'),
+          setCards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
         };
       })()`);
-      check('站点主页：主体是脚本表（名称 / 访问路径 / 大小 / 修改）',
-        !!homeUi && /default/.test(homeUi.name) && homeUi.scripts >= 1 && /^\/app/.test(homeUi.first),
-        homeUi ? `${homeUi.scripts} 行 · 首个 ${homeUi.first}` : '没有站点主页');
-      check('站点主页：端口 / 访问范围 / SSL 收进「站点设置」折叠',
-        !!homeUi && homeUi.hasSet && homeUi.cardKs.includes('端口') && homeUi.cardKs.includes('访问范围'),
-        homeUi ? homeUi.cardKs.join(' · ') : '');
+      check('站点主页：主体是运行统计（KPI 在），脚本不铺成表',
+        !!homeUi && /default/.test(homeUi.name) && homeUi.kpis >= 4 && homeUi.srows === 0,
+        homeUi ? `${homeUi.kpis} 张 KPI · ${homeUi.srows} 行脚本表` : '没有站点主页');
+      check('站点主页：头部有编辑 / 设置两个图标，设置浮层里是端口与访问范围',
+        !!homeUi && homeUi.iconEdit && homeUi.iconSet && homeUi.setCards.includes('端口')
+          && homeUi.setCards.includes('访问范围'),
+        homeUi ? homeUi.setCards.join(' · ') : '');
     }
 
     /* 顶部「站点」下拉已删：左栏就是站点列表，右栏抬头也有站点名与地址。 */

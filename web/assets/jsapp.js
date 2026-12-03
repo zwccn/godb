@@ -346,6 +346,26 @@ function jsaPaint() {
   const body = document.getElementById('jsappBody');
   if (!body || !jsaData) return;
   body.querySelectorAll('.jsa-home').forEach(n => n.remove());
+
+  /* 运行统计是**进程级**的（累计调用 / 错误 / 超时 / 趋势都来自这个进程的计数），
+     没有「blog 站点的调用次数」这种口径。所以切到别的站点时不能拿当前的数字
+     冒充它 —— 那比不显示更糟。这里换成一句说明 + 它自己的脚本数。 */
+  const cur = jsaSelSite();
+  const isHome = String(cur.port) === String(location.port);
+  const stat = body.querySelector('.jsa-stats');
+  if (stat) {
+    stat.textContent = '';
+    if (isHome) {
+      if (window.__jsaStatsNodes) {
+        stat.appendChild(window.__jsaStatsNodes.kpis);
+        stat.appendChild(window.__jsaStatsNodes.trend);
+      }
+    } else {
+      stat.appendChild(el('div', 'jsa-stats-note',
+        '运行统计只对当前控制台站点有效（它读的是这个进程的调用计数）。'
+        + cur.name + ' 有 ' + (cur.scripts || 0) + ' 个脚本。'));
+    }
+  }
   renderJSAppNav(jsaData, jsaSites);
   renderSiteHome(body, jsaData);
 }
@@ -546,6 +566,24 @@ function renderSiteHome(body, d) {
   const ops = el('div', 'jsa-home-ops');
   // 「打开站点」是显式动作：换端口意味着换一套会话与当前库，
   // 所以点左边只切视图，真要去那个站点得按这个按钮
+  // 编辑：脚本列表不在这里铺开，一个图标直达编辑器
+  const editBtn = el('button', 'jsa-ico');
+  editBtn.type = 'button';
+  editBtn.title = '编辑脚本：左边文件列表，右边编辑器';
+  editBtn.setAttribute('aria-label', '编辑脚本');
+  editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10a2.5 2.5 0 0 0-3.5-3.5L4.5 16.5 4 20z"></path><path d="M13.5 6.5l4 4"></path></svg>';
+  editBtn.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
+  ops.appendChild(editBtn);
+
+  // 设置：端口 / 访问范围 / SSL / 访问控制，点开是个浮层
+  const setBtn = el('button', 'jsa-ico');
+  setBtn.type = 'button';
+  setBtn.title = '站点设置：端口 / 访问范围 / SSL / 访问控制';
+  setBtn.setAttribute('aria-label', '站点设置');
+  setBtn.setAttribute('aria-expanded', 'false');
+  setBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"></path></svg>';
+  ops.appendChild(setBtn);
+
   if (cur.running && String(cur.port) !== String(location.port)) {
     const open = el('button', 'btn btn-sm', '打开站点');
     open.type = 'button';
@@ -572,8 +610,6 @@ function renderSiteHome(body, d) {
   head.appendChild(ops);
   box.appendChild(head);
 
-  // 主体是脚本清单（这个站点有哪些接口），设置项收进下面的折叠区
-  box.appendChild(renderScriptsFor(cur, isHome));
 
   const grid = el('div', 'jsa-home-grid');
 
@@ -693,16 +729,22 @@ function renderSiteHome(body, d) {
   // 第一行只剩一个窄窄的「端口」卡，右边空一大块。
   grid.appendChild(cAcc);
 
-  // 端口 / 访问范围 / SSL / 访问控制收进折叠：它们是「配一次就不动」的东西，
-  // 和上面「有哪些接口」不是一个量级的信息。
-  const setBox = document.createElement('details');
-  setBox.className = 'jsa-set';
-  const sum = document.createElement('summary');
-  sum.className = 'jsa-set-sum';
-  sum.textContent = '站点设置：端口 / 访问范围 / SSL / 访问控制';
-  setBox.appendChild(sum);
-  setBox.appendChild(grid);
-  box.appendChild(setBox);
+  // 端口 / 访问范围 / SSL / 访问控制：配一次就不动，收在齿轮后面，不占主页视线。
+  const pop = el('div', 'jsa-set-pop hidden');
+  pop.appendChild(grid);
+  box.appendChild(pop);
+  setBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = pop.classList.contains('hidden');
+    pop.classList.toggle('hidden', !open);
+    setBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (pop.classList.contains('hidden')) return;
+    if (pop.contains(e.target) || setBtn.contains(e.target)) return;
+    pop.classList.add('hidden');
+    setBtn.setAttribute('aria-expanded', 'false');
+  }, true);
 
   // 删除是危险动作，单独一条，离普通配置远一点。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。
@@ -762,19 +804,13 @@ function renderJSApp(d) {
   kpis.appendChild(kpi('平均耗时', msText(o.avgMs, o.calls),
     'P95 ' + msText(o.p95Ms, o.calls)));
   kpis.appendChild(kpi('最慢一次', msText(o.maxMs, o.calls), '单个请求'));
-  /* 统计（累计调用 / 错误 / 超时 / 趋势 / 最慢 5 个 / 最近请求）收进折叠：
-     进来一个站点，先要看的是「有哪些接口」，统计是第二层的信息。
-     折叠不是删除 —— 打开就知道，不占视线。 */
-  const statBox = document.createElement('details');
-  statBox.className = 'jsa-set';
-  const statSum = document.createElement('summary');
-  statSum.className = 'jsa-set-sum';
-  statSum.textContent = '运行统计：累计调用 / 错误 / 超时 / 最近 60 分钟';
-  statBox.appendChild(statSum);
-
-
-  statBox.appendChild(kpis);
-  statBox.appendChild(trendChart(d.trend));
+  const stat = el('div', 'jsa-stats');
+  const trendEl = trendChart(d.trend);
+  stat.appendChild(kpis);
+  stat.appendChild(trendEl);
+  // 切到别的站点再切回来时要能复原这两块（节点被移走但没销毁）
+  window.__jsaStatsNodes = { kpis: kpis, trend: trendEl };
+  jsappBody.appendChild(stat);
 
   // 概览只回答"现在怎么样"：谁在报错、谁慢、刚才发生了什么。
   // 接口清单不在这里列 —— 那是工作区资源管理器的事，列在统计页会把
@@ -785,26 +821,6 @@ function renderJSApp(d) {
       '还没有脚本。点右上「工作区」新建一个，或直接放一个 .js 进 ' + (d.webRoot || 'web/') + '。'));
   }
 
-  // ---- 慢接口 + 最近请求：并排 ----
-  // 一个占左、一个占右。分两行的话，慢接口那栏常常只有两三行，
-  // 右半边会留一大片空白 —— 仪表盘最忌讳"看着像没加载完"。
-  const cols = el('div', 'jsa-cols');
-
-  const left = el('div', 'jsa-col');
-  left.appendChild(el('div', 'jsa-sec-title', '最慢的 5 个'));
-  const slow = (d.byScript || []).slice().filter((x) => x.maxMs > 0)
-    .sort((a, b) => b.maxMs - a.maxMs).slice(0, 5);
-  left.appendChild(slowBars(slow, o.calls || 0));
-  cols.appendChild(left);
-
-  const right = el('div', 'jsa-col');
-  right.appendChild(el('div', 'jsa-sec-title', '最近请求'));
-  right.appendChild(recentTable(d.recent));
-  cols.appendChild(right);
-
-  statBox.appendChild(cols);
-
-  jsappBody.appendChild(statBox);
 }
 
 /* ───────────── 工作区 ───────────── */

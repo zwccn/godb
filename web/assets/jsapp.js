@@ -427,6 +427,95 @@ function renderJSAppNav(d, sites) {
 /* ---- 右侧：站点主页（IIS 那种「点站点 → 出来一堆功能」） ----
    端口可以直接改（走 /api/sites?action=set，只动这一个字段）；
    SSL 目前只有 PG 协议支持，HTTP 站点还没有 —— 这里如实写出来，不做假开关。 */
+/* renderScriptsFor 是站点主页的主体：进来一个站点，最该看见的是
+   「有哪些接口、怎么调」，而不是端口和 SSL 那些一年改一次的东西。
+   当前站点直接用已加载的数据；别的站点要单独拉一次（?site=）。 */
+function renderScriptsFor(cur, isHome) {
+  const wrap = el('div', 'jsa-scripts');
+
+  const head = el('div', 'jsa-scripts-head');
+  const title = el('div', 'jsa-scripts-title', '脚本');
+  const n = el('span', 'jsa-scripts-n', '');
+  title.appendChild(n);
+  head.appendChild(title);
+
+  const go = el('button', 'btn btn-sm', '进入编辑 →');
+  go.type = 'button';
+  go.title = '左边文件列表，右边编辑器';
+  go.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
+  head.appendChild(go);
+  wrap.appendChild(head);
+
+  const list = el('div', 'jsa-scripts-body');
+  wrap.appendChild(list);
+
+  function draw(scripts) {
+    n.textContent = ' · ' + scripts.length + ' 个';
+    list.textContent = '';
+    if (!scripts.length) {
+      list.appendChild(el('div', 'jsa-empty',
+        '这个站点还没有脚本。点「进入编辑 →」新建一个，文件名就是访问路径。'));
+      return;
+    }
+
+    const table = el('div', 'jsa-stable');
+    const hd = el('div', 'jsa-srow jsa-shead');
+    hd.appendChild(el('div', 'c-name', '名称'));
+    hd.appendChild(el('div', 'c-url', '访问路径'));
+    hd.appendChild(el('div', 'c-size', '大小'));
+    hd.appendChild(el('div', 'c-time', '修改'));
+    table.appendChild(hd);
+
+    for (const sc of scripts) {
+      const row = el('div', 'jsa-srow');
+      row.tabIndex = 0;
+      row.title = (sc.summary || '') + (sc.summary ? '\n' : '') + '点击编辑 ' + sc.path;
+      row.appendChild(el('div', 'c-name', sc.path.replace(/\.js$/, '')));
+      row.appendChild(el('div', 'c-url', sc.url || ''));
+      row.appendChild(el('div', 'c-size', sizeText(sc.size)));
+      row.appendChild(el('div', 'c-time', dateText(sc.mtime)));
+
+      const open = () => openWorkspace(sc.path, isHome ? '' : cur.name);
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      });
+      table.appendChild(row);
+    }
+    list.appendChild(table);
+  }
+
+  if (isHome && jsaData && jsaData.scripts) {
+    draw(jsaData.scripts);
+  } else {
+    list.appendChild(el('div', 'jsa-empty', '读取中…'));
+    api('/api/jsapp?site=' + encodeURIComponent(cur.name)).then((dd) => {
+      draw((dd && dd.scripts) || []);
+    }).catch(() => {
+      list.textContent = '';
+      list.appendChild(el('div', 'jsa-empty', '读取失败：站点可能没有在运行'));
+    });
+  }
+  return wrap;
+}
+
+// sizeText / dateText 只在这个页面用，就地定义，不往公共区塞
+function sizeText(n) {
+  if (!n) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + 'K';
+  return (n / 1024 / 1024).toFixed(1) + 'M';
+}
+
+function dateText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return mm + '-' + dd + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
 function renderSiteHome(body, d) {
   if (!body) return;
   const cur = jsaSelSite();
@@ -482,6 +571,9 @@ function renderSiteHome(body, d) {
   }
   head.appendChild(ops);
   box.appendChild(head);
+
+  // 主体是脚本清单（这个站点有哪些接口），设置项收进下面的折叠区
+  box.appendChild(renderScriptsFor(cur, isHome));
 
   const grid = el('div', 'jsa-home-grid');
 
@@ -589,21 +681,6 @@ function renderSiteHome(body, d) {
     cur.remote ? '0.0.0.0 —— 局域网可访问' : '127.0.0.1 —— 只有本机能连'));
   grid.appendChild(cNet);
 
-  // 内容：IIS「功能视图」里的那一格。点它才进编辑页（左文件列表 + 右编辑器），
-  // 不把脚本直接摊在站点主页上 —— 主页回答「这个站点有哪些能力」，
-  // 文件列表是下一层。
-  // 所有站点都能编辑（跨站点靠 ?site=），所以这张卡一律可点
-  const cCont = el('div', 'jsa-card jsa-card-link');
-  cCont.appendChild(el('div', 'jsa-card-k', '内容'));
-  cCont.appendChild(el('div', 'jsa-card-v', (cur.scripts || 0) + ' 个脚本'));
-  cCont.appendChild(el('div', 'jsa-card-sub',
-    '点这里进入编辑 →'));
-  // 文件读写是按端口认站点的：在 8080 上打开编辑页只会看到 8080 那套脚本。
-  // 所以非当前站点的「内容」是**跳过去**，不是在本页打开 —— 宁可换一次页面，
-  // 也不能让你以为在看 blog 的脚本、实际动的是 default 的。
-  cCont.title = '进入编辑页：左边文件列表，右边编辑器';
-  cCont.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
-  grid.appendChild(cCont);
 
   // SSL
   const cSSL = el('div', 'jsa-card off');
@@ -616,7 +693,16 @@ function renderSiteHome(body, d) {
   // 第一行只剩一个窄窄的「端口」卡，右边空一大块。
   grid.appendChild(cAcc);
 
-  box.appendChild(grid);
+  // 端口 / 访问范围 / SSL / 访问控制收进折叠：它们是「配一次就不动」的东西，
+  // 和上面「有哪些接口」不是一个量级的信息。
+  const setBox = document.createElement('details');
+  setBox.className = 'jsa-set';
+  const sum = document.createElement('summary');
+  sum.className = 'jsa-set-sum';
+  sum.textContent = '站点设置：端口 / 访问范围 / SSL / 访问控制';
+  setBox.appendChild(sum);
+  setBox.appendChild(grid);
+  box.appendChild(setBox);
 
   // 删除是危险动作，单独一条，离普通配置远一点。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。
@@ -676,9 +762,19 @@ function renderJSApp(d) {
   kpis.appendChild(kpi('平均耗时', msText(o.avgMs, o.calls),
     'P95 ' + msText(o.p95Ms, o.calls)));
   kpis.appendChild(kpi('最慢一次', msText(o.maxMs, o.calls), '单个请求'));
-  jsappBody.appendChild(kpis);
+  /* 统计（累计调用 / 错误 / 超时 / 趋势 / 最慢 5 个 / 最近请求）收进折叠：
+     进来一个站点，先要看的是「有哪些接口」，统计是第二层的信息。
+     折叠不是删除 —— 打开就知道，不占视线。 */
+  const statBox = document.createElement('details');
+  statBox.className = 'jsa-set';
+  const statSum = document.createElement('summary');
+  statSum.className = 'jsa-set-sum';
+  statSum.textContent = '运行统计：累计调用 / 错误 / 超时 / 最近 60 分钟';
+  statBox.appendChild(statSum);
 
-  jsappBody.appendChild(trendChart(d.trend));
+
+  statBox.appendChild(kpis);
+  statBox.appendChild(trendChart(d.trend));
 
   // 概览只回答"现在怎么样"：谁在报错、谁慢、刚才发生了什么。
   // 接口清单不在这里列 —— 那是工作区资源管理器的事，列在统计页会把
@@ -706,7 +802,9 @@ function renderJSApp(d) {
   right.appendChild(recentTable(d.recent));
   cols.appendChild(right);
 
-  jsappBody.appendChild(cols);
+  statBox.appendChild(cols);
+
+  jsappBody.appendChild(statBox);
 }
 
 /* ───────────── 工作区 ───────────── */

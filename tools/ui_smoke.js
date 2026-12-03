@@ -155,14 +155,14 @@ async function segJsapp(cdp) {
   })()`);
   check('JS 应用：左栏列出站点', d.sites.length >= 1, d.sites.join(' / '));
   check('JS 应用：左栏不再挂文件', d.filesInNav === 0, d.filesInNav + ' 个');
-  check('JS 应用：功能卡齐（端口/访问范围/内容/SSL）',
-    ['端口', '访问范围', '内容', 'SSL / HTTPS'].every(k => d.cards.includes(k)), d.cards.join(' · '));
-  check('JS 应用：「内容」卡可点', d.contentLink === true);
+  check('站点主页：设置区里有 端口/访问范围/SSL',
+    ['端口', '访问范围', 'SSL / HTTPS'].every(k => d.cards.includes(k)), d.cards.join(' · '));
+  check('站点主页：主体是脚本表（不再用「内容卡」中转）', d.hasTable === false);
   check('JS 应用：主页不再直接摊脚本表', d.hasTable === false);
   check('JS 应用：顶部没有「工作区」「站点」按钮', !d.workspaceBtn && !d.siteBtn);
 
   // 点内容卡 → 编辑页
-  await cdp.eval(`document.querySelector('.jsa-card-link').click()`);
+  await cdp.eval(`document.querySelector('.jsa-srow:not(.jsa-shead)').click()`);
   const opened = await waitFor(cdp,
     `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
   await waitFor(cdp, `document.getElementById('jswTree') && document.getElementById('jswTree').children.length >= 1`,
@@ -173,7 +173,7 @@ async function segJsapp(cdp) {
     title: (document.querySelector('#jsfilePanel .mon-title') || {}).textContent || '',
     back: !!document.getElementById('btnJSFileBack'),
   }))()`);
-  check('JS 应用：点「内容」进入编辑页', !!opened);
+  check('站点主页：点脚本行进入编辑页', !!opened);
   check('JS 应用：编辑页左侧有文件', ed.tree >= 1, ed.tree + ' 项');
   check('JS 应用：编辑页标题是「编辑」且有「← 站点」', /编辑/.test(ed.title) && ed.back === true);
 
@@ -182,25 +182,21 @@ async function segJsapp(cdp) {
   // 切到 blog：右侧要换成 blog 的数据，点「内容」进去也该是 blog 的文件
   await cdp.eval(`[...document.querySelectorAll('#jsaNav .jsa-site')].find(r => /blog/.test(r.textContent)).click()`);
   await sleep(400);
-  const bd = await cdp.eval(`(() => {
-    const cards = [...document.querySelectorAll('.jsa-card')];
-    const c = cards.find(x => ((x.querySelector('.jsa-card-k') || {}).textContent || '') === '内容') || {};
-    return {
-      name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
-      scripts: (c.querySelector('.jsa-card-v') || {}).textContent || '',
-    };
-  })()`);
-  check('JS 应用：切到 blog 后右侧是 blog 的数据（不是 default 的 7 个）',
-    /blog/.test(bd.name) && /\d+ 个脚本/.test(bd.scripts) && !/7 个脚本/.test(bd.scripts),
+  const bd = await cdp.eval(`(() => ({
+    name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+    scripts: (document.querySelector('.jsa-scripts-n') || {}).textContent || '',
+  }))()`);
+  check('站点主页：切到 blog 后列出的是 blog 的脚本（不是 default 那 7 个）',
+    /blog/.test(bd.name) && /\d+ 个/.test(bd.scripts) && !/7 个/.test(bd.scripts),
     bd.name + ' · ' + bd.scripts);
 
-  await cdp.eval(`document.querySelector('.jsa-card-link').click()`);
+  await cdp.eval(`document.querySelector('.jsa-srow:not(.jsa-shead)').click()`);
   await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
   await waitFor(cdp,
     `document.getElementById('jswTree') && document.getElementById('jswTree').textContent.indexOf('who') >= 0`,
     'blog 的文件树', 6000);
   const btree = await cdp.eval(`document.getElementById('jswTree') ? document.getElementById('jswTree').textContent : ''`);
-  check('JS 应用：点 blog 的「内容」进的是 blog 的文件（带 ?site=）',
+  check('站点主页：点 blog 的脚本行进的是 blog 的文件（带 ?site=）',
     /who\.js/.test(btree) && !/topics/.test(btree),
     btree.replace(/\s+/g, ' ').trim().slice(0, 70));
   await cdp.eval(`document.getElementById('btnJSFileClose').click()`);

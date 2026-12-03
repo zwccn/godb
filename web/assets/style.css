@@ -8364,3 +8364,91 @@ body[data-nav="off"] .home { left: 0; }
    否则画布被树压着，图上右键也会点到树上去。 */
 .er { left: var(--sidenav-w); }
 body[data-nav="off"] .er { left: 0; }
+
+/* ---------- 站点主页：脚本清单是主体 ----------
+
+   原来这里是四张等价的卡片（端口 / 访问范围 / 内容 / SSL）。进来一个站点，
+   最该知道的是「有哪些接口、怎么调」—— 那四张卡里三张是配一次就不动的。
+   现在主体是脚本表，设置收进底部的折叠区。 */
+.jsa-scripts {
+  margin-top: 14px;
+  border: 0.5px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-1);
+}
+.jsa-scripts-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 0.5px solid var(--border);
+}
+.jsa-scripts-title {
+  font-size: calc(13px * var(--fs));
+  font-weight: 500;
+  color: var(--text);
+}
+.jsa-scripts-n {
+  font-size: calc(11.5px * var(--fs));
+  font-weight: 400;
+  color: var(--text-3);
+}
+.jsa-scripts-head .btn { margin-left: auto; }
+.jsa-scripts-body { max-height: 46vh; overflow: auto; }
+.jsa-srow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.7fr) 62px 96px;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 12px;
+  font-size: calc(12px * var(--fs));
+  color: var(--text-2);
+  border-top: 0.5px solid var(--border-soft);
+  cursor: pointer;
+}
+.jsa-shead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-2);
+  color: var(--text-3);
+  font-size: calc(11px * var(--fs));
+  cursor: default;
+}
+.jsa-srow:not(.jsa-shead):hover { background: var(--hint-active-bg); color: var(--text); }
+.jsa-srow .c-name {
+  color: var(--text);
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jsa-srow .c-url {
+  color: var(--text-3);
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jsa-srow .c-size,
+.jsa-srow .c-time { text-align: right; color: var(--text-3); }
+.jsa-empty {
+  padding: 16px 12px;
+  font-size: calc(12px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-set {
+  margin-top: 16px;
+  border-top: 0.5px solid var(--border);
+  padding-top: 8px;
+}
+.jsa-set-sum {
+  cursor: pointer;
+  font-size: calc(12px * var(--fs));
+  color: var(--text-3);
+  padding: 4px 0;
+  user-select: none;
+}
+.jsa-set-sum:hover { color: var(--text); }
+.jsa-set .jsa-home-grid { margin-top: 10px; }

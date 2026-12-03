@@ -3539,15 +3539,29 @@ class CDP {
 
     /* 站点主页是 IIS 的「功能视图」：一排能力卡，其中「内容」那张能点，
        点进去才是编辑页（左边文件列表、右边编辑器）。脚本表不再摊在主页上。 */
-    check('JS 应用：点站点后右侧是功能卡（端口 / 访问范围 / 内容 / SSL），内容卡可点进编辑',
-      !!homeCards && /default/.test(homeCards.name)
-        && !!cardOf('端口').v && !!cardOf('访问范围').v
-        && !!cardOf('内容').v && cardOf('内容').link === true
-        && /进入编辑/.test(cardOf('内容').sub || '')
-        && cardOf('SSL / HTTPS').off === true && /暂不支持/.test(cardOf('SSL / HTTPS').v),
-      homeCards
-        ? homeCards.cards.map(c => `${c.k}=${c.v}${c.link ? '(可点)' : ''}${c.off ? '(off)' : ''}`).join(' · ')
-        : '没有站点主页');
+    /* 站点主页改成「脚本表为主体」：设置（端口 / 访问范围 / SSL / 访问控制）
+       收进底部折叠，不再是一排等价的功能卡 —— 进来一个站点，最该看的是
+       有哪些接口、怎么调，而不是端口号。 */
+    {
+      const homeUi = await cdp.eval(`(() => {
+        const rows = [...document.querySelectorAll('.jsa-srow:not(.jsa-shead)')];
+        const setSum = document.querySelector('.jsa-set-sum');
+        const cards = [...document.querySelectorAll('.jsa-card')];
+        return {
+          name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+          scripts: rows.length,
+          first: rows.length ? rows[0].querySelector('.c-url').textContent : '',
+          hasSet: !!setSum && /端口/.test(setSum.textContent),
+          cardKs: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
+        };
+      })()`);
+      check('站点主页：主体是脚本表（名称 / 访问路径 / 大小 / 修改）',
+        !!homeUi && /default/.test(homeUi.name) && homeUi.scripts >= 1 && /^\/app/.test(homeUi.first),
+        homeUi ? `${homeUi.scripts} 行 · 首个 ${homeUi.first}` : '没有站点主页');
+      check('站点主页：端口 / 访问范围 / SSL 收进「站点设置」折叠',
+        !!homeUi && homeUi.hasSet && homeUi.cardKs.includes('端口') && homeUi.cardKs.includes('访问范围'),
+        homeUi ? homeUi.cardKs.join(' · ') : '');
+    }
 
     /* 顶部「站点」下拉已删：左栏就是站点列表，右栏抬头也有站点名与地址。 */
     await waitFor(cdp, `typeof openScriptFile === 'function'`, { label: '脚本页就绪' });

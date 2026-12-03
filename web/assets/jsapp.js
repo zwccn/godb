@@ -1174,7 +1174,7 @@ function jswRenderTree() {
   }
 
   const statics = jsw.statics || [];
-  section('静态文件', '原样发给浏览器 · 访问 / 下的路径');
+  section('静态文件', '原样发给浏览器 · 访问 /wwwroot/ 下的路径（/ 默认给 index.html）');
   if (statics.length) {
     walk(buildTree(statics, staticDirs(statics)), 0);
   } else {
@@ -1767,15 +1767,20 @@ async function jswFileOp(op, payload) {
 }
 
 async function jswNewFile(dirPath) {
-  const hint = dirPath ? dirPath + '/name.js' : 'api/name.js';
-  const path = prompt('新文件的路径（相对站点目录，写 .js 才会成为接口）', hint);
+  const hint = dirPath
+    ? (dirPath === 'wwwroot' ? 'wwwroot/index.html' : dirPath + '/name.js')
+    : 'api/name.js';
+  const path = prompt(
+    '新文件的路径（相对站点目录）\n'
+    + '· .js → 服务端脚本，访问 /app/<路径>\n'
+    + '· wwwroot/ 下 → 静态文件，访问 /<路径>', hint);
   if (!path) return;
   const r = await jswFileOp('new', { path: path.trim() });
   if (!r) return;
   await jswRefresh(false);
   jswRenderTree();
-  // 等打开完成再提示：不等的话紧接着读编辑器会拿到上一个文件的内容
-  if (/\.js$/i.test(r.path || '')) await jswOpen(r.path);
+  // 静态文件也能直接打开编辑（以前只认 .js，新建 html 后还得自己再点一次）
+  await jswOpen(r.path);
   toast('已新建 ' + r.path);
 }
 

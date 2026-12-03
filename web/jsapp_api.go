@@ -164,8 +164,10 @@ func listStatics(root string) []jsappScript {
 		if err != nil {
 			return nil
 		}
-		// 浏览器看到的地址：去掉 wwwroot 前缀，根就是 /
-		urlPath := "/" + strings.TrimPrefix(strings.TrimPrefix(rel, "wwwroot"), "/")
+		// 浏览器看到的地址。注意静态文件挂在 /wwwroot/ 下，**不是**根 ——
+		// 根只做一件事：有 index.html 就拿它当首页（SPA 回退）。
+		// 写错成 "/" + 去掉前缀，界面上给的地址会 404。
+		urlPath := "/" + rel
 		out = append(out, jsappScript{
 			Path:  rel,
 			URL:   urlPath,

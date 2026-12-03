@@ -144,8 +144,7 @@ function attachHover(cm) {
 let jsappData = null;
 
 async function openJSApp() {
-  if (window.closeHomeIfOpen) window.closeHomeIfOpen();
-  toggleMonitor(false);
+  if (window.closeOtherViews && !window.closeOtherViews('jsapp')) return;
   // 每次进来重画：不清的话旧的 KPI 和趋势图会留在上面，又叠一层
   document.getElementById('jsappBody').textContent = '';
   window.__jsaStatsNodes = null;

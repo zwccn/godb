@@ -269,6 +269,18 @@ async function segJsapp(cdp) {
   await sleep(400);
   const wk = await cdp.eval(`document.getElementById('jsappPanel').classList.contains('hidden')`);
   check('顶栏：Web 站点里点「工作台」能切走', wk === true, wk ? '已收起' : '还盖着');
+
+  // 站点概览 → 数据库概览：两个「概览」分属不同分组，互切不能哑
+  await cdp.eval(`document.querySelector('#snTree [data-id="jsite"]').click()`);
+  await sleep(800);
+  await cdp.eval(`document.querySelector('#snTree [data-id="home"]').click()`);
+  await sleep(700);
+  const crossOv = await cdp.eval(`({
+    home: !document.getElementById('homePanel').classList.contains('hidden'),
+    jsapp: !document.getElementById('jsappPanel').classList.contains('hidden'),
+  })`);
+  check('左树：站点概览 → 数据库概览 能切过去',
+    crossOv.home === true && crossOv.jsapp === false, JSON.stringify(crossOv));
 }
 
 async function segMonitor(cdp) {

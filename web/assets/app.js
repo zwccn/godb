@@ -2631,16 +2631,7 @@ function syncTopNav() {
 function toggleMonitor(force) {
   const want = force === undefined ? !monOpen : force;
   // 打开监控之前同样要收掉 Web 站点（它和监控都是全屏覆盖层）
-  if (want && window.closeJSAppIfOpen && !window.closeJSAppIfOpen()) return;
-  // 模型图也是全屏覆盖层：开着的时候开监控，监控会被它盖住 —— 看着就是没反应。
-  // （反向那条 toggleER 里已经有了，这里补上对称的一半。）
-  if (want && erOpen) toggleER(false);
-  // 设置和监控是同级页面，不能叠在一起（两层都是 fixed 覆盖全屏）。
-  // 有未保存改动时 closeSettings 会问一句，用户选「不关」就放弃这次切换。
-  if (want && !settingsPanel.classList.contains('hidden')) {
-    closeSettings();
-    if (!settingsPanel.classList.contains('hidden')) return;
-  }
+  if (want && !closeOtherViews('monitor')) return;
   // 监控是覆盖层：打开时把总览**关掉**，而不是让它留在下面盖着 ——
   // 留着的话 homeOpen 还是 true，之后点「概览」会被 openHome 的早退挡掉。
   if (want && homeOpen) closeHome();
@@ -6687,17 +6678,33 @@ function ensureHomeKpis() {
   }
 }
 
+/* closeOtherViews 是全屏页面切换的唯一入口。
+
+   这里出过四次同款 bug：概览 → 监控、模型图 → 监控、站点管理 → 概览……
+   每次都是某个 XXX 打开函数忘了关另一个 YYY —— 五个全屏视图（总览 / 监控 /
+   模型图 / 设置 / 站点管理）各写各的互斥逻辑，漏的永远是那一对没人测的组合。
+   表现统一是「点了没反应」：新面板其实开了，只是被上一个盖住。
+
+   所以收成一处：谁要打开，先把其余的关掉。返回 false 表示有未保存改动被拦
+   （站点管理里有服务端未保存的端口之类），调用方应该直接放弃这次打开。 */
+function closeOtherViews(keep) {
+  if (keep !== 'jsapp' && window.closeJSAppIfOpen && !window.closeJSAppIfOpen()) return false;
+  if (keep !== 'settings' && !settingsPanel.classList.contains('hidden')) closeSettings(true);
+  if (keep !== 'monitor' && monOpen) toggleMonitor(false);
+  if (keep !== 'model' && erOpen) toggleER(false);
+  if (keep !== 'home' && homeOpen) closeHome();
+  return true;
+}
+window.closeOtherViews = closeOtherViews;
+
 function openHome() {
   /* 早退只看 homeOpen 是不够的：监控 / 模型图 / 设置这些覆盖层打开时会把
      总览面板盖住，但 homeOpen 仍是 true。那种情况下点「概览」会直接 return，
      表现就是「按钮没反应」（概览 → 监控 → 概览 这条路上必现）。
      所以条件加上「面板确实可见」：不一致时就走一遍完整流程把它恢复出来。 */
   if (homeOpen && !homeEls.panel.classList.contains('hidden')) return;
+  if (!closeOtherViews('home')) return;
   homeOpen = true;
-  // 三层页面都是 fixed 覆盖全屏，叠着只会互相遮挡，不能同时开。
-  if (monOpen) toggleMonitor(false);
-  if (erOpen) toggleER(false);
-  if (!settingsPanel.classList.contains('hidden')) closeSettings();
   homeEls.panel.classList.remove('hidden');
   document.body.classList.add('home-open');
   ensureHomeKpis();
@@ -7510,8 +7517,7 @@ function setHint(msg, kind) {
 async function openSettings() {
   // 设置和监控是同级页面：开一个就收另一个，别让两层 fixed 叠着。
   // 顺序有讲究 —— 先收监控（它没有未保存状态），再显示设置。
-  if (window.closeHomeIfOpen) window.closeHomeIfOpen();
-  toggleMonitor(false);
+  if (!closeOtherViews('settings')) return;
   settingsPanel.classList.remove('hidden');
   const dbTag = document.getElementById('settingsDB');
   const sel = document.getElementById('dbSelect');
@@ -13729,15 +13735,7 @@ async function erDeleteRev(r) {
 function toggleER(force) {
   const want = force === undefined ? !erOpen : force;
   if (want === erOpen) return;
-  // 三个页面级视图互斥：叠在一起时后开的那个会盖住前一个，看着像卡住了。
-  if (want) {
-    closeHomeIfOpen();
-    if (!settingsPanel.classList.contains('hidden')) {
-      closeSettings();
-      if (!settingsPanel.classList.contains('hidden')) return;
-    }
-    if (monOpen) toggleMonitor(false);
-  }
+  if (want && !closeOtherViews('model')) return;
   erOpen = want;
   erPanel.classList.toggle('hidden', !erOpen);
   if (erOpen) {

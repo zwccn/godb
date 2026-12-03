@@ -8363,3 +8363,8 @@ body[data-nav="off"] .mon { left: 0; }
    左边这 196px，否则内容整块压在树上（右边还会溢出被裁）。 */
 .home { left: var(--sidenav-w); }
 body[data-nav="off"] .home { left: 0; }
+
+/* 模型图面板（.er）也是 fixed 全宽，和 .mon / .home 一样要让出左树宽度 ——
+   否则画布被树压着，图上右键也会点到树上去。 */
+.er { left: var(--sidenav-w); }
+body[data-nav="off"] .er { left: 0; }

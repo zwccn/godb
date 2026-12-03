@@ -96,9 +96,9 @@
 
   function sync() {
     const cur = currentId();
-    // 树默认常驻（总览也显示）；只有两处让位：
-    // 模型图（屏幕就是画布，少 196 会挤掉右侧列）和编辑页（编辑器要宽度）。
-    const show = cur !== 'er' && !vis('jsfilePanel');
+    // 树常驻：只有编辑页让位（编辑器要宽度，而且它自己左栏就是文件树）。
+    // 模型图也曾让位过，但从树里点进去、树就消失，等于把导航弄没了。
+    const show = !vis('jsfilePanel');
     const want = show ? 'on' : 'off';
     if (document.body.dataset.nav !== want) document.body.dataset.nav = want;
 

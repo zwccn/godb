@@ -1392,6 +1392,29 @@ async function jswOpen(path) {
     toast(broken.map((m) => 'require("' + m.spec + '")：' + m.error).join('；'), true);
   }
   if (tab.canEdit) cm.focus();
+  // 静态网页打开就预览：改 html 的人要的是"长什么样"，不是源码。
+  // 保存后还会再刷一次（见 jswSave），所以改一个字就能看到效果。
+  if (/^wwwroot\/.+\.html?$/i.test(tab.path)) jswPreviewStatic(tab);
+}
+
+/* jswPreviewStatic 把静态网页塞进结果区的 iframe。
+   走的是真实地址（<站点>/wwwroot/x.html），所以 css、图片、相对链接都对。 */
+function jswPreviewStatic(tab) {
+  const form = jswRunForm();
+  const frame = form.querySelector('#jsfileRunFrame');
+  const out = form.querySelector('#jsfileRunOut');
+  const meta = form.querySelector('#jsfileRunMeta');
+  if (!frame) return;
+  // 带个时间戳：浏览器会缓存同一地址，改完保存还看到旧样子
+  frame.removeAttribute('srcdoc');
+  frame.src = jsaRunUrl(tab.path) + '?t=' + Date.now();
+  out.classList.add('hidden');
+  if (meta) {
+    meta.textContent = '预览 ' + tab.path;
+    meta.className = 'jsf-run-meta ok';
+  }
+  jswShowRunView('preview', form);
+  jswSetPanel('output');
 }
 
 function jswActivate(path) {
@@ -1558,6 +1581,8 @@ async function jswSave(path, silent) {
   jswSyncHead();
   jswRenderPanel();
   if (!silent) toast('已保存 —— 下次请求即生效（不用重启）');
+  // 静态网页保存完立刻重载预览：改一个字的往返成本应该是一次按键
+  if (/^wwwroot\/.+\.html?$/i.test(tab.path) && jsw.panel === 'output') jswPreviewStatic(tab);
   return true;
 }
 

@@ -479,7 +479,7 @@ Response.Write("id,name\n1,张三\n");
 | `db.one(sql, ...params)` | 对象或 `null` | 只要第一行 |
 | `db.exec(sql, ...params)` | 数字 | 写操作，返回影响行数 |
 | `db.try(sql, ...params)` | `[结果, 错误]` | 不抛错，用返回值判断 |
-| `db.from(table)` | 构造器 | 链式查询，见 §4.3.1；条件也可以写成 lambda，见 §4.3.2（设计稿） |
+| `db.from(table)` | 构造器 | 链式查询，见 §4.3.1；条件也可以写成 lambda，见 §4.3.2（已实现） |
 
 **读用 `query`，写用 `try`**：查询出错通常是 SQL 写错了（bug，该 500 暴露出来），
 写入出错通常是数据冲突（业务，该返回 409 让人重试）。

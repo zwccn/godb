@@ -943,7 +943,7 @@ function renderSiteHome(body, d) {
     w.appendChild(i);
     return { w, i };
   };
-  const fDbs = mkField('可访问的库', (cur.dbs || []).join(', '), '* 或 blog, shop');
+  const fDbs = mkField('可访问的库', (cur.dbs || []).join(', '), '* = 全部库（默认）；也可以写 blog, shop');
   const fDef = mkField('默认库', cur.defaultDB || '', '留空 = 全局默认库');
   // 两个字段铺开：整行均分，不再挤在左半边。标签在上、输入框在下 ——
   // 横排时标签 88px + 短输入框看着局促，竖排一来对齐、二来输入框能自然撑开。

@@ -274,6 +274,11 @@ func collectSiteDBLinks(in *gojs.Interp) map[string]string {
 
 // SaveSiteDB 把库配置写回 db.js（原子写 + 立即刷新缓存）。
 func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
+	// "不限库"统一写成 ["*"]：空列表和通配行为一样，但文件里留个 [] 会让人
+	// 以为"一个库都不让用"，而实际是全开 —— 显式写出来少一层误解。
+	if c.All() {
+		c.DBs = []string{"*"}
+	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -283,7 +288,7 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 	path := SiteDBPath(siteRoot)
 	var b strings.Builder
 	b.WriteString(siteDBMarker + "\n")
-	b.WriteString("// dbs 留空或填 [\"*\"] 表示所有库；defaultDB 是没带 ?db= 时用的库。\n")
+	b.WriteString("// dbs 填 [\"*\"] 或留空 = 所有库（默认）；列出来就只允许这些。defaultDB 是没带 ?db= 时用的库。\n")
 	if len(c.Links) > 0 {
 		b.WriteString("// 别名：脚本里用 db.<别名> 访问指定的库（目标库必须在 dbs 里）。\n")
 		aliases := make([]string, 0, len(c.Links))

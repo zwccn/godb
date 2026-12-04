@@ -86,3 +86,22 @@ func TestSiteDBLinksIgnoredWhenNotFrom(t *testing.T) {
 		t.Fatalf("字符串不该被当成别名：%+v", cfg.Links)
 	}
 }
+
+// "不限库"要显式写成 ["*"]：文件里留 [] 会被误读成"一个库都不让用"。
+func TestSiteDBSaveWritesStarForAll(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveSiteDB(root, SiteDBCfg{}); err != nil {
+		t.Fatalf("写 db.js：%v", err)
+	}
+	b, _ := os.ReadFile(SiteDBPath(root))
+	if !strings.Contains(string(b), `dbs: ["*"]`) {
+		t.Fatalf("空名单应当写成 [\"*\"]：\n%s", b)
+	}
+	cfg, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("读回失败：%v", err)
+	}
+	if !cfg.All() || !cfg.Allows("随便一个库") {
+		t.Fatalf("[] 语义应当是不限库：%+v", cfg)
+	}
+}

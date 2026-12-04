@@ -848,7 +848,7 @@ const deleted = db.delete("topic", { id: 5 });
 ```js
 // <数据目录>/web/blog/db.js
 module.exports = {
-  dbs: ["blog", "shop"],   // 白名单；留空或 ["*"] 表示全部库
+  dbs: ["blog", "shop"],   // 白名单；留空、["*"] 或写 * = 全部库（默认）
   defaultDB: "blog"        // 没带 ?db= 时用哪个库，空 = 全局默认库
 };
 ```

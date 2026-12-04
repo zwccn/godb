@@ -651,13 +651,8 @@ function renderSitesOverview(body) {
 
   const box = el('div', 'jsa-home');
 
-  const head = el('div', 'jsa-home-head');
-  const t = el('div', 'jsa-home-title');
-  t.appendChild(el('div', 'jsa-home-name', '全部站点'));
-  t.appendChild(el('div', 'jsa-home-addr',
-    jsaSites.length + ' 个站点 · 上方统计为所有站点合计，卡片/表内为各站点单独计数'));
-  head.appendChild(t);
-  box.appendChild(head);
+  // 不再放大标题：「站点 · N 个」已经在下面表头里，再写一遍只是占一行。
+  // 「统计是所有站点合计」这句改挂在统计区上方（原来那句还写反了上下位置）。
 
   const wrap = el('div', 'jsa-scripts');
   const hd = el('div', 'jsa-scripts-head');
@@ -1090,6 +1085,9 @@ function renderJSApp(d) {
   kpis.appendChild(kpi('最慢一次', msText(o.maxMs, o.calls), '单个请求'));
   const stat = el('div', 'jsa-stats');
   const trendEl = trendChart(d.trend);
+  // 这块数字是进程级的（所有站点合计），站点页里它是隐藏的。
+  // 原来靠上面的页面副标题交待口径，副标题去掉后挂在这里，离数字最近。
+  stat.appendChild(el('div', 'jsa-stats-cap', '运行统计 · 所有站点合计'));
   stat.appendChild(kpis);
   stat.appendChild(trendEl);
   // 切到别的站点再切回来时要能复原这两块（节点被移走但没销毁）

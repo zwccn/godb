@@ -190,7 +190,9 @@ async function segJsapp(cdp) {
   // 进来先落在「全部站点」：统计是所有站点合计的，不该挂在某个站点下面。
   // 视图默认是卡片，表格要手动切 —— 两条都验，免得改了默认就把表格弄丢。
   const siteOv = await cdp.eval(`(() => ({
-    title: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+    title: (document.querySelector('.jsa-scripts-title') || {}).textContent || '',
+    pageHead: document.querySelectorAll('.jsa-home-name').length,
+    statsCap: (document.querySelector('.jsa-stats-cap') || {}).textContent || '',
     cards: document.querySelectorAll('.jsa-site-cards .jsa-site-card').length,
     cardNames: [...document.querySelectorAll('.jsa-site-card .jsc-name')].map(x => x.textContent),
     cardFacts: [...document.querySelectorAll('.jsa-site-card .jsc-fact-k')].map(x => x.textContent),
@@ -198,9 +200,12 @@ async function segJsapp(cdp) {
     stats: (() => { const s = document.querySelector('.jsa-stats'); return !!s && !s.hidden; })(),
     kpis: document.querySelectorAll('.jsa-kpi').length,
   }))()`);
-  check('站点管理：默认落在「全部站点」，卡片视图列出所有站点',
-    /全部站点/.test(siteOv.title) && siteOv.cards >= 2 && /default/.test(siteOv.cardNames.join(' ')),
+  check('站点管理：默认落在全部站点，卡片视图列出所有站点',
+    /站点/.test(siteOv.title) && siteOv.cards >= 2 && /default/.test(siteOv.cardNames.join(' ')),
     `${siteOv.title} · ${siteOv.cards} 卡 · 视图 ${siteOv.viewOn.join('/')}`);
+  check('站点管理：总览不再有重复的页面大标题，统计口径挂在统计区',
+    siteOv.pageHead === 0 && /所有站点合计/.test(siteOv.statsCap),
+    `${siteOv.pageHead} 个标题 · 「${siteOv.statsCap}」`);
   check('站点管理：默认就是卡片视图，卡片上有脚本/调用/库',
     siteOv.viewOn.includes('卡片视图')
       && ['脚本', '调用', '可访问的库'].every(k => siteOv.cardFacts.includes(k)),

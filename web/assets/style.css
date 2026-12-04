@@ -7336,6 +7336,13 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   flex-direction: column;
   margin: 4px 0 16px;
 }
+/* 统计口径的小标题：比卡片标签再淡一点，只做分组，不抢数字 */
+.jsa-stats-cap {
+  margin: 2px 0 8px;
+  font-size: calc(11px * var(--fs));
+  letter-spacing: .05em;
+  color: var(--text-3);
+}
 .jsa-card {
   padding: 10px 12px;
   background: var(--bg-2);
@@ -8532,6 +8539,9 @@ body[data-nav="off"] .er { left: 0; }
   overflow: hidden;
   background: var(--bg-1);
 }
+/* 总览页没有页面大标题了，这个列表就是第一块：去掉顶部额外留白，
+   免得内容整体往下掉一截、和别的页边距不一致。 */
+.jsa-home > .jsa-scripts:first-child { margin-top: 0; }
 .jsa-scripts-head {
   display: flex;
   align-items: center;

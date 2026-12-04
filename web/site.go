@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"godb/gojs"
+	"godb/config"
 	"godb/site"
 )
 
@@ -47,7 +47,15 @@ func (s *Server) siteRootOf(site string) string {
 	if dr == "" {
 		return ""
 	}
-	return gojs.SiteRoot(dr, site)
+	// 自定义目录（站点配置里的 dir）优先；没配就用 web/<name>。
+	// 配置还没加载时（测试里手搓的 Server）退回默认布局。
+	if s.Config != nil {
+		cfg := s.Config.Get() // SiteByName 是指针方法，得先落到变量上
+		if st, ok := cfg.SiteByName(site); ok {
+			return st.Root(dr)
+		}
+	}
+	return config.SiteRoot(dr, site)
 }
 
 // SiteStaticDir 返回某个站点的静态目录（`<站点根>/wwwroot`）。

@@ -418,6 +418,11 @@ function renderJSAppNav(d, sites) {
     pi.type = 'number';
     pi.placeholder = '端口';
     pi.className = 'jsa-add-in jsa-add-port';
+    const di = document.createElement('input');
+    di.type = 'text';
+    di.placeholder = '内容目录（可选，如 sites/shop）';
+    di.className = 'jsa-add-in';
+    di.title = '相对数据目录；留空就是 web/<站点名>。新建后不再改';
     const ok = el('button', 'btn btn-sm', '创建');
     ok.type = 'button';
     ok.addEventListener('click', async () => {
@@ -431,7 +436,7 @@ function renderJSAppNav(d, sites) {
       ok.disabled = true;
       try {
         const res = await fetch('/api/sites?action=create&name=' + encodeURIComponent(name)
-          + '&port=' + port, { method: 'POST' });
+          + '&port=' + port + '&dir=' + encodeURIComponent(di.value.trim()), { method: 'POST' });
         const dd = await res.json().catch(() => ({}));
         if (dd.error) { toast(dd.error, true); ok.disabled = false; return; }
         toast('站点 ' + name + ' 已创建（默认一个 hello 脚本）');
@@ -441,6 +446,7 @@ function renderJSAppNav(d, sites) {
     });
     form.appendChild(ni);
     form.appendChild(pi);
+    form.appendChild(di);
     form.appendChild(ok);
     box.appendChild(form);
     ni.focus();
@@ -792,6 +798,17 @@ function renderSiteHome(body, d) {
     cPort.appendChild(el('div', 'jsa-card-sub', '改完立刻重开监听 · 主站点端口不在这里改'));
   }
   grid.appendChild(cPort);
+
+  // 内容目录：新建站点时可以指定。这里显示真实路径，免得去 web/<名>/ 找了半天
+  const cDir = el('div', 'jsa-card');
+  cDir.appendChild(el('div', 'jsa-card-k', '内容目录'));
+  const dirV = el('div', 'jsa-card-v jsa-card-path', cur.root || '');
+  dirV.title = cur.root || '';
+  cDir.appendChild(dirV);
+  cDir.appendChild(el('div', 'jsa-card-sub', cur.dir
+    ? '自定义目录（新建时指定；改名不跟着搬）'
+    : '默认布局 · 脚本与 wwwroot 都在 web/' + cur.name + '/'));
+  grid.appendChild(cDir);
 
   // 访问控制：可访问的库 / 默认库 / 远程 / 启用。
   // 这些原来是设置页「站点」页签里的字段 —— 站点既然是 JS 应用这个子系统的

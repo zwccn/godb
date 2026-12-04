@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -11,8 +12,11 @@ import (
 //
 // 站点只有 HTTP 概念：PG 协议仍然是一个端口服务所有库（站点不等于安全隔离）。
 type Site struct {
-	// Name 同时是目录名（<数据目录>/web/<name>/），所以规则和库名一样严。
+	// Name 同时是默认目录名（<数据目录>/web/<name>/），所以规则和库名一样严。
 	Name string `json:"name"`
+	// Dir 是可选的自定义内容目录（相对数据目录）。
+	// 留空 = 默认的 web/<name>/；给了就用这个目录，站点改名时不再跟着搬。
+	Dir  string `json:"dir,omitempty"`
 	Port int    `json:"port"`
 	// Remote 与 Network.HTTPRemote 同义：false 只听回环，true 听 0.0.0.0。
 	Remote bool `json:"remote"`
@@ -37,6 +41,24 @@ func (s Site) EnabledOn() bool { return s.Enabled == nil || *s.Enabled }
 
 // Addr 返回监听地址。
 func (s Site) Addr() string { return listenAddr(s.Port, s.Remote) }
+
+// Root 返回这个站点的内容根目录（脚本 + wwwroot 都在这里面）。
+// 自定义目录只能是数据目录下面的相对路径，校验在 validateSites 里做。
+func (s Site) Root(dataDir string) string {
+	if d := strings.TrimSpace(strings.ReplaceAll(s.Dir, "\\", "/")); d != "" && d != "." {
+		return filepath.Join(dataDir, filepath.FromSlash(d))
+	}
+	return SiteRoot(dataDir, s.Name)
+}
+
+// SiteRoot 是默认布局：<数据目录>/web/<站点名>/。
+// 留在 config 包里，web 和 gojs 都能用同一份定义，不各写一遍。
+func SiteRoot(dataDir, site string) string {
+	if site == "" {
+		site = DefaultSiteName
+	}
+	return filepath.Join(dataDir, "web", site)
+}
 
 // AllowsDB 判断这个站点能不能访问某个库（大小写不敏感）。
 func (s Site) AllowsDB(name string) bool {
@@ -144,8 +166,6 @@ func (c *Config) normalizeSites() {
 	}
 }
 
-
-
 // validateSites 检查站点配置。错误信息都写成"给用户看的一句话"。
 func (c *Config) validateSites() error {
 	if len(c.Sites) == 0 {
@@ -155,6 +175,7 @@ func (c *Config) validateSites() error {
 	}
 	byPort := map[int]string{}
 	byName := map[string]bool{}
+	byDir := map[string]string{}
 	for _, s := range c.Sites {
 		if !siteNameRe.MatchString(s.Name) {
 			return fmt.Errorf("站点名只能用小写字母、数字、下划线，且不能以数字开头：%q", s.Name)
@@ -163,6 +184,15 @@ func (c *Config) validateSites() error {
 			return fmt.Errorf("站点名重复：%s", s.Name)
 		}
 		byName[s.Name] = true
+
+		if err := checkSiteDir(s.Dir); err != nil {
+			return fmt.Errorf("站点 %s 的内容目录：%w", s.Name, err)
+		}
+		dk := siteDirKey(s.Name, s.Dir)
+		if other, dup := byDir[dk]; dup {
+			return fmt.Errorf("站点 %s 和 %s 用了同一个内容目录 %s", other, s.Name, dk)
+		}
+		byDir[dk] = s.Name
 
 		if err := checkPort("站点 "+s.Name+" 的端口", s.Port); err != nil {
 			return err
@@ -201,6 +231,32 @@ func (c *Config) validateSites() error {
 		return fmt.Errorf("mainSite %q 不在 sites 里", c.MainSite)
 	}
 	return nil
+}
+
+// checkSiteDir 只收数据目录内的相对路径：绝对路径和 .. 都不许，
+// 否则一个站点设置页就能让服务读写数据目录之外的文件。
+func checkSiteDir(dir string) error {
+	d := strings.TrimSpace(strings.ReplaceAll(dir, "\\", "/"))
+	if d == "" || d == "." {
+		return nil
+	}
+	if strings.HasPrefix(d, "/") || (len(d) >= 2 && d[1] == ':') {
+		return fmt.Errorf("要写相对数据目录的路径（如 sites/blog），不能是绝对路径")
+	}
+	clean := filepath.ToSlash(filepath.Clean(d))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("不能跳出数据目录（..）")
+	}
+	return nil
+}
+
+// siteDirKey 用于查重：空目录归一到默认布局 web/<name>。
+func siteDirKey(name, dir string) string {
+	d := strings.TrimSpace(strings.ReplaceAll(dir, "\\", "/"))
+	if d == "" || d == "." {
+		return "web/" + name
+	}
+	return strings.TrimSuffix(filepath.ToSlash(filepath.Clean(d)), "/")
 }
 
 // dbNameOK 与 db 包里的库名规则一致（这里单独写一份，免得 config 依赖 db）。

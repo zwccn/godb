@@ -8176,6 +8176,12 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   font-size: calc(15px * var(--fs));
   color: var(--text);
 }
+/* 内容目录是长路径，不能按 15px 的单行样式撑破卡片 */
+.jsa-card-v.jsa-card-path {
+  font-size: calc(11px * var(--fs));
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
 .jsa-card-sub {
   margin-top: 6px;
   font-size: calc(11px * var(--fs));

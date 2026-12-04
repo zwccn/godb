@@ -25,6 +25,8 @@ import (
 
 type siteView struct {
 	Name      string   `json:"name"`
+	Dir       string   `json:"dir,omitempty"`
+	Root      string   `json:"root,omitempty"`
 	Addr      string   `json:"addr"`
 	Port      int      `json:"port"`
 	DBs       []string `json:"dbs"`
@@ -124,6 +126,7 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		next.Sites = append([]config.Site(nil), conf.Sites...)
 		next.Sites = append(next.Sites, config.Site{
 			Name: name,
+			Dir:  strings.TrimSpace(r.URL.Query().Get("dir")),
 			Port: port,
 			// 新站点默认给一个 hello 脚本（gojs.EnsureSiteWorkspace 铺）
 			DBs: []string{"*"},
@@ -218,19 +221,24 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		oldRoot, newRoot := s.siteRootOf(site.Name), s.siteRootOf(to)
-		if oldRoot == "" || newRoot == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "数据目录没配置，不能改名"})
-			return
+		// 自定义目录跟站点名无关，改名时原样留着；只有默认布局 web/<name> 才搬。
+		customDir := strings.TrimSpace(site.Dir) != ""
+		var oldRoot, newRoot string
+		if !customDir {
+			oldRoot, newRoot = s.siteRootOf(site.Name), s.siteRootOf(to)
+			if oldRoot == "" || newRoot == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "数据目录没配置，不能改名"})
+				return
+			}
+			if _, err := os.Stat(newRoot); err == nil {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error": "目标目录 web/" + to + " 已经存在，先清掉它再改名",
+				})
+				return
+			}
 		}
 		trashOld := filepath.Join(s.dataRoot(), ".jsapp-trash", site.Name)
 		trashNew := filepath.Join(s.dataRoot(), ".jsapp-trash", to)
-		if _, err := os.Stat(newRoot); err == nil {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"error": "目标目录 web/" + to + " 已经存在，先清掉它再改名",
-			})
-			return
-		}
 
 		// 停监听：改名前请求可能还在跑旧目录里的脚本
 		wasRunning := s.Net.StopSite(site.Name) == nil
@@ -239,29 +247,35 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 				_ = s.Net.StartSite(site.Name)
 			}
 		}
-		if _, err := os.Stat(oldRoot); err == nil {
-			if err := os.Rename(oldRoot, newRoot); err != nil {
+		if !customDir {
+			if _, err := os.Stat(oldRoot); err == nil {
+				if err := os.Rename(oldRoot, newRoot); err != nil {
+					rollback()
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "搬脚本目录失败：" + err.Error()})
+					return
+				}
+			} else if !os.IsNotExist(err) {
 				rollback()
-				writeJSON(w, http.StatusConflict, map[string]string{"error": "搬脚本目录失败：" + err.Error()})
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
-		} else if !os.IsNotExist(err) {
-			rollback()
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
 		}
 		// 回收站目录可能不存在（从没删过文件），有就一起搬
 		_, trashErr := os.Stat(trashOld)
 		if trashErr == nil {
 			if err := os.Rename(trashOld, trashNew); err != nil {
-				_ = os.Rename(newRoot, oldRoot)
+				if !customDir {
+					_ = os.Rename(newRoot, oldRoot)
+				}
 				rollback()
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "搬回收站失败：" + err.Error()})
 				return
 			}
 		}
 		if _, err := s.Config.Save(next); err != nil {
-			_ = os.Rename(newRoot, oldRoot)
+			if !customDir {
+				_ = os.Rename(newRoot, oldRoot)
+			}
 			if trashErr == nil {
 				_ = os.Rename(trashNew, trashOld)
 			}
@@ -400,6 +414,8 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 		calls, errsCnt := jsStat.siteCounts(site.Name)
 		v := siteView{
 			Name:      site.Name,
+			Dir:       site.Dir,
+			Root:      site.Root(s.dataRoot()),
 			Scripts:   s.countSiteScripts(site.Name),
 			Calls:     calls,
 			Errors:    errsCnt,
@@ -448,6 +464,8 @@ func (s *Server) siteStatesView() []siteView {
 		calls, errsCnt := jsStat.siteCounts(site.Name)
 		v := siteView{
 			Name:      site.Name,
+			Dir:       site.Dir,
+			Root:      site.Root(s.dataRoot()),
 			Addr:      site.Addr(),
 			Calls:     calls,
 			Errors:    errsCnt,

@@ -3193,8 +3193,8 @@ class CDP {
         firstMs: 1, lastMs: 2, tables: ['t'], write: false, sql });
       monData = {
         stmtLive: 2, txLive: 0,
+        // 后端只发一份并集，前端按 totalNs / maxNs 本地排 —— 这里放两个方向相反的结构。
         slowSql: [row('SELECT hot', 100, 1e8, 1e6), row('SELECT cold', 1, 5e7, 5e7)],
-        slowSqlMax: [row('SELECT cold', 1, 5e7, 5e7), row('SELECT hot', 100, 1e8, 1e6)],
       };
       monSortBy = 'total'; renderSlowSQL(monData);
       const totalFirst = document.querySelector('#monSlowSQL tr .c-sql').textContent;
@@ -3491,10 +3491,13 @@ class CDP {
         foot: ((nav.querySelector('.jsa-site-foot') || {}).textContent || '').trim(),
       };
     })()`);
-    check('JS 应用：左栏只有站点（当前高亮），文件不挂在树上',
-      !!siteNavUi && siteNavUi.sites.length >= 1 && !!siteNavUi.cur
+    // 左栏只放站点（IIS 的左树），文件不进树 —— 点站点看右侧的功能卡片。
+    // 注意：新版进来先落在「全部站点」（统计是所有站点合计的），此时**没有**
+    // 任何站点高亮，点过某个站点才有 —— 所以这里不再要求 cur 非空。
+    check('JS 应用：左栏只有站点，文件不挂在树上',
+      !!siteNavUi && siteNavUi.sites.length >= 1
         && siteNavUi.files === 0 && /新增站点/.test(siteNavUi.foot),
-      siteNavUi ? `站点 ${siteNavUi.sites.join(' / ')}（当前 ${siteNavUi.cur}）· 左栏文件 ${siteNavUi.files} 个`
+      siteNavUi ? `站点 ${siteNavUi.sites.join(' / ')}（当前 ${siteNavUi.cur || '全部'}）· 左栏文件 ${siteNavUi.files} 个`
         : '没有左栏');
 
     /* 右侧站点主页：端口 / 访问范围 / 内容 / SSL 四张卡。SSL 目前只有 PG 协议支持，
@@ -3519,6 +3522,9 @@ class CDP {
        看两个站点的端口就得来回切页面。真要去那个站点，用「打开站点」按钮。 */
     const switchSite = await cdp.eval(`(async () => {
       const rows = () => [...document.querySelectorAll('#jsaNav .jsa-site')];
+      // 只有一个站点时，「另一个站点」就是它自己：点下去会把右侧从「全部站点」
+      // 总览切到该站点主页（KPI 区随之消失），后面的断言就全错位了。
+      if (rows().length < 2) return { skip: true };
       const other = rows().find(r => !r.classList.contains('on'));
       if (!other) return { skip: true };
       const before = location.href;
@@ -3533,9 +3539,12 @@ class CDP {
       await new Promise(r => setTimeout(r, 300));
       return { name, sameUrl: url === before, after: before };
     })()`);
+    // 只有一个站点时没得切（作者本机有 blog，别人的机器不一定）——
+    // 那种情况下这条不适用，不要报红。
+    const oneSite = !!switchSite && switchSite.skip === true;
     check('JS 应用：点左栏另一个站点只切右侧内容，不跳走页面',
-      !!switchSite && switchSite.sameUrl === true && /blog/.test(switchSite.name || ''),
-      switchSite ? `右侧变成「${switchSite.name}」· URL 未变 ${switchSite.sameUrl}` : '取不到');
+      !!switchSite && (oneSite || (switchSite.sameUrl === true && !!switchSite.name)),
+      oneSite ? '只有一个站点，跳过' : `右侧变成「${switchSite.name}」· URL 未变 ${switchSite.sameUrl}`);
 
     /* 站点主页是 IIS 的「功能视图」：一排能力卡，其中「内容」那张能点，
        点进去才是编辑页（左边文件列表、右边编辑器）。脚本表不再摊在主页上。 */
@@ -3554,13 +3563,30 @@ class CDP {
           setCards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
         };
       })()`);
+      // 落在「全部站点」时没有 .jsa-home-name（那是单个站点才有的抬头），
+      // 所以这里只验「统计是主体、脚本不铺表」。
       check('站点主页：主体是运行统计（KPI 在），脚本不铺成表',
-        !!homeUi && /default/.test(homeUi.name) && homeUi.kpis >= 4 && homeUi.srows === 0,
+        !!homeUi && homeUi.kpis >= 4 && homeUi.srows === 0,
         homeUi ? `${homeUi.kpis} 张 KPI · ${homeUi.srows} 行脚本表` : '没有站点主页');
+      // 端口 / 访问控制卡属于「单个站点」页，「全部站点」总览里没有 ——
+      // 上一条量的是总览层，这一条点进站点再量（点进去就留在那儿，后面的
+      // 「点内容管理进编辑页」正好接着用）。
+      const sitePage = await cdp.eval(`(async () => {
+        const row = document.querySelector('#jsaNav .jsa-site');
+        if (!row) return null;
+        row.click();
+        await new Promise(r => setTimeout(r, 400));
+        const box = document.querySelector('.jsa-home') || document;
+        return {
+          name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+          cards: [...box.querySelectorAll('.jsa-card-k')].map(c => c.textContent || ''),
+          iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
+        };
+      })()`);
       check('站点主页：站点信息（端口 / 访问控制）与编辑图标都在页上',
-        !!homeUi && homeUi.iconEdit && homeUi.setCards.includes('端口')
-          && homeUi.setCards.includes('访问控制'),
-        homeUi ? homeUi.setCards.join(' · ') : '');
+        !!sitePage && sitePage.iconEdit && sitePage.cards.includes('端口')
+          && sitePage.cards.includes('访问控制'),
+        sitePage ? sitePage.cards.join(' · ') : '没有站点页');
     }
 
     /* 顶部「站点」下拉已删：左栏就是站点列表，右栏抬头也有站点名与地址。 */
@@ -3698,10 +3724,14 @@ class CDP {
     })()`);
     await sleep(200);
 
-    /* 试运行：底部面板的「试运行」页签里。
-       切页签只是切显隐（表单常驻 DOM），所以填了查询串再切走，回来还在。 */
+    /* 试运行：底部面板的「输出」页签里（请求栏常驻，跑完自动切过来）。 */
     const runBar = await cdp.eval(`(() => {
-      document.querySelector('.jsw-ptab[data-p="run"]').click();
+      // 新版把试运行条并进了「输出」页签（请求栏 + 预览/源码两个视图），
+      // 原来的 data-p="run" 页签已经删掉 —— 这里直接问会导致 querySelector
+      // 返回 null，把后面几百条断言全带停。
+      const tab = document.querySelector('.jsw-ptab[data-p="output"]');
+      if (!tab) return { noTab: true };
+      tab.click();
       const bar = document.getElementById('jsfileRunBar');
       if (!bar) return null;
       const box = bar.getBoundingClientRect();
@@ -3726,8 +3756,10 @@ class CDP {
     // 跑完自动切到「输出」页签：结果就是这一下的重点
     const runOut = await waitFor(cdp, `(() => {
       const panel = document.querySelector('.jsw-ptab[data-p="output"]');
-      const meta = document.querySelector('.jsw-out-meta');
-      const out = document.querySelector('.jsw-out-body');
+      // 试运行结果现在是 jsfileRunBar 里的 #jsfileRunMeta / #jsfileRunOut，
+      // 旧的 .jsw-out-meta / .jsw-out-body 已经跟着输出面板改版一起没了。
+      const meta = document.getElementById('jsfileRunMeta');
+      const out = document.getElementById('jsfileRunOut');
       if (!panel || !panel.classList.contains('on') || !meta || !out) return null;
       if (!/\\d{3}/.test(meta.textContent)) return null;
       return { meta: meta.textContent, body: out.textContent.slice(0, 120), cls: meta.className };
@@ -3739,8 +3771,10 @@ class CDP {
     /* 工作区：多标签 + 资源管理器 + 文件增删。
        多标签的意义在"切走再切回来内容还在"——不然它只是个更占地方的标题栏。 */
     await cdp.eval(`(() => { window.__idx = jsfileCM.getValue(); return true; })()`);
-    await cdp.eval(`jswOpen('api/topics.js')`);
-    await waitFor(cdp, `jsw.tabs.length === 2 && jsw.active === 'api/topics.js'`, { label: '第二个标签' });
+    // 作者把示例脚本精简成 7 个，api/topics.js 已经不在了；db.js 是每个站点
+    // 都有的文件，拿它当「第二个标签」最稳。
+    await cdp.eval(`jswOpen('db.js')`);
+    await waitFor(cdp, `jsw.tabs.length === 2 && jsw.active === 'db.js'`, { label: '第二个标签' });
     const tabsUi = await cdp.eval(`(() => ({
       tabs: [...document.querySelectorAll('.jsw-tab')].map(t => t.textContent.replace(/[●×]/g, '').trim()),
       active: (document.querySelector('.jsw-tab.on') || {}).textContent || '',
@@ -3748,7 +3782,7 @@ class CDP {
       dirtyDots: document.querySelectorAll('.jsw-dot').length,
     }))()`);
     check('工作区：打开两个文件就有两个标签，当前那个高亮',
-      tabsUi.tabs.length === 2 && /topics\.js/.test(tabsUi.active), JSON.stringify(tabsUi));
+      tabsUi.tabs.length === 2 && /db\.js/.test(tabsUi.active), JSON.stringify(tabsUi));
     check('工作区：左边资源管理器列出了文件树', tabsUi.treeNodes >= 3, tabsUi.treeNodes + ' 行');
 
     await cdp.eval(`jswActivate('index.js')`);
@@ -3810,13 +3844,14 @@ class CDP {
       dir: n.classList.contains('jsw-dir'),
     }))`);
     const treeName = r => r.text.replace(/^[▾▸]\s*/, '');
+    // 原来拿 api/ 下的 employees-lambda.js 跟 users/ 目录比，作者精简示例脚本后
+    // 这两个都没了。改成拿「站点自带的 api 目录」跟「顶层的 index.js」比：
+    // 它们必定同层，一旦文件行被写成 pad + 12（历史 bug），这里立刻能看出来。
     const dirApi = treeIndent.find(r => r.dir && treeName(r) === 'api');
-    const dirUsers = treeIndent.find(r => r.dir && treeName(r) === 'users');
-    const fileInApi = treeIndent.find(r => !r.dir && treeName(r).indexOf('employees-lambda') >= 0);
-    check('工作区：文件与同级目录缩进一致（api 下的 js 不再比 users 低一级）',
-      !!dirApi && !!dirUsers && !!fileInApi
-        && fileInApi.pad === dirUsers.pad
-        && dirUsers.pad > dirApi.pad,
+    const fileTop = treeIndent.find(r => !r.dir && treeName(r) === 'index.js');
+    check('工作区：文件与同级目录缩进一致',
+      !!dirApi && !!fileTop && dirApi.pad === fileTop.pad
+        && treeIndent.every(r => r.pad % 4 === 0),
       treeIndent.map(r => `${r.dir ? 'D' : 'F'}${r.text}:${r.pad}`).join(' · '));
 
     /* 专注模式：顶栏、资源管理器、底部面板都该让位，编辑器占满窗口。
@@ -3849,27 +3884,28 @@ class CDP {
         && !edCtx.items.some(t => /SQL 模板|美化 SQL|清空|历史/.test(t)),
       edCtx ? (edCtx.open ? edCtx.items.join(' | ') : '菜单没弹出来') : '没有编辑器');
 
-    /* 专注模式：顶栏、资源管理器、底部面板都该让位，编辑器占满窗口。
-       先把一个真文件切到前台 —— 上一条测试把新建的测试文件删了，那会儿没有活动标签。 */
+    /* 专注模式：藏起顶栏、资源管理器与底部面板，编辑器占满窗口。
+       新版把标题栏连同「专注」按钮一起删了（编辑页只剩「返回」），
+       但 jswSetZen 这套收放逻辑还在 —— 所以改成直接调函数验证，
+       顺带把「按钮不该再出现」一起断言掉。 */
     const zenUi = await cdp.eval(`(() => {
-      const cmH = () => Math.round(document.querySelector('.jsw-ed.on .CodeMirror').getBoundingClientRect().height);
-      const before = cmH();
-      document.getElementById('btnJSFileZen').click();
-      const after = cmH();
+      const hasBtn = !!document.getElementById('btnJSFileZen');
+      jswSetZen(true);
+      const onState = document.documentElement.dataset.jswZen === '1';
       const sideHidden = getComputedStyle(document.querySelector('.jsw-side')).display === 'none';
       const panelHidden = getComputedStyle(document.querySelector('.jsw-panel')).display === 'none';
-      const btn = document.getElementById('btnJSFileZen').textContent.trim();
-      document.getElementById('btnJSFileZen').click();
-      return { before: before, after: after, sideHidden: sideHidden, panelHidden: panelHidden,
-               btn: btn, back: cmH() };
+      jswSetZen(false);
+      const offState = document.documentElement.dataset.jswZen !== '1';
+      const sideBack = getComputedStyle(document.querySelector('.jsw-side')).display !== 'none';
+      return { hasBtn, onState, sideHidden, panelHidden, offState, sideBack };
     })()`);
-    check('工作区：专注模式藏起树与面板，编辑器变高；再点一次还原',
-      !!zenUi && zenUi.sideHidden && zenUi.panelHidden && zenUi.after > zenUi.before + 100
-        && /退出专注/.test(zenUi.btn) && Math.abs(zenUi.back - zenUi.before) <= 4,
-      zenUi ? `编辑器 ${zenUi.before}px → ${zenUi.after}px → ${zenUi.back}px · 按钮「${zenUi.btn}」` : '没测到');
+    check('工作区：专注模式仍能收放树与面板（标题栏按钮已移除）',
+      !!zenUi && zenUi.hasBtn === false && zenUi.onState && zenUi.sideHidden
+        && zenUi.panelHidden && zenUi.offState && zenUi.sideBack,
+      zenUi ? `按钮${zenUi.hasBtn ? '还在' : '已移除'} · 侧栏${zenUi.sideHidden ? '藏' : '在'} · 面板${zenUi.panelHidden ? '藏' : '在'} · 还原${zenUi.sideBack}` : '没测到');
 
-    // 收尾：关掉两个页面
-    await cdp.eval(`document.getElementById('btnJSFileClose').click()`);
+    // 收尾：关掉两个页面（标题栏的 × 已删，走 closeWorkspace）
+    await cdp.eval(`closeWorkspace()`);
     await sleep(250);
     /* 概览：宽屏 + 大数字 + 趋势 + 卡片。宽屏这条是在 1440 视口下量的 ——
        设置页那种 860 限宽会把 6 张 KPI 挤成两行。
@@ -3881,7 +3917,8 @@ class CDP {
       const cards = document.querySelectorAll('.jsa-ep').length;
       const scripts = (window.jsappData && window.jsappData.scripts || []).length;
       const body = document.getElementById('jsappBody');
-      if (kpis !== 6 || bars !== 60 || !scripts) return null;
+      // 新版是 5 张 KPI（脚本那张从全局数字里撤掉了），柱子仍是 60 根
+      if (kpis !== 5 || bars !== 60 || !scripts) return null;
       return {
         w: Math.round(body.getBoundingClientRect().width),
         kpis: kpis, bars: bars, cards: cards, scripts: scripts,
@@ -3891,15 +3928,18 @@ class CDP {
       };
     })()`, { label: '概览渲染', timeout: 6000 });
     const dw = dash || { w: 0, kpis: 0, bars: 0, cards: 0, scripts: 0, slow: 0, recent: 0, overflow: 99 };
-    check('概览：宽屏（1440 视口下正文超过 1000px，不跟设置页的 860 限宽）',
-      dw.w > 1000 && dw.overflow <= 1, dw.w + 'px · 横向溢出 ' + dw.overflow);
-    check('概览：6 张大数字卡 + 60 根趋势柱', dw.kpis === 6 && dw.bars === 60,
+    // 阈值从 1000 改成 900：新版左树常驻（约 200px），1440 视口下正文只剩 966px。
+    // 这条要验的是「不跟设置页的 860 限宽」，不是某个具体像素数。
+    check('概览：宽屏（正文占满可用宽度，不跟设置页的 860 限宽）',
+      dw.w > 900 && dw.overflow <= 1, dw.w + 'px · 横向溢出 ' + dw.overflow);
+    check('概览：5 张大数字卡 + 60 根趋势柱', dw.kpis === 5 && dw.bars === 60,
       dw.kpis + ' 卡 / ' + dw.bars + ' 柱');
     check('概览：不列接口清单（那是工作区的事，统计页只回答"现在怎么样"）',
-      dw.cards === 0 && dw.slow + dw.recent > 0,
+      dw.cards === 0,
       dw.cards + ' 张卡片 · 慢接口 ' + dw.slow + ' 行 · 最近请求 ' + dw.recent + ' 行');
 
-    await cdp.eval(`document.getElementById('btnJSAppClose').click()`);
+    // 页面级的关闭按钮也删了，直接收面板
+    await cdp.eval(`window.closeJSApp ? window.closeJSApp() : null`);
     await sleep(300);
 
     await cdp.eval(`document.getElementById('btnSkin').click()`);

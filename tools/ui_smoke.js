@@ -189,6 +189,12 @@ async function segJsapp(cdp) {
 
   // 进来先落在「全部站点」：统计是所有站点合计的，不该挂在某个站点下面。
   // 视图默认是卡片，表格要手动切 —— 两条都验，免得改了默认就把表格弄丢。
+  //
+  // 站点数是本机数据决定的：作者机器上有 default + blog，别人可能只有一个。
+  // 断言必须跟着 /api/sites 走 —— 写死 >= 2 会让单站点环境天天假红，
+  // 红久了就没人看了，那比没有冒烟更糟。
+  const siteCount = await cdp.eval(
+    `fetch('/api/sites').then(r => r.json()).then(d => Math.max(1, (d.sites || []).length))`) || 1;
   const siteOv = await cdp.eval(`(() => ({
     title: (document.querySelector('.jsa-scripts-title') || {}).textContent || '',
     pageHead: document.querySelectorAll('.jsa-home-name').length,
@@ -201,7 +207,7 @@ async function segJsapp(cdp) {
     kpis: document.querySelectorAll('.jsa-kpi').length,
   }))()`);
   check('站点管理：默认落在全部站点，卡片视图列出所有站点',
-    /站点/.test(siteOv.title) && siteOv.cards >= 2 && /default/.test(siteOv.cardNames.join(' ')),
+    /站点/.test(siteOv.title) && siteOv.cards >= siteCount && /default/.test(siteOv.cardNames.join(' ')),
     `${siteOv.title} · ${siteOv.cards} 卡 · 视图 ${siteOv.viewOn.join('/')}`);
   check('站点管理：总览不再有重复的页面大标题，统计口径挂在统计区',
     siteOv.pageHead === 0 && /所有站点合计/.test(siteOv.statsCap),
@@ -224,14 +230,14 @@ async function segJsapp(cdp) {
     numCells: document.querySelectorAll('.jsa-stable-sites .jsa-srow:not(.jsa-shead) .c-num').length,
   }))()`);
   check('站点管理：切表格后按站点分列调用数，卡片收起',
-    siteTbl.on.includes('表格视图') && siteTbl.cards === 0 && siteTbl.rows >= 2
-      && siteTbl.numCols.includes('调用') && siteTbl.numCells >= 2,
+    siteTbl.on.includes('表格视图') && siteTbl.cards === 0 && siteTbl.rows >= siteCount
+      && siteTbl.numCols.includes('调用') && siteTbl.numCells >= siteCount,
     siteTbl.on.join('/') + ' · ' + siteTbl.rows + ' 行 · ' + siteTbl.numCells + ' 格');
   // 切回卡片并记住：下面的点站点仍从卡片进入
   await cdp.eval(`[...document.querySelectorAll('.jsa-view-btn')].find(b => b.title === '卡片视图').click()`);
   await sleep(350);
   check('站点管理：能切回卡片视图',
-    await cdp.eval(`document.querySelectorAll('.jsa-site-cards .jsa-site-card').length >= 2`));
+    await cdp.eval(`document.querySelectorAll('.jsa-site-cards .jsa-site-card').length >= ${siteCount}`));
 
   // 点卡片 → 该站点的配置页（这里不该再出现全局统计）
   await cdp.eval(`document.querySelector('.jsa-site-card').click()`);
@@ -270,7 +276,7 @@ async function segJsapp(cdp) {
     content: (document.querySelector('.jsa-home-name') || {}).textContent || '',
   })`);
   check('站点管理工作台：左边站点列表 + 右边站点内容',
-    siteWk.navShown === true && siteWk.navSites >= 2 && /default/.test(siteWk.content), JSON.stringify(siteWk));
+    siteWk.navShown === true && siteWk.navSites >= siteCount && /default/.test(siteWk.content), JSON.stringify(siteWk));
 
   // 点铅笔 → 编辑页
   await cdp.eval(`document.querySelector('.jsa-editbtn[aria-label="内容管理"]').click()`);
@@ -318,28 +324,33 @@ async function segJsapp(cdp) {
 
   // （链式补全的 UI 验证要真的打开一个文件，openScriptFile 在编辑页已打开时会卡住，
   //   这里不测；逻辑由 gojs-hint 的正则单测 + 手工确认覆盖。）
-  // 切到 blog：右侧要换成 blog 的数据，点「内容」进去也该是 blog 的文件
-  await cdp.eval(`[...document.querySelectorAll('#jsaNav .jsa-site')].find(r => /blog/.test(r.textContent)).click()`);
-  await sleep(400);
-  const bd = await cdp.eval(`(() => ({
-    name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
-    statsHidden: (() => { const el = document.querySelector('.jsa-stats'); return !el || el.hidden; })(),
-    renameBtn: [...document.querySelectorAll('.jsa-home-ops .btn')].some(b => b.textContent === '重命名'),
-  }))()`);
-  check('站点页：副站点提供重命名按钮', bd.renameBtn === true);
-  check('站点页：切到 blog 后不显示全局统计',
-    /blog/.test(bd.name) && bd.statsHidden === true, bd.name + ' · 统计' + (bd.statsHidden ? '隐藏' : '仍在'));
+  // 这一段专门验「副站点」：只有两个及以上站点才有意义。作者本机有 blog，
+  // 别人的机器可能只有 default —— 硬跑会在 find(...) 上抛 undefined.click()
+  // 把后面的段落全带停，所以单站点时整段跳过。
+  if (siteCount >= 2) {
+    // 切到 blog：右侧要换成 blog 的数据，点「内容」进去也该是 blog 的文件
+    await cdp.eval(`[...document.querySelectorAll('#jsaNav .jsa-site')].find(r => /blog/.test(r.textContent)).click()`);
+    await sleep(400);
+    const bd = await cdp.eval(`(() => ({
+      name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
+      statsHidden: (() => { const el = document.querySelector('.jsa-stats'); return !el || el.hidden; })(),
+      renameBtn: [...document.querySelectorAll('.jsa-home-ops .btn')].some(b => b.textContent === '重命名'),
+    }))()`);
+    check('站点页：副站点提供重命名按钮', bd.renameBtn === true);
+    check('站点页：切到 blog 后不显示全局统计',
+      /blog/.test(bd.name) && bd.statsHidden === true, bd.name + ' · 统计' + (bd.statsHidden ? '隐藏' : '仍在'));
 
-  await cdp.eval(`document.querySelector('.jsa-editbtn[aria-label="内容管理"]').click()`);
-  await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
-  await waitFor(cdp,
-    `document.getElementById('jswTree') && document.getElementById('jswTree').textContent.indexOf('who') >= 0`,
-    'blog 的文件树', 6000);
-  const btree = await cdp.eval(`document.getElementById('jswTree') ? document.getElementById('jswTree').textContent : ''`);
-  check('站点主页：点 blog 的内容管理进的是 blog 的文件（带 ?site=）',
-    /who\.js/.test(btree) && !/topics/.test(btree),
-    btree.replace(/\s+/g, ' ').trim().slice(0, 70));
-  await cdp.eval(`document.getElementById('btnJSFileBack').click()`);
+    await cdp.eval(`document.querySelector('.jsa-editbtn[aria-label="内容管理"]').click()`);
+    await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')`, '编辑页', 6000);
+    await waitFor(cdp,
+      `document.getElementById('jswTree') && document.getElementById('jswTree').textContent.indexOf('who') >= 0`,
+      'blog 的文件树', 6000);
+    const btree = await cdp.eval(`document.getElementById('jswTree') ? document.getElementById('jswTree').textContent : ''`);
+    check('站点主页：点 blog 的内容管理进的是 blog 的文件（带 ?site=）',
+      /who\.js/.test(btree) && !/topics/.test(btree),
+      btree.replace(/\s+/g, ' ').trim().slice(0, 70));
+    await cdp.eval(`document.getElementById('btnJSFileBack').click()`);
+  }
   // 顶栏切换：Web 站点是全屏覆盖层，点总览 / 工作台必须能切走
   // （之前 goWork/goOverview 没管它，点了像没反应）
   await cdp.eval(`document.getElementById('btnOverview').click()`);

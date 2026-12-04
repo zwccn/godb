@@ -37,7 +37,7 @@ func siteServer(t *testing.T) (*Server, string) {
 		// 库白名单现在声明在站点自己的 db.js 里，不再放 config.Site。
 		dbcfg := config.SiteDBCfg{}
 		if name == "blog" {
-			dbcfg = config.SiteDBCfg{DBs: []string{"blog"}, DefaultDB: "blog"}
+			dbcfg = config.SiteDBCfg{AllowDBs: []string{"blog"}, DefaultDB: "blog"}
 		}
 		if err := config.SaveSiteDB(root, dbcfg); err != nil {
 			t.Fatalf("准备 %s 的 db.js: %v", name, err)
@@ -227,7 +227,7 @@ func TestConfigSaveSites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读 shop 的 db.js: %v", err)
 	}
-	if len(shopDB.DBs) != 1 || shopDB.DBs[0] != "shop" || shopDB.DefaultDB != "shop" {
+	if len(shopDB.AllowDBs) != 1 || shopDB.AllowDBs[0] != "shop" || shopDB.DefaultDB != "shop" {
 		t.Errorf("shop 的 db.js 不对：%+v", shopDB)
 	}
 

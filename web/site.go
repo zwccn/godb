@@ -118,7 +118,7 @@ func (s *Server) loadSiteDBCfg(r *http.Request) (dbc config.SiteDBCfg, bad bool)
 	dbc, err := config.LoadSiteDB(s.siteRoot(r))
 	if err != nil {
 		log.Printf("[site] %s 的 db.js 无效：%v", s.siteNameFor(r), err)
-		return config.SiteDBCfg{DBs: []string{"<db.js 配置错误>"}}, true
+		return config.SiteDBCfg{AllowDBs: []string{"<db.js 配置错误>"}}, true
 	}
 	return dbc, false
 }
@@ -137,7 +137,7 @@ func (s *Server) siteConfig(r *http.Request) (config SiteConfig, ok bool) {
 	if bad {
 		return SiteConfig{}, false
 	}
-	return SiteConfig{Name: site.Name, DefaultDB: dbc.DefaultDB, DBs: dbc.DBs, Allows: dbc.Allows}, true
+	return SiteConfig{Name: site.Name, DefaultDB: dbc.DefaultDB, AllowDBs: dbc.AllowDBs, Allows: dbc.Allows}, true
 }
 
 // siteDefaultDB 返回站点 db.js 里的默认库（空表示用全局默认库）。
@@ -202,13 +202,13 @@ func (s *Server) siteDBList(r *http.Request) string {
 	if dbc.All() {
 		return "全部"
 	}
-	return strings.Join(dbc.DBs, ", ")
+	return strings.Join(dbc.AllowDBs, ", ")
 }
 
 // SiteConfig 是"当前站点对库的限制"的最小视图（避免 web 到处 import config 细节）。
 type SiteConfig struct {
 	Name      string
 	DefaultDB string
-	DBs       []string
+	AllowDBs  []string
 	Allows    func(string) bool
 }

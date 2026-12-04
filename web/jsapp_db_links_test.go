@@ -18,7 +18,7 @@ func TestJSAppDBLinksAcrossDatabases(t *testing.T) {
 
 	// blog 站点允许两个库，别名 old 指向 godb（主库）。
 	if err := config.SaveSiteDB(blogRoot, config.SiteDBCfg{
-		DBs:       []string{"blog", "godb"},
+		AllowDBs:  []string{"blog", "godb"},
 		DefaultDB: "blog",
 		Links:     map[string]string{"old": "godb"},
 	}); err != nil {
@@ -68,7 +68,7 @@ func TestJSAppDBLinkTxIsolated(t *testing.T) {
 	s, dir := siteServer(t)
 	blogRoot := gojs.SiteRoot(dir, "blog")
 	if err := config.SaveSiteDB(blogRoot, config.SiteDBCfg{
-		DBs:       []string{"blog", "godb"},
+		AllowDBs:  []string{"blog", "godb"},
 		DefaultDB: "blog",
 		Links:     map[string]string{"old": "godb"},
 	}); err != nil {

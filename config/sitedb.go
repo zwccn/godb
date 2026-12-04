@@ -28,11 +28,13 @@ const siteDBMarker = "// db.js —— 本站点的数据库白名单（由控制
 
 // SiteDBCfg 是 db.js 的 module.exports 形状。
 type SiteDBCfg struct {
-	DBs       []string `json:"dbs"`
+	// AllowDBs 是允许访问的库（白名单）；空或 ["*"] 表示全部。
+	// JSON 键叫 allowDbs —— 老文件里的 dbs 仍然认（见 UnmarshalJSON）。
+	AllowDBs  []string `json:"allowDbs"`
 	DefaultDB string   `json:"defaultDB"`
 	// Links 是"脚本里的别名 → 库名"，来自配置顶层的 db1 = from("shop")。
 	//
-	// 别名不改变白名单：目标库必须同时在 dbs 里，否则 Validate 直接报错 ——
+	// 别名不改变白名单：目标库必须同时在 allowDbs 里，否则 Validate 直接报错 ——
 	// "允许访问哪些库"只能有一处定义（见 Sites 设计文档 §4.5）。
 	// 读取时由 parseSiteDB 从解释器的全局变量里收集，写回时按字面量重写。
 	Links map[string]string `json:"links,omitempty"`
@@ -45,14 +47,39 @@ const siteDBLinkKey = "__godb_db"
 // from 在配置文件里的签名：from("库名") → 别名占位对象。
 const siteDBLinkMax = 32
 
+// UnmarshalJSON 让老的 `dbs:` 写法继续可用。
+//
+// 键名改成 allowDbs 是为了说清"这是白名单"（dbs 太像"数据库清单"），但已经
+// 写在别人站点目录里的文件不能一夜失效：读的时候两个键都认，写的时候只写 allowDbs。
+// 两个键同时出现时以 allowDbs 为准 —— 新写法更明确，避免旧键覆盖新值。
+func (c *SiteDBCfg) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		AllowDBs  []string          `json:"allowDbs"`
+		DBs       []string          `json:"dbs"`
+		DefaultDB string            `json:"defaultDB"`
+		Links     map[string]string `json:"links"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if aux.AllowDBs != nil {
+		c.AllowDBs = aux.AllowDBs
+	} else {
+		c.AllowDBs = aux.DBs
+	}
+	c.DefaultDB = aux.DefaultDB
+	c.Links = aux.Links
+	return nil
+}
+
 // Allows 判断这个站点能不能访问某个库（大小写不敏感）。
 // 空列表等价于 ["*"]：没配就是不限，和老行为的 len(DBs)==0 一致。
 func (c SiteDBCfg) Allows(name string) bool {
-	if len(c.DBs) == 0 {
+	if len(c.AllowDBs) == 0 {
 		return true
 	}
 	low := strings.ToLower(strings.TrimSpace(name))
-	for _, d := range c.DBs {
+	for _, d := range c.AllowDBs {
 		d = strings.ToLower(strings.TrimSpace(d))
 		if d == "*" || d == low {
 			return true
@@ -63,10 +90,10 @@ func (c SiteDBCfg) Allows(name string) bool {
 
 // All 表示不限库。
 func (c SiteDBCfg) All() bool {
-	if len(c.DBs) == 0 {
+	if len(c.AllowDBs) == 0 {
 		return true
 	}
-	for _, d := range c.DBs {
+	for _, d := range c.AllowDBs {
 		if strings.TrimSpace(d) == "*" {
 			return true
 		}
@@ -76,16 +103,16 @@ func (c SiteDBCfg) All() bool {
 
 // Validate 校验 db.js 导出的内容。错误文本都带 "db.js"，方便用户直接定位文件。
 func (c SiteDBCfg) Validate() error {
-	for _, d := range c.DBs {
+	for _, d := range c.AllowDBs {
 		s := strings.ToLower(strings.TrimSpace(d))
 		if s == "" {
-			return fmt.Errorf("db.js 的 dbs 里有空库名")
+			return fmt.Errorf("db.js 的 allowDbs 里有空库名")
 		}
 		if s == "*" {
 			continue
 		}
 		if !dbNameOK(s) {
-			return fmt.Errorf("db.js 的 dbs 里有非法库名：%q", d)
+			return fmt.Errorf("db.js 的 allowDbs 里有非法库名：%q", d)
 		}
 	}
 	if def := strings.TrimSpace(c.DefaultDB); def != "" {
@@ -93,7 +120,7 @@ func (c SiteDBCfg) Validate() error {
 			return fmt.Errorf("db.js 的 defaultDB 非法：%q", c.DefaultDB)
 		}
 		if !c.Allows(def) {
-			return fmt.Errorf("db.js 的 defaultDB %q 不在 dbs 允许列表里", c.DefaultDB)
+			return fmt.Errorf("db.js 的 defaultDB %q 不在 allowDbs 允许列表里", c.DefaultDB)
 		}
 	}
 	if len(c.Links) > siteDBLinkMax {
@@ -117,7 +144,7 @@ func (c SiteDBCfg) Validate() error {
 		// 白名单只认 dbs 一处：别名不能绕开它，否则"这个站点能用哪些库"
 		// 就有两个答案了。
 		if !c.Allows(t) {
-			return fmt.Errorf("db.js 的别名 %s 指向 %q，但 dbs 里没有它 —— 先把它加进 dbs", alias, target)
+			return fmt.Errorf("db.js 的别名 %s 指向 %q，但 allowDbs 里没有它 —— 先把它加进 allowDbs", alias, target)
 		}
 	}
 	return nil
@@ -238,7 +265,7 @@ func parseSiteDB(path, src string) (SiteDBCfg, error) {
 	}
 	var cfg SiteDBCfg
 	if err := json.Unmarshal([]byte(s), &cfg); err != nil {
-		return SiteDBCfg{}, fmt.Errorf("db.js 要导出 { dbs: [...], defaultDB: \"...\" }：%w", err)
+		return SiteDBCfg{}, fmt.Errorf("db.js 要导出 { allowDbs: [...], defaultDB: \"...\" }：%w", err)
 	}
 	cfg.Links = collectSiteDBLinks(in)
 	if err := cfg.Validate(); err != nil {
@@ -277,7 +304,7 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 	// "不限库"统一写成 ["*"]：空列表和通配行为一样，但文件里留个 [] 会让人
 	// 以为"一个库都不让用"，而实际是全开 —— 显式写出来少一层误解。
 	if c.All() {
-		c.DBs = []string{"*"}
+		c.AllowDBs = []string{"*"}
 	}
 	if err := c.Validate(); err != nil {
 		return err
@@ -288,9 +315,9 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 	path := SiteDBPath(siteRoot)
 	var b strings.Builder
 	b.WriteString(siteDBMarker + "\n")
-	b.WriteString("// dbs 填 [\"*\"] 或留空 = 所有库（默认）；列出来就只允许这些。defaultDB 是没带 ?db= 时用的库。\n")
+	b.WriteString("// allowDbs 填 [\"*\"] 或留空 = 所有库（默认）；列出来就只允许这些。defaultDB 是没带 ?db= 时用的库。\n")
 	if len(c.Links) > 0 {
-		b.WriteString("// 别名：脚本里用 db.<别名> 访问指定的库（目标库必须在 dbs 里）。\n")
+		b.WriteString("// 别名：脚本里用 db.<别名> 访问指定的库（目标库必须在 allowDbs 里）。\n")
 		aliases := make([]string, 0, len(c.Links))
 		for a := range c.Links {
 			aliases = append(aliases, a)
@@ -302,7 +329,7 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 		b.WriteString("\n")
 	}
 	b.WriteString("module.exports = {\n")
-	b.WriteString("  dbs: " + jsStringArray(c.DBs) + ",\n")
+	b.WriteString("  allowDbs: " + jsStringArray(c.AllowDBs) + ",\n")
 	b.WriteString("  defaultDB: " + strconv.Quote(c.DefaultDB) + "\n")
 	b.WriteString("};\n")
 	// 迁移时站点目录可能还没建（配置先于目录存在），顺手建好。
@@ -368,7 +395,7 @@ func MigrateSiteDBs(dataDir string, sites []Site) (bool, error) {
 	changed := false
 	for i := range sites {
 		s := &sites[i]
-		legacy := SiteDBCfg{DBs: s.DBs, DefaultDB: s.DefaultDB}
+		legacy := SiteDBCfg{AllowDBs: s.DBs, DefaultDB: s.DefaultDB}
 		hadLegacy := len(s.DBs) > 0 || strings.TrimSpace(s.DefaultDB) != ""
 
 		if _, err := os.Stat(SiteDBPath(s.Root(dataDir))); err == nil {
@@ -378,8 +405,8 @@ func MigrateSiteDBs(dataDir string, sites []Site) (bool, error) {
 			}
 		} else if hadLegacy {
 			// ["*"] 是老 Normalize 补的默认，写成空列表（语义相同、更干净）。
-			if legacy.All() && len(legacy.DBs) > 0 {
-				legacy.DBs = nil
+			if legacy.All() && len(legacy.AllowDBs) > 0 {
+				legacy.AllowDBs = nil
 			}
 			if err := SaveSiteDB(s.Root(dataDir), legacy); err != nil {
 				return changed, fmt.Errorf("迁移站点 %s 的库配置：%w", s.Name, err)

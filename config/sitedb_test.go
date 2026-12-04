@@ -15,11 +15,11 @@ func TestSiteDBCfgValidate(t *testing.T) {
 		want string
 	}{
 		{"空配置合法", SiteDBCfg{}, ""},
-		{"通配合法", SiteDBCfg{DBs: []string{"*"}}, ""},
-		{"具体名单合法", SiteDBCfg{DBs: []string{"blog", "shop"}, DefaultDB: "blog"}, ""},
-		{"空库名", SiteDBCfg{DBs: []string{"blog", ""}}, "空库名"},
-		{"库名非法", SiteDBCfg{DBs: []string{"Bad Name"}}, "非法库名"},
-		{"defaultDB 越界", SiteDBCfg{DBs: []string{"blog"}, DefaultDB: "shop"}, "不在 dbs"},
+		{"通配合法", SiteDBCfg{AllowDBs: []string{"*"}}, ""},
+		{"具体名单合法", SiteDBCfg{AllowDBs: []string{"blog", "shop"}, DefaultDB: "blog"}, ""},
+		{"空库名", SiteDBCfg{AllowDBs: []string{"blog", ""}}, "空库名"},
+		{"库名非法", SiteDBCfg{AllowDBs: []string{"Bad Name"}}, "非法库名"},
+		{"defaultDB 越界", SiteDBCfg{AllowDBs: []string{"blog"}, DefaultDB: "shop"}, "不在 allowDbs"},
 		{"defaultDB 非法", SiteDBCfg{DefaultDB: "Bad Name"}, "defaultDB 非法"},
 	}
 	for _, c := range cases {
@@ -46,14 +46,14 @@ func TestSiteDBLoadMissingIsAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("没有 db.js 不该报错：%v", err)
 	}
-	if !cfg.All() || len(cfg.DBs) != 0 || cfg.DefaultDB != "" {
+	if !cfg.All() || len(cfg.AllowDBs) != 0 || cfg.DefaultDB != "" {
 		t.Fatalf("没有 db.js 应当是空配置（不限库），实际 %+v", cfg)
 	}
 }
 
 func TestSiteDBSaveLoadRoundTrip(t *testing.T) {
 	root := t.TempDir()
-	want := SiteDBCfg{DBs: []string{"blog", "shop"}, DefaultDB: "blog"}
+	want := SiteDBCfg{AllowDBs: []string{"blog", "shop"}, DefaultDB: "blog"}
 	if err := SaveSiteDB(root, want); err != nil {
 		t.Fatalf("写 db.js：%v", err)
 	}
@@ -68,7 +68,7 @@ func TestSiteDBSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读 db.js：%v", err)
 	}
-	if len(got.DBs) != 2 || got.DBs[0] != "blog" || got.DBs[1] != "shop" || got.DefaultDB != "blog" {
+	if len(got.AllowDBs) != 2 || got.AllowDBs[0] != "blog" || got.AllowDBs[1] != "shop" || got.DefaultDB != "blog" {
 		t.Fatalf("往返不一致：want %+v got %+v", want, got)
 	}
 }
@@ -77,11 +77,11 @@ func TestSiteDBSaveLoadRoundTrip(t *testing.T) {
 func TestSiteDBCacheInvalidatesOnEdit(t *testing.T) {
 	root := t.TempDir()
 	path := SiteDBPath(root)
-	if err := SaveSiteDB(root, SiteDBCfg{DBs: []string{"blog"}, DefaultDB: "blog"}); err != nil {
+	if err := SaveSiteDB(root, SiteDBCfg{AllowDBs: []string{"blog"}, DefaultDB: "blog"}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := LoadSiteDB(root)
-	if err != nil || len(first.DBs) != 1 {
+	if err != nil || len(first.AllowDBs) != 1 {
 		t.Fatalf("首次加载：%+v %v", first, err)
 	}
 	// 同一秒写完 mtime 可能不变；size 变了（多一个库名）也应触发重读。
@@ -93,7 +93,7 @@ func TestSiteDBCacheInvalidatesOnEdit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("手改后加载：%v", err)
 	}
-	if len(second.DBs) != 2 || second.DefaultDB != "shop" {
+	if len(second.AllowDBs) != 2 || second.DefaultDB != "shop" {
 		t.Fatalf("手改没生效（缓存没失效）：%+v", second)
 	}
 	// mtime 变了但 size 恰好相同的情况也要覆盖。
@@ -102,7 +102,7 @@ func TestSiteDBCacheInvalidatesOnEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	third, err := LoadSiteDB(root)
-	if err != nil || len(third.DBs) != 1 || third.DBs[0] != "a" {
+	if err != nil || len(third.AllowDBs) != 1 || third.AllowDBs[0] != "a" {
 		t.Fatalf("同尺寸改写没生效：%+v %v", third, err)
 	}
 }
@@ -117,7 +117,7 @@ func TestSiteDBAcceptsJSStyle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JS 写法解析失败：%v", err)
 	}
-	if len(cfg.DBs) != 2 || cfg.DefaultDB != "blog" {
+	if len(cfg.AllowDBs) != 2 || cfg.DefaultDB != "blog" {
 		t.Fatalf("JS 写法解析结果不对：%+v", cfg)
 	}
 }
@@ -165,7 +165,7 @@ func TestMigrateSiteDBs(t *testing.T) {
 		if s.Name == "default" && !cfg.All() {
 			t.Errorf("default 站点应当是全部库：%+v", cfg)
 		}
-		if s.Name == "blog" && (len(cfg.DBs) != 2 || cfg.DefaultDB != "blog") {
+		if s.Name == "blog" && (len(cfg.AllowDBs) != 2 || cfg.DefaultDB != "blog") {
 			t.Errorf("blog 站点迁移内容不对：%+v", cfg)
 		}
 	}
@@ -180,7 +180,7 @@ func TestMigrateSiteDBs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := LoadSiteDB(root)
-	if err != nil || len(cfg.DBs) != 1 || cfg.DBs[0] != "custom" {
+	if err != nil || len(cfg.AllowDBs) != 1 || cfg.AllowDBs[0] != "custom" {
 		t.Fatalf("已有的 db.js 被覆盖了：%+v %v", cfg, err)
 	}
 }

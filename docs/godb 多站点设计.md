@@ -54,12 +54,12 @@
 ```js
 // <数据目录>/web/blog/db.js
 module.exports = {
-  dbs: ["blog", "shop"],   // 白名单；留空、["*"] 或写 * = 全部库（默认，新站点即如此）
+  allowDbs: ["blog", "shop"],   // 白名单；留空、["*"] 或写 * = 全部库（默认，新站点即如此）
   defaultDB: "blog"        // 没带 ?db= 时用的库；空 = 全局默认库
 };
 ```
 
-`dbs` 是白名单：物理上有 3 个库、这里只列 2 个，第三个库对这个站点的脚本就不可见。
+`allowDbs` 是白名单：物理上有 3 个库、这里只列 2 个，第三个库对这个站点的脚本就不可见。
 不填、填 `["*"]` 或控制台里写 `*` 都等于**全开**（默认就是全开）；控制台保存时统一写成
 `["*"]`，免得文件里留一个 `[]` 被误读成"一个库都不让用"。
 `db.js` 由控制台「访问控制」卡片维护，也可以直接改文件 —— 手改后下一次请求就生效
@@ -77,7 +77,7 @@ module.exports = {
 db1 = from("shop");     // 不能用 const/let：配置里没有作用域，靠顶层赋值登记
 db2 = from("blog");
 
-module.exports = { dbs: ["blog", "shop"], defaultDB: "blog" };
+module.exports = { allowDbs: ["blog", "shop"], defaultDB: "blog" };
 ```
 
 ```js
@@ -89,7 +89,7 @@ db.name;                                   // 当前库名
 
 | 点 | 规则 |
 |---|---|
-| 白名单 | 别名目标必须已在 `dbs` 里，否则 `db.js` 校验报错（白名单只有一处定义） |
+| 白名单 | 别名目标必须已在 `allowDbs` 里，否则 `db.js` 校验报错（白名单只有一处定义） |
 | 解析 | `web.Server.buildDBObject` 每个库造一个句柄（库 + 会话 + 事务状态），别名惰性解析、只解一次 |
 | 会话 | 同一浏览器 `godb_sid` 不变，各库各一份会话上下文 |
 | 事务 | 每库各自独立，**不能跨库原子提交**（独立 WAL + 表级 2PL）；收尾时逐个回滚忘了关的 |
@@ -112,7 +112,7 @@ db.name;                                   // 当前库名
 
 `currentDB(r)` 的取值顺序改成：
 
-1. `?db=` —— 必须在站点 `db.js` 的 `dbs` 允许列表内，否则 **400**：`站点 blog 不能访问库 shop（允许：blog）`
+1. `?db=` —— 必须在站点 `db.js` 的 `allowDbs` 允许列表内，否则 **400**：`站点 blog 不能访问库 shop（允许：blog）`
 2. cookie `godb_db_<站点名>` —— 只在主站点生效（副站点没有控制台，不认它）
 3. 站点 `db.js` 里的 `defaultDB`
 4. 全局默认库
@@ -145,7 +145,7 @@ db.name;                                   // 当前库名
 | 站点目录不存在 | `站点 blog 的目录不存在：<数据目录>/web/blog（放一个 index.js 即可）` |
 | 端口重复 | `站点 a 和 b 用了同一个端口 8081` |
 | 端口被占 | `站点 blog 的端口 8081 已被占用：listen tcp 127.0.0.1:8081: bind: ...` |
-| `defaultDB` 不在 `dbs` | `db.js 的 defaultDB "shop" 不在 dbs 允许列表里` |
+| `defaultDB` 不在 `allowDbs` | `db.js 的 defaultDB "shop" 不在 allowDbs 允许列表里` |
 | 访问未授权库 | `站点 blog 不能访问库 shop（允许：blog）` |
 | 站点名非法 | `站点名只能用小写字母、数字、下划线，且不能以数字开头：Blog-1` |
 | 非主站点访问控制台 API | 404（日志记一条 `[site:blog] /api/... 403→404`） |

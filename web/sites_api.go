@@ -29,7 +29,7 @@ type siteView struct {
 	Root      string   `json:"root,omitempty"`
 	Addr      string   `json:"addr"`
 	Port      int      `json:"port"`
-	DBs       []string `json:"dbs"`
+	AllowDBs  []string `json:"allowDbs"`
 	DefaultDB string   `json:"defaultDB,omitempty"`
 	Remote    bool     `json:"remote"`
 	Running   bool     `json:"running"`
@@ -334,18 +334,25 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			}
 			// 库配置写进站点自己的 db.js，不再塞进 config.json。
 			// 没传的那个字段保留原值（控制台可能只改其中一个）。
-			if r.URL.Query().Has("dbs") || r.URL.Query().Has("defdb") {
+			// 参数名跟着 db.js 的键叫 allowDbs；老的 dbs= 仍然认，免得
+			// 已经写好的脚本/书签突然失效。
+			hasAllow := r.URL.Query().Has("allowDbs") || r.URL.Query().Has("dbs")
+			if hasAllow || r.URL.Query().Has("defdb") {
 				cur, err := config.LoadSiteDB(st.Root(s.dataRoot()))
 				if err != nil {
 					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "db.js 配置错误：" + err.Error()})
 					return
 				}
-				if r.URL.Query().Has("dbs") {
-					raw := strings.Split(r.URL.Query().Get("dbs"), ",")
-					cur.DBs = make([]string, 0, len(raw))
+				if hasAllow {
+					v := r.URL.Query().Get("allowDbs")
+					if !r.URL.Query().Has("allowDbs") {
+						v = r.URL.Query().Get("dbs")
+					}
+					raw := strings.Split(v, ",")
+					cur.AllowDBs = make([]string, 0, len(raw))
 					for _, d := range raw {
 						if d = strings.TrimSpace(d); d != "" {
-							cur.DBs = append(cur.DBs, d)
+							cur.AllowDBs = append(cur.AllowDBs, d)
 						}
 					}
 				}
@@ -429,7 +436,7 @@ func (s *Server) siteDBView(st config.Site) (dbs []string, defDB string) {
 	if cfg.All() {
 		return []string{"*"}, cfg.DefaultDB
 	}
-	return cfg.DBs, cfg.DefaultDB
+	return cfg.AllowDBs, cfg.DefaultDB
 }
 
 // writeSiteList 把"配置里想要的"和"实际在跑的"合成一张表。
@@ -459,7 +466,7 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 			Errors:    errsCnt,
 			Addr:      site.Addr(),
 			Port:      site.Port,
-			DBs:       dbs,
+			AllowDBs:  dbs,
 			DefaultDB: defDB,
 			Remote:    site.Remote,
 			Enabled:   site.EnabledOn(),
@@ -509,7 +516,7 @@ func (s *Server) siteStatesView() []siteView {
 			Calls:     calls,
 			Errors:    errsCnt,
 			Port:      site.Port,
-			DBs:       dbs,
+			AllowDBs:  dbs,
 			DefaultDB: defDB,
 			Remote:    site.Remote,
 			Enabled:   site.EnabledOn(),

@@ -848,7 +848,7 @@ const deleted = db.delete("topic", { id: 5 });
 ```js
 // <数据目录>/web/blog/db.js
 module.exports = {
-  dbs: ["blog", "shop"],   // 白名单；留空、["*"] 或写 * = 全部库（默认）
+  allowDbs: ["blog", "shop"],   // 白名单；留空、["*"] 或写 * = 全部库（默认）
   defaultDB: "blog"        // 没带 ?db= 时用哪个库，空 = 全局默认库
 };
 ```
@@ -858,6 +858,9 @@ module.exports = {
 打开站点根目录的 `db.js` 编辑保存（它列在文件树里，但「运行」按钮是置灰的——它不是接口脚本），
 下一次请求就生效，不用重启。字符串要用双引号（和脚本同一套限制）。
 配置写错时站点会拒绝执行脚本并写日志，不会退回"不限库"。
+
+> 键名从 `dbs` 改成了 `allowDbs`（说清这是白名单）。老文件里的 `dbs` 仍然能读，
+> 保存时（控制台或 `SaveSiteDB`）会重写成 `allowDbs`，所以不用手改存量配置。
 
 写库相关的东西记得显式带上库：`db.table.employees` 查的是**当前请求选的库**。
 
@@ -870,7 +873,7 @@ db1 = from("shop");          // 固定连 shop 库
 db2 = from("blog");          // 固定连 blog 库
 
 module.exports = {
-  dbs: ["blog", "shop"],     // 别名指向的库必须在这里（白名单只有这一处）
+  allowDbs: ["blog", "shop"],     // 别名指向的库必须在这里（白名单只有这一处）
   defaultDB: "blog"
 };
 ```
@@ -891,7 +894,7 @@ Response.Ok({ n, posts, current: db.name });
 
 - 别名句柄和 `db` 是同一类对象（`query/one/exec/try/insert/insertMany/update/delete/from/table/begin/tx`）。
 - **别名直接写赋值，别加 `const`/`let`**：配置里没有作用域，加了就读不到这个名字。
-- 别名目标必须已经在 `dbs` 里，否则 `db.js` 校验直接报错（fail-closed）。
+- 别名目标必须已经在 `allowDbs` 里，否则 `db.js` 校验直接报错（fail-closed）。
 - 事务各归各的库：`db.db1.begin()` 只锁 shop，**不能跨库原子提交**（各库独立 WAL），
   要么各自 commit，要么各自回滚。忘了提交的写入在脚本结束时会被回滚。
 - 每个库一个会话（同一个浏览器的会话 id 一致），互不串。
@@ -1578,7 +1581,7 @@ URL 与目录的对应关系：
 #### 两条必须知道的
 
 **1. 站点不是安全边界。** PG 端口仍然是一个端口服务所有库；副站点能跑的脚本照样
-读写它被允许的库。`dbs` 只是「这个站点的脚本能碰哪些库」，不是授权体系。
+读写它被允许的库。`allowDbs` 只是「这个站点的脚本能碰哪些库」，不是授权体系。
 
 **2. cookie 按站点分名。** 浏览器**不区分端口** —— `localhost:8080` 和
 `localhost:8081` 共用同一份 cookie。所以会话与「当前库」按站点记名

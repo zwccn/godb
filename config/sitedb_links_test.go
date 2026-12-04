@@ -30,11 +30,11 @@ func TestSiteDBLinksValidate(t *testing.T) {
 		cfg  SiteDBCfg
 		want string
 	}{
-		{"别名合法", SiteDBCfg{DBs: []string{"shop", "blog"}, Links: map[string]string{"db1": "shop"}}, ""},
-		{"目标不在 dbs", SiteDBCfg{DBs: []string{"blog"}, Links: map[string]string{"db1": "shop"}}, "先把它加进 dbs"},
-		{"别名不是标识符", SiteDBCfg{DBs: []string{"blog"}, Links: map[string]string{"db 1": "blog"}}, "不是合法的变量名"},
-		{"别名撞内置", SiteDBCfg{DBs: []string{"blog"}, Links: map[string]string{"table": "blog"}}, "冲突"},
-		{"目标非法", SiteDBCfg{DBs: []string{"*"}, Links: map[string]string{"db1": "Bad Name"}}, "非法库名"},
+		{"别名合法", SiteDBCfg{AllowDBs: []string{"shop", "blog"}, Links: map[string]string{"db1": "shop"}}, ""},
+		{"目标不在 dbs", SiteDBCfg{AllowDBs: []string{"blog"}, Links: map[string]string{"db1": "shop"}}, "先把它加进 allowDbs"},
+		{"别名不是标识符", SiteDBCfg{AllowDBs: []string{"blog"}, Links: map[string]string{"db 1": "blog"}}, "不是合法的变量名"},
+		{"别名撞内置", SiteDBCfg{AllowDBs: []string{"blog"}, Links: map[string]string{"table": "blog"}}, "冲突"},
+		{"目标非法", SiteDBCfg{AllowDBs: []string{"*"}, Links: map[string]string{"db1": "Bad Name"}}, "非法库名"},
 	}
 	for _, c := range cases {
 		err := c.cfg.Validate()
@@ -51,7 +51,7 @@ func TestSiteDBLinksValidate(t *testing.T) {
 func TestSiteDBLinksRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	want := SiteDBCfg{
-		DBs:       []string{"blog", "shop"},
+		AllowDBs:  []string{"blog", "shop"},
 		DefaultDB: "blog",
 		Links:     map[string]string{"db1": "shop", "db2": "blog"},
 	}
@@ -94,7 +94,7 @@ func TestSiteDBSaveWritesStarForAll(t *testing.T) {
 		t.Fatalf("写 db.js：%v", err)
 	}
 	b, _ := os.ReadFile(SiteDBPath(root))
-	if !strings.Contains(string(b), `dbs: ["*"]`) {
+	if !strings.Contains(string(b), `allowDbs: ["*"]`) {
 		t.Fatalf("空名单应当写成 [\"*\"]：\n%s", b)
 	}
 	cfg, err := LoadSiteDB(root)
@@ -103,5 +103,29 @@ func TestSiteDBSaveWritesStarForAll(t *testing.T) {
 	}
 	if !cfg.All() || !cfg.Allows("随便一个库") {
 		t.Fatalf("[] 语义应当是不限库：%+v", cfg)
+	}
+}
+
+// 老写法 dbs: 还要能读（已经写在别人站点目录里的文件不能一夜失效），
+// 但写回去要变成 allowDbs。
+func TestSiteDBAcceptsLegacyDbsKey(t *testing.T) {
+	root := t.TempDir()
+	src := `module.exports = { dbs: ["blog", "shop"], defaultDB: "blog" };` + "\n"
+	if err := os.WriteFile(SiteDBPath(root), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("老键名应当能读：%v", err)
+	}
+	if len(cfg.AllowDBs) != 2 || cfg.AllowDBs[0] != "blog" {
+		t.Fatalf("老键名解析不对：%+v", cfg.AllowDBs)
+	}
+	if err := SaveSiteDB(root, cfg); err != nil {
+		t.Fatalf("写回失败：%v", err)
+	}
+	b, _ := os.ReadFile(SiteDBPath(root))
+	if !strings.Contains(string(b), "allowDbs:") || strings.Contains(string(b), "  dbs:") {
+		t.Fatalf("写回应当只剩 allowDbs：\n%s", b)
 	}
 }

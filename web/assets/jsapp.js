@@ -616,8 +616,8 @@ function jsaSiteCard(site) {
     + ' 次（进程内计数，重启清零）';
   facts.appendChild(calls);
   // 库白名单是站点的关键配置，摆到卡片正面：不用点进去才知道这个站点能碰哪些库
-  const dbText = (site.dbs || []).length
-    ? (site.dbs.length === 1 && site.dbs[0] === '*' ? '全部' : site.dbs.join('、'))
+  const dbText = (site.allowDbs || []).length
+    ? (site.allowDbs.length === 1 && site.allowDbs[0] === '*' ? '全部' : site.allowDbs.join('、'))
     : '全部';
   const dbFact = fact('可访问的库', dbText);
   dbFact.title = '默认库：' + (site.defaultDB || '全局默认');
@@ -943,7 +943,7 @@ function renderSiteHome(body, d) {
     w.appendChild(i);
     return { w, i };
   };
-  const fDbs = mkField('可访问的库', (cur.dbs || []).join(', '), '* = 全部库（默认）；也可以写 blog, shop');
+  const fDbs = mkField('可访问的库', (cur.allowDbs || []).join(', '), '* = 全部库（默认）；也可以写 blog, shop');
   const fDef = mkField('默认库', cur.defaultDB || '', '留空 = 全局默认库');
   // 两个字段铺开：整行均分，不再挤在左半边。标签在上、输入框在下 ——
   // 横排时标签 88px + 短输入框看着局促，竖排一来对齐、二来输入框能自然撑开。
@@ -989,7 +989,7 @@ function renderSiteHome(body, d) {
   saveAcc.type = 'button';
   saveAcc.addEventListener('click', async () => {
     let q = '/api/sites?action=set&name=' + encodeURIComponent(cur.name)
-      + '&dbs=' + encodeURIComponent(fDbs.i.value.replace(/[，、]/g, ','))
+      + '&allowDbs=' + encodeURIComponent(fDbs.i.value.replace(/[，、]/g, ','))
       + '&defdb=' + encodeURIComponent(fDef.i.value.trim())
       + '&remote=' + (rIn.checked ? '1' : '0');
     if (eIn) q += '&enabled=' + (eIn.checked ? '1' : '0');

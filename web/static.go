@@ -2,14 +2,17 @@ package web
 
 import (
 	"errors"
+	"fmt"
+	"html"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
-	"fmt"
-	"net/url"
 )
 
 // errBadPath 表示静态路径里有 ".." / 反斜杠 / NUL 这类越界迹象。
@@ -160,15 +163,21 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.IsDir() {
-		// 目录只认 index.html，不列目录：列目录等于把"这里有什么文件"告诉所有人，
-		// 对一个可能开在公网上的服务不是好默认。
+		// 目录优先 index.html。没有 index 时**只对本机**列目录：
+		// 列目录等于把"这里有什么文件"告诉所有人，对一个可能开在公网上的服务
+		// 不是好默认 —— 但开发时翻静态文件确实需要，所以按来源分开对待。
 		index := filepath.Join(full, "index.html")
-		st, err = os.Stat(index)
-		if err != nil {
-			http.NotFound(w, r)
+		ist, ierr := os.Stat(index)
+		if ierr == nil && !ist.IsDir() {
+			st, full = ist, index
+		} else {
+			if !isLocalRequest(r) {
+				http.NotFound(w, r)
+				return
+			}
+			serveDirListing(w, r, full, rel)
 			return
 		}
-		full = index
 	}
 
 	// 符号链接逃逸：wwwroot/link.png → /etc/passwd 这种，前面两层拦不住
@@ -192,6 +201,109 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	// ServeContent 负责 Content-Length、Range（206）、HEAD 和 304
 	http.ServeContent(w, r, filepath.Base(full), st.ModTime(), f)
+}
+
+// serveDirListing 给本机请求列一个目录（公网请求走不到这里，见调用处）。
+//
+// 只读、只列一层：不做上传、不做搜索、不在服务端拼复杂排序。
+// 文件名全部转义 —— 目录里可能有 `a<b>.html` 这种，直接拼 HTML 就成了 XSS。
+func serveDirListing(w http.ResponseWriter, r *http.Request, dir, rel string) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	base := "/wwwroot/"
+	shown := base
+	if rel != "" {
+		shown = base + strings.TrimPrefix(rel, "/")
+		if !strings.HasSuffix(shown, "/") {
+			shown += "/"
+		}
+	}
+
+	type row struct {
+		name  string
+		href  string
+		size  string
+		isDir bool
+	}
+	var rows []row
+	for _, e := range ents {
+		name := e.Name()
+		if name == "index.html" {
+			continue // 有 index 就不会走到这儿，防御一下
+		}
+		isDir := e.IsDir()
+		href := shown + url.PathEscape(name)
+		if isDir {
+			href += "/"
+		}
+		size := ""
+		if st, err := e.Info(); err == nil && !isDir {
+			size = humanSize(st.Size())
+		}
+		rows = append(rows, row{name: name, href: href, size: size, isDir: isDir})
+	}
+	// 目录在前，然后按名字排
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].isDir != rows[j].isDir {
+			return rows[i].isDir
+		}
+		return rows[i].name < rows[j].name
+	})
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	var b strings.Builder
+	b.WriteString("<!doctype html><meta charset=\"utf-8\">")
+	b.WriteString("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+	b.WriteString("<title>" + html.EscapeString(shown) + "</title>")
+	b.WriteString("<style>body{margin:0;padding:32px 24px;font:14px/1.6 -apple-system,system-ui,sans-serif;background:#14161a;color:#d8dce4}")
+	b.WriteString("h1{font-size:16px;font-weight:500;margin:0 0 16px;color:#fff}")
+	b.WriteString("ul{list-style:none;margin:0;padding:0;max-width:720px}")
+	b.WriteString("li{display:flex;gap:12px;align-items:baseline;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)}")
+	b.WriteString("a{color:#7cb0ff;text-decoration:none}a:hover{text-decoration:underline}")
+	b.WriteString(".s{margin-left:auto;color:#7c8494;font-size:12px;font-variant-numeric:tabular-nums}")
+	b.WriteString(".d{color:#9aa3b2}</style>")
+	b.WriteString("<h1>" + html.EscapeString(shown) + "</h1><ul>")
+
+	if rel != "" {
+		// 上一级：只给 ../ 到根，不要拼成 /wwwroot/../..
+		up := shown
+		up = strings.TrimSuffix(up, "/")
+		up = up[:strings.LastIndex(up, "/")+1]
+		b.WriteString("<li><a class=\"d\" href=\"" + html.EscapeString(up) + "\">../</a></li>")
+	}
+	for _, it := range rows {
+		name := it.name
+		if it.isDir {
+			name += "/"
+		}
+		b.WriteString("<li><a")
+		if it.isDir {
+			b.WriteString(" class=\"d\"")
+		}
+		b.WriteString(" href=\"" + html.EscapeString(it.href) + "\">" + html.EscapeString(name) + "</a>")
+		b.WriteString("<span class=\"s\">" + html.EscapeString(it.size) + "</span></li>")
+	}
+	if len(rows) == 0 {
+		b.WriteString("<li class=\"s\">这个目录是空的</li>")
+	}
+	b.WriteString("</ul>")
+	_, _ = io.WriteString(w, b.String())
+}
+
+// humanSize 只给目录列表用，精确到 KB/MB 够看
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 // checkStaticPath 检查未规范化的相对路径。

@@ -1,13 +1,13 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.17，2026-12-03）** —— 手册里写的 API 全部可运行，M0~M6 已完成。
+> **状态：已实现（v1.18，2026-12-04）** —— 手册里写的 API 全部可运行，M0~M6 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 > 每次改了什么见文末「附录 A · 改动记录」。
 
 ## 一、gojs 是什么
 
-贴在 godb 里的脚本运行时。你把 `.js` 文件放进数据目录的 `web/` 文件夹，它就是一个 HTTP 接口。
+贴在 godb 里的脚本运行时。你把 `.js` 文件放进某个站点目录（`web/<站点>/`）里，它就是一个 HTTP 接口。
 
 **给写过 C 的人看的**：变量、`if`、`for`、函数、返回值 —— 形状几乎一样。没有指针、没有内存管理、没有头文件。
 **给写过 JS 的人看的**：是一门精简过的 JS。**只有一种写法能做一件事**，所以不用纠结"用哪种风格"。
@@ -24,34 +24,40 @@
 
 ```
 <数据目录>/
-  web/                   ← 脚本（跟着库走）
-    index.js             ← /app/index
-    api/
-      employees.js       ← /app/api/employees
-      users/[id].js      ← /app/api/users/42（[id] 是路径参数）
-    lib/
-      util.js            ← 不给 URL，只给 require 用
-    gojs.d.ts            ← 编辑器补全（启动时自动生成）
-  wwwroot/               ← 静态文件（不跟库走，一套页面服务所有库）
-    index.html           ← /wwwroot/
-    css/app.css          ← /wwwroot/css/app.css
-    img/logo.png         ← /wwwroot/img/logo.png
+  web/
+    default/               ← 站点目录（每个站点一套；见 §4.13）
+      index.js             ← /app/index
+      api/
+        employees.js       ← /app/api/employees
+        users/[id].js      ← /app/api/users/42（[id] 是路径参数）
+      lib/
+        util.js            ← 不给 URL，只给 require 用
+      wwwroot/             ← 这个站点的静态文件
+        index.html         ← /
+        css/app.css
+      db.js                ← 库白名单 / 默认库 / 别名（见 §4.5）
+      gojs.d.ts            ← 编辑器补全（启动时自动生成）
+      jsconfig.json        ← 让编辑器把站点目录当 JS 工程
+    blog/                  ← 另一个站点，同结构，跑在它自己的端口上
+  db/<库名>/               ← 非默认库的数据目录（默认库直接放在 <数据目录> 根下）
 ```
 
-两个目录分工不同：**`web/` 是接口，`wwwroot/` 是页面与资源**。
-`web/` 里的文件会被**执行**，`wwwroot/` 里的文件只会被**原样发出去**。
+`web/<站点>/` 是接口，`web/<站点>/wwwroot/` 是页面与资源：
+前者会被**执行**，后者只会被**原样发出去**。
 
 ### 2.2 路由
 
+下表省略站点目录：实际文件都在 `web/<站点>/` 下（主站点是 `web/default/`，见 §4.13）。
+
 | URL | 执行的文件 |
 |---|---|
-| `/app/index` | `web/index.js` |
-| `/app/api/employees` | `web/api/employees.js` |
+| `/app/index` | `web/<站点>/index.js` |
+| `/app/api/employees` | `web/<站点>/api/employees.js` |
 | `/app/api/employees.js` | 同上（多写后缀也行） |
-| `/app/api/users/42` | `web/api/users/[id].js`（`Request.Params.id === "42"`） |
-| `/app/../config.json` | **403**（不许跳出 `web/`） |
+| `/app/api/users/42` | `web/<站点>/api/users/[id].js`（`Request.Params.id === "42"`） |
+| `/app/../config.json` | **403**（不许跳出站点目录） |
 | `/app/nothing` | 404 |
-| `/wwwroot/logo.png` | `<数据目录>/wwwroot/logo.png`（原样返回，不执行） |
+| `/wwwroot/logo.png` | `web/<站点>/wwwroot/logo.png`（原样返回，不执行） |
 
 `/app/*` 只执行脚本；静态文件在 `/wwwroot/*`（见 §4.10）。
 
@@ -64,7 +70,7 @@ SQL 一样能走索引，路由也不用学新规则。
 
 ### 2.3 第一个脚本
 
-`web/index.js`：
+`web/<站点>/index.js`（下文示例都省略站点目录，路径相对站点根）：
 
 ```js
 Response.Text("hello from gojs");
@@ -473,13 +479,18 @@ Response.Write("id,name\n1,张三\n");
 
 ### 4.3 `db`
 
-| 方法 | 返回 | 说明 |
+| 方法 / 属性 | 返回 | 说明 |
 |---|---|---|
 | `db.query(sql, ...params)` | 对象数组 | 查询，占位符是 `?` |
 | `db.one(sql, ...params)` | 对象或 `null` | 只要第一行 |
 | `db.exec(sql, ...params)` | 数字 | 写操作，返回影响行数 |
 | `db.try(sql, ...params)` | `[结果, 错误]` | 不抛错，用返回值判断 |
 | `db.from(table)` | 构造器 | 链式查询，见 §4.3.1；条件也可以写成 lambda，见 §4.3.2（已实现） |
+| `db.table.表名` | 构造器 | 和 `db.from` 等价，只是表名直接当属性（见 §4.3.1） |
+| `db.name` | 字符串 | 当前连的是哪个库（多库脚本写日志/回显用） |
+| `db.dbs` | 对象 | 库名枚举（`db.dbs.blog` → `"blog"`），见 §4.5 |
+| `db.use(库名)` | db 句柄 | 临时取另一个库的句柄，见 §4.5 |
+| `db.begin()` / `db.tx(fn)` | 事务句柄 | 显式事务，见 §4.8 |
 
 **读用 `query`，写用 `try`**：查询出错通常是 SQL 写错了（bug，该 500 暴露出来），
 写入出错通常是数据冲突（业务，该返回 409 让人重试）。
@@ -849,9 +860,13 @@ const deleted = db.delete("topic", { id: 5 });
 // <数据目录>/web/blog/db.js
 module.exports = {
   allowDbs: ["blog", "shop"],   // 白名单；留空、["*"] 或写 * = 全部库（默认）
-  defaultDB: "blog"        // 没带 ?db= 时用哪个库，空 = 全局默认库
+  defaultDB: "blog"             // 可省略：不写 = 全局默认库
 };
 ```
+
+`defaultDB` 只在"没带 `?db=`、浏览器也没切过库"时起作用（优先级：`?db=` →
+cookie → `defaultDB` → 全局默认库）。它和全局默认库一致时**不用写**，
+控制台保存也会自动省略空值。
 
 名单外的库即使物理存在，`?db=库名` 也会返回 400（报错里会写出允许哪些）。
 控制台「站点管理 → 访问控制」的两个输入框就是读写这个文件；也可以直接在编辑器里
@@ -897,14 +912,20 @@ Response.Ok({ n, posts, current: db.name, names: Object.keys(db.dbs) });
 - `db.dbs` 是**库名枚举**（`db.dbs.blog` 的值就是 `"blog"`），只列这个站点
   `allowDbs` 允许、且磁盘上真实存在的库；编辑器里 `db.dbs.` 之后会列出候选，
   所以不用背库名，也不会拼错。要遍历用 `Object.keys(db.dbs)`。
-
 - 别名句柄和 `db` 是同一类对象（`query/one/exec/try/insert/insertMany/update/delete/from/table/begin/tx`）。
 - **别名直接写赋值，别加 `const`/`let`**：配置里没有作用域，加了就读不到这个名字。
+  新站点的 `db.js` 模板里带了一段注释示例（`//   db1 = from("shop");`），
+  去掉行首的 `//` 就是能用的配置。
 - 别名目标必须已经在 `allowDbs` 里，否则 `db.js` 校验直接报错（fail-closed）。
 - 事务各归各的库：`db.db1.begin()` 只锁 shop，**不能跨库原子提交**（各库独立 WAL），
   要么各自 commit，要么各自回滚。忘了提交的写入在脚本结束时会被回滚。
 - 每个库一个会话（同一个浏览器的会话 id 一致），互不串。
 - 编辑器里 `db.db1.` 有方法补全，`db.db1.from("` / `db.db1.table.` 按**那个库**的表名补全。
+
+**同一个库不要开"一读一写两个连接"**：godb 每个库同时只允许一个写事务（库级写锁），
+表锁又是表级 S/X 严格 2PL —— 写事务持着 X 锁时，另一个连接读同一张表只会等到超时。
+`db.use("同一个库")` 拿到的仍是同一个会话，也不是新连接。事务里要读写混用，
+用一个句柄就够（读得到自己未提交的写入）。
 
 > 历史包袱：早期执行侧按 `<库目录>/web` 找脚本，而编辑器看的是 `<数据目录>/web`，
 > 多库时会「编辑器里能看见、访问 404」。现在两边都走站点目录；老布局
@@ -1095,6 +1116,22 @@ Response.Json(rows[0].salary);   // 写错列名，编辑器当场标红
 表变了怎么办：启动时刷新；控制台每次读表结构（打开页面、25 秒一次的心跳）也会
 校验一遍，所以**建完表回编辑器就能看到新列**，不用重启。
 
+### 多库时的补全
+
+补全数据随文件一起下发（`/api/jsapp/file` 的 `hint` / `links` / `linkTables` /
+`linkSchemas`），所以别名和多库不用额外配置：
+
+| 你写到 | 出来的候选 |
+|---|---|
+| `db.` | 方法 + `db.name` / `db.dbs` / `db.use` + `db.js` 里登记的别名（标「库 shop」） |
+| `db.dbs.` | 这个站点能用的库名 |
+| `db.db1.` | 和 `db.` 同一份方法表（别名句柄和 db 同类型） |
+| `db.db1.table.` / `db.db1.from("` | **db1 那个库**的表名（不是默认库的） |
+| `db.db1.from("legacy").where((r) => r.` | db1 那个库里这张表的列 |
+
+同一个表名在两个库都有时按来源分开取列：别名的链记成 `别名:表名`，
+不会拿默认库的列去补别名库的行。
+
 ### 4.9.1 控制台里的「JS 应用」：概览 + 工作区
 
 「更多 → JS 应用」（或 `#jsapp`）是两页：**概览**看"现在怎么样"，**工作区**改代码。
@@ -1219,14 +1256,14 @@ const rows = db.query("select id, name from employees join departments d on d.id
 
 ### 4.10 静态文件（`/wwwroot/*`）
 
-把页面、样式、图片、音视频放进 `<数据目录>/wwwroot/`，就能按路径直接访问 ——
-**不执行、原样发出去**：
+把页面、样式、图片、音视频放进站点的 `web/<站点>/wwwroot/`，就能按路径直接访问 ——
+**不执行、原样发出去**（每个站点的静态文件跟着站点走，见 §4.13）：
 
 ```
-<数据目录>/wwwroot/index.html   →  /wwwroot/
-<数据目录>/wwwroot/css/app.css  →  /wwwroot/css/app.css
-<数据目录>/wwwroot/img/logo.png →  /wwwroot/img/logo.png
-<数据目录>/wwwroot/video/a.mp4  →  /wwwroot/video/a.mp4
+web/default/wwwroot/index.html   →  /wwwroot/
+web/default/wwwroot/css/app.css  →  /wwwroot/css/app.css
+web/default/wwwroot/img/logo.png →  /wwwroot/img/logo.png
+web/default/wwwroot/video/a.mp4  →  /wwwroot/video/a.mp4
 ```
 
 | 行为 | 说明 |
@@ -1884,6 +1921,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举、单库单写锁的限制；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」 |
 | v1.17 | 2026-12-03 | §4.9.1 重写：控制台 JS 应用拆成「概览（宽屏仪表盘）」与「工作区（树 + 多标签 + 问题/输出/试运行）」，补文件增删改与回收站 |
 | v1.16 | 2026-12-02 | 新增 §4.13 多站点（每站点独立端口与脚本树、配置字段、控制台里管、cookie 按站点分名）；§4.5 改写：脚本与静态改为「每站点一套」 |
 | v1.15 | 2026-12-02 | §4.3.2 lambda 条件**已实现**：`where/orWhere/orderBy/select` 收箭头函数、外部变量支持任意表达式、两表 `leftJoin` + `toList`、编辑器按 `db.from` 补列名；报错口径与实现对齐 |

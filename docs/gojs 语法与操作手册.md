@@ -894,18 +894,54 @@ module.exports = {
 ```
 
 ```js
-// api/report.js
-const shop = db.db1;                              // 别名 → 句柄
-const n = shop.from("orders").where((o) => o.paid === true).count();
-const posts = db.db2.from("articles").count();
+// api/report.js —— 一个接口里读两个库
+// 前提：站点 db.js 里登记过别名（allowDbs 里也要有这个库）
+//   old = from("godb");
+const old = db.old;                                  // 固定连 godb 的句柄
 
-// 也可以临时按库名取，不用写配置：
+// 1) 链式：条件 + 排序 + 取前 N + 投影
+const latest = old.from("orders").where((o) => o.paid === true)
+                  .orderBy("id", "desc").limit(5).select("id", "amount").all();
+
+// 2) 表名直接当属性
+const one = old.table.orders.where({ id: 1 }).one();
+
+// 3) 分页：计数和取数用同一份条件（page 返回 rows/total/page/size/pages）
+const p = old.from("orders").where((o) => o.paid === false).page(1, 20);
+
+// 4) 两表 join 也行 —— 但两张表都必须在 old 这个库里
+const joined = old.from("orders", "order_items")
+                   .leftJoin((o, i) => o.id === i.orderId).toList();
+
+// 5) 事务只作用于这个库
+const updated = old.tx((t) => t.update("orders", { paid: true }, { id: 1 }));
+
+// 6) 当前库（默认库）照常用 db.*
+const local = db.from("articles").count();
+
+// 7) 也可以临时按库名取，不用写配置：
 const t = db.use("shop");
 
-// 库名记不住就查枚举：db.dbs 是"能用且真实存在"的库名，值是库名字符串
+// 8) 库名记不住就查枚举：值是库名字符串，可直接喂给 use
 const h = db.use(db.dbs.shop);
-Response.Ok({ n, posts, current: db.name, names: Object.keys(db.dbs) });
+Response.Ok({ latest, one, page: p, joined: joined.length, updated, local,
+              current: db.name, names: Object.keys(db.dbs) });
 ```
+
+| 想做的事 | 支持吗 |
+|---|---|
+| 别名上的链式（`where` / `orWhere` / `orderBy` / `limit` / `select` / `page` / `count` / `exists`） | ✅ 和 `db` 完全一样 |
+| 别名上的 `table.表名`、`query` / `one` / `exec` / `try`、`insert` / `insertMany` / `update` / `delete` | ✅ |
+| 别名上的 `leftJoin` + `toList` | ✅ 但**两张表必须在同一个库**里 |
+| 别名上的事务 `begin()` / `tx(fn)` | ✅ 只锁那个库；不能与另一个库的句柄组成一个原子事务 |
+| 跨库 join（一张表在 A 库、一张在 B 库） | ❌ 分两次查，在脚本里拼 |
+| 跨库原子提交 | ❌ 各库独立 WAL，只能各自 commit / 各自回滚 |
+
+别名写错或目标库不在 `allowDbs` 里时：`db.js` 校验就报错（站点 fail-closed）；
+如果库后来被删了，调用 `db.old.xxx()` 会报
+`打不开库 "godb"：database "godb" does not exist`，不会静默回落到默认库。
+
+> 上面例子里的表名（`orders` / `order_items` / `articles`）按你自己的库改。
 
 要点：
 
@@ -1921,7 +1957,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
-| v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举、单库单写锁的限制；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」 |
+| v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举；补别名上的完整链式示例（where/orderBy/limit/select/page/leftJoin/tx）与「支持/不支持」对照；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」 |
 | v1.17 | 2026-12-03 | §4.9.1 重写：控制台 JS 应用拆成「概览（宽屏仪表盘）」与「工作区（树 + 多标签 + 问题/输出/试运行）」，补文件增删改与回收站 |
 | v1.16 | 2026-12-02 | 新增 §4.13 多站点（每站点独立端口与脚本树、配置字段、控制台里管、cookie 按站点分名）；§4.5 改写：脚本与静态改为「每站点一套」 |
 | v1.15 | 2026-12-02 | §4.3.2 lambda 条件**已实现**：`where/orWhere/orderBy/select` 收箭头函数、外部变量支持任意表达式、两表 `leftJoin` + `toList`、编辑器按 `db.from` 补列名；报错口径与实现对齐 |

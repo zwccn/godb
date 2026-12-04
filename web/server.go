@@ -147,6 +147,7 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/jsapp/new", s.handleJSAppNew)
 	mux.HandleFunc("/api/jsapp/rename", s.handleJSAppRename)
 	mux.HandleFunc("/api/jsapp/delete", s.handleJSAppDelete)
+	mux.HandleFunc("/api/jsapp/trash", s.handleJSAppTrash)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
 	// 站点列表与启停：GET 看状态，POST ?action=start|stop&name=xxx（只允许本机）

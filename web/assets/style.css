@@ -8629,3 +8629,22 @@ body[data-nav="off"] .er { left: 0; }
 #jsfilePanel .jsf-run.static-mode .jsf-run-method,
 #jsfilePanel .jsf-run.static-mode .jsf-run-input,
 #jsfilePanel .jsf-run.static-mode #btnJSFileRun2 { display: none; }
+
+/* 回收站列表 */
+.jsw-trash-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  font-size: calc(11.5px * var(--fs));
+}
+.jsw-trash-when { flex: 0 0 auto; color: var(--text-3); }
+.jsw-trash-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.jsw-trash-row .set-linkbtn { flex: 0 0 auto; }

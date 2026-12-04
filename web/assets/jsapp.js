@@ -1631,13 +1631,13 @@ function jswEnsureBoxes() {
   // 点了运行还要切页签才看得到 —— 一次操作拆成两处，没必要。
   const outputBox = mk();
   outputBox.appendChild(jswRunForm());
-  jswBoxes = { problems: mk(), output: outputBox };
+  jswBoxes = { problems: mk(), output: outputBox, trash: mk() };
   return jswBoxes;
 }
 
 function jswRenderPanel() {
   const boxes = jswEnsureBoxes();
-  for (const k of ['problems', 'output']) {
+  for (const k of ['problems', 'output', 'trash']) {
     boxes[k].classList.toggle('hidden', jsw.panel !== k);
   }
 
@@ -1669,6 +1669,59 @@ function jswRenderPanel() {
   }
 
   // 输出面板里就放着请求栏和结果，切页签不重建 —— 输入框里填的查询串要留住
+
+  // 回收站：切过去才拉（它不在热路径上），每次进来都重新问一遍
+  if (jsw.panel === 'trash') jswRenderTrash(boxes.trash);
+}
+
+/* jswRenderTrash 列当前站点的回收站：删掉的文件都在这儿，能放回去。 */
+async function jswRenderTrash(box) {
+  box.innerHTML = '';
+  let items = [];
+  try {
+    const d = await jsaApi('/api/jsapp/trash?site=' + encodeURIComponent(jswSite || ''));
+    items = (d && d.items) || [];
+  } catch (e) {
+    box.appendChild(el('div', 'jsa-empty', '读不到回收站：' + e.message));
+    return;
+  }
+  const cnt = document.getElementById('jswTrashCount');
+  if (cnt) {
+    cnt.textContent = items.length;
+    cnt.className = 'jsw-pcount' + (items.length ? ' bad' : '');
+  }
+  if (!items.length) {
+    box.appendChild(el('div', 'jsa-empty', '回收站是空的（删除的文件会先进这里，不会真删）'));
+    return;
+  }
+  for (const it of items) {
+    const row = el('div', 'jsw-trash-row');
+    // 20261203-213151 → 12-03 21:31
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(it.at || '');
+    const when = m ? (m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5]) : it.at;
+    row.appendChild(el('span', 'jsw-trash-when', when));
+    row.appendChild(el('span', 'jsw-trash-path', it.path));
+    const back = el('button', 'set-linkbtn', '恢复');
+    back.type = 'button';
+    back.addEventListener('click', async () => {
+      try {
+        const r = await fetch(jsaUrl('/api/jsapp/trash'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'restore', id: it.id }),
+        });
+        const dd = await r.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); return; }
+        toast('已恢复到 ' + (dd.path || it.path));
+        await jswRefresh(false);
+        jswRenderTree();
+        jswRenderTrash(box);
+      } catch (e) { toast('恢复失败：' + e.message, true); }
+    });
+    row.appendChild(back);
+    box.appendChild(row);
+  }
+  box.appendChild(el('div', 'jsa-empty', '恢复会放回原路径；原位置已有同名文件时会拒绝，不会覆盖。'));
 }
 
 let jswRunFormEl = null;

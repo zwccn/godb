@@ -23,6 +23,10 @@ var (
 	// 单独一个错误是为了让 HTTP 层回 403 而不是 404：越界是"你试图访问不该
 	// 访问的地方"，和"文件不存在"性质不同，混在一起会掩盖攻击尝试。
 	ErrForbidden = errors.New("gojs: 路径越界")
+	// ErrAbsPath 表示给了绝对路径。`/etc/passwd` 这种在 URL 语境里是「站点根下的
+	// etc/passwd」，但作为「新建文件」的路径就是用户把磁盘路径填错了 —— 静默
+	// 归一化会在站点里凭空建出一个 etc 目录，所以单独报错，好给一句人话。
+	ErrAbsPath = errors.New("gojs: 路径不能是绝对的")
 	// ErrNotFound 表示脚本文件不存在。
 	ErrNotFound = errors.New("gojs: 脚本不存在")
 )
@@ -163,6 +167,24 @@ func ResolveScript(webRoot, urlPath string) (string, error) {
 	}
 
 	return full, nil
+}
+
+// isAbsPath 认「/ 开头」「\ 开头」和 Windows 盘符。
+//
+// 不用 filepath.IsAbs：在 Windows 上它对 `/etc/passwd` 返回 false（没有盘符），
+// 而这正是最容易被误填进来的一种。
+func isAbsPath(p string) bool {
+	if p == "" {
+		return false
+	}
+	if p[0] == '/' || p[0] == '\\' {
+		return true
+	}
+	if len(p) >= 2 && p[1] == ':' {
+		c := p[0]
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	}
+	return false
 }
 
 // checkRawPath 检查未规范化的路径串。

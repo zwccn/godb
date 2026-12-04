@@ -335,6 +335,12 @@ func ResolveNewFile(webRoot, rel string) (string, error) {
 	if err := checkRawPath(rel); err != nil {
 		return "", err
 	}
+	// 绝对路径在这里一定是填错了：前端传的是「相对站点根」的名字。
+	// 不拦的话 `path.Clean("/"+rel)` 会把前导斜杠吃掉，`/etc/passwd` 变成
+	// 站点根下的 `etc/passwd` 并被真的创建出来。
+	if isAbsPath(rel) {
+		return "", ErrAbsPath
+	}
 	clean := strings.TrimPrefix(path.Clean("/"+rel), "/")
 	if clean == "" || clean == "." {
 		return "", ErrNotFound

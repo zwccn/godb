@@ -246,6 +246,8 @@ func jsPathError(err error) string {
 	switch err {
 	case gojs.ErrForbidden:
 		return "路径不合法（不能带 ..、反斜杠，也不能跑出站点目录）"
+	case gojs.ErrAbsPath:
+		return "路径要相对站点目录，不能是绝对路径（别以 / 或盘符开头）"
 	case gojs.ErrNotFound:
 		return "路径是空的"
 	}

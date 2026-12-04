@@ -209,3 +209,26 @@ func TestWriteDTS(t *testing.T) {
 		t.Error("带标记的旧声明应被刷新成当前版本")
 	}
 }
+
+// 绝对路径不能当成「站点内的相对名字」：`/etc/passwd` 以前会被 Clean 掉前导
+// 斜杠，变成站点根下的 etc/passwd 并被真的建出来 —— 用户填错了盘符路径，
+// 却在站点里多出一个莫名其妙的目录。
+func TestResolveNewFileRejectsAbsPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/etc/passwd", "/index.js", "C:/x.js", "c://x.js", "D:y.js"} {
+		if _, err := ResolveNewFile(root, p); !errors.Is(err, ErrAbsPath) {
+			t.Errorf("%q 应报 ErrAbsPath，实际 %v", p, err)
+		}
+	}
+	// 反斜杠走既有的越界判定，同样是拒绝（提示语不同而已）
+	if _, err := ResolveNewFile(root, `a\b.js`); !errors.Is(err, ErrForbidden) {
+		t.Errorf(`反斜杠应报 ErrForbidden，实际 %v`, err)
+	}
+	// 正常相对路径不受影响
+	if _, err := ResolveNewFile(root, "api/users.js"); err != nil {
+		t.Errorf("正常的相对路径被拒了：%v", err)
+	}
+}

@@ -129,3 +129,31 @@ func TestSiteDBAcceptsLegacyDbsKey(t *testing.T) {
 		t.Fatalf("写回应当只剩 allowDbs：\n%s", b)
 	}
 }
+
+// 空的 defaultDB 不写进文件：留空就是全局默认库，多一行只会让人问"这行干嘛的"。
+func TestSiteDBOmitsEmptyDefaultDB(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveSiteDB(root, SiteDBCfg{AllowDBs: []string{"*"}}); err != nil {
+		t.Fatalf("写 db.js：%v", err)
+	}
+	b, _ := os.ReadFile(SiteDBPath(root))
+	if strings.Contains(string(b), "  defaultDB:") {
+		t.Fatalf("空 defaultDB 不该写出来：\n%s", b)
+	}
+	cfg, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("读回失败：%v", err)
+	}
+	if cfg.DefaultDB != "" || !cfg.All() {
+		t.Fatalf("往返结果不对：%+v", cfg)
+	}
+
+	// 有值时照常写，而且能和 allowDbs 一起被解析
+	if err := SaveSiteDB(root, SiteDBCfg{AllowDBs: []string{"blog"}, DefaultDB: "blog"}); err != nil {
+		t.Fatalf("写 db.js：%v", err)
+	}
+	b, _ = os.ReadFile(SiteDBPath(root))
+	if !strings.Contains(string(b), `defaultDB: "blog"`) {
+		t.Fatalf("有值时应当写出来：\n%s", b)
+	}
+}

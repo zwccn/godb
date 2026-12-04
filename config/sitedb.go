@@ -329,9 +329,13 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 		b.WriteString("\n")
 	}
 	b.WriteString("module.exports = {\n")
-	b.WriteString("  allowDbs: " + jsStringArray(c.AllowDBs) + ",\n")
-	b.WriteString("  defaultDB: " + strconv.Quote(c.DefaultDB) + "\n")
-	b.WriteString("};\n")
+	// defaultDB 只在真有值时写：留空（= 全局默认库）是绝大多数站点的状态，
+	// 每次都写一个 defaultDB: "" 只会让人问"这行是干嘛的、能不能删"。
+	lines := []string{"  allowDbs: " + jsStringArray(c.AllowDBs)}
+	if db := strings.TrimSpace(c.DefaultDB); db != "" {
+		lines = append(lines, "  defaultDB: "+strconv.Quote(db))
+	}
+	b.WriteString(strings.Join(lines, ",\n") + "\n};\n")
 	// 迁移时站点目录可能还没建（配置先于目录存在），顺手建好。
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("建 %s 的目录失败：%w", SiteDBFile, err)

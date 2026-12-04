@@ -184,6 +184,99 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// rename：改站点名。站点名同时是目录名，所以脚本目录和回收站目录要一起搬；
+	// 只改配置的话，旧站点的内容会"消失"在新站点里 —— 比改名失败更难查。
+	if action == "rename" {
+		to := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("to")))
+		if strings.EqualFold(site.Name, conf.MainSite) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "主站点不能改名：它同时是控制台的落点，请在配置文件里改 mainSite 与 sites",
+			})
+			return
+		}
+		if to == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "新站点名不能为空"})
+			return
+		}
+		if _, exists := conf.SiteByName(to); exists {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "已经有站点 " + to + " 了"})
+			return
+		}
+		next := conf
+		next.Sites = append([]config.Site(nil), conf.Sites...)
+		for i := range next.Sites {
+			if strings.EqualFold(next.Sites[i].Name, site.Name) {
+				next.Sites[i].Name = to
+			}
+		}
+		if err := next.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+
+		oldRoot, newRoot := s.siteRootOf(site.Name), s.siteRootOf(to)
+		if oldRoot == "" || newRoot == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "数据目录没配置，不能改名"})
+			return
+		}
+		trashOld := filepath.Join(s.dataRoot(), ".jsapp-trash", site.Name)
+		trashNew := filepath.Join(s.dataRoot(), ".jsapp-trash", to)
+		if _, err := os.Stat(newRoot); err == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error": "目标目录 web/" + to + " 已经存在，先清掉它再改名",
+			})
+			return
+		}
+
+		// 停监听：改名前请求可能还在跑旧目录里的脚本
+		wasRunning := s.Net.StopSite(site.Name) == nil
+		rollback := func() {
+			if wasRunning {
+				_ = s.Net.StartSite(site.Name)
+			}
+		}
+		if _, err := os.Stat(oldRoot); err == nil {
+			if err := os.Rename(oldRoot, newRoot); err != nil {
+				rollback()
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "搬脚本目录失败：" + err.Error()})
+				return
+			}
+		} else if !os.IsNotExist(err) {
+			rollback()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		// 回收站目录可能不存在（从没删过文件），有就一起搬
+		_, trashErr := os.Stat(trashOld)
+		if trashErr == nil {
+			if err := os.Rename(trashOld, trashNew); err != nil {
+				_ = os.Rename(newRoot, oldRoot)
+				rollback()
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "搬回收站失败：" + err.Error()})
+				return
+			}
+		}
+		if _, err := s.Config.Save(next); err != nil {
+			_ = os.Rename(newRoot, oldRoot)
+			if trashErr == nil {
+				_ = os.Rename(trashNew, trashOld)
+			}
+			rollback()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.Net != nil {
+			if err := s.Net.Apply(next.Network); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error": "站点已改名，但监听没起来：" + err.Error(),
+				})
+				return
+			}
+		}
+		s.writeSiteList(w)
+		return
+	}
+
 	// set：改这个站点的端口 / 远程 / 可访问库 / 默认库 / 启用，只动传了的字段。
 	//
 	// 为什么不复用 /api/config 整份提交：那边每个字段都是「整块替换」，

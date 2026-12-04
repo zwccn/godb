@@ -211,6 +211,7 @@ async function segJsapp(cdp) {
       bindNote: (document.querySelector('.jsa-field-note') || {}).textContent || '',
       httpsNote: (document.querySelector('.jsa-note') || {}).textContent || '',
       iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
+      renameBtn: [...document.querySelectorAll('.jsa-home-ops .btn')].some(b => b.textContent === '重命名'),
       srows: document.querySelectorAll('.jsa-home .jsa-srow').length,
       statsHidden: !stat || stat.hidden,
     };
@@ -222,6 +223,7 @@ async function segJsapp(cdp) {
       && !d2.cards.includes('访问范围') && !d2.cards.includes('SSL / HTTPS'),
     d2.cards.join(' · ') + ' | ' + d2.bindNote + ' | ' + d2.httpsNote);
   check('站点页：不铺脚本表、头部有内容管理按钮', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
+  check('站点页：主站点不给重命名（控制台落点由配置文件管）', d2.renameBtn === false);
   check('站点页：不显示全局统计（避免误读成这个站点的调用数）', d2.statsHidden === true);
 
   // 工作台：左栏站点列表 + 右边站点内容
@@ -267,7 +269,9 @@ async function segJsapp(cdp) {
   const bd = await cdp.eval(`(() => ({
     name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
     statsHidden: (() => { const el = document.querySelector('.jsa-stats'); return !el || el.hidden; })(),
+    renameBtn: [...document.querySelectorAll('.jsa-home-ops .btn')].some(b => b.textContent === '重命名'),
   }))()`);
+  check('站点页：副站点提供重命名按钮', bd.renameBtn === true);
   check('站点页：切到 blog 后不显示全局统计',
     /blog/.test(bd.name) && bd.statsHidden === true, bd.name + ' · 统计' + (bd.statsHidden ? '隐藏' : '仍在'));
 

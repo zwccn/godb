@@ -664,6 +664,26 @@ function renderSiteHome(body, d) {
   editBtn.addEventListener('click', () => openWorkspace('', isHome ? '' : cur.name));
   ops.appendChild(editBtn);
 
+  if (!cur.main) {
+    const ren = el('button', 'btn btn-sm', '重命名');
+    ren.type = 'button';
+    ren.title = '改名会一起搬脚本目录和回收站；端口不变';
+    ren.addEventListener('click', async () => {
+      const to = window.prompt('新站点名（小写字母 / 数字 / 下划线）', cur.name);
+      if (!to || to === cur.name) return;
+      ren.disabled = true;
+      try {
+        const res = await fetch('/api/sites?action=rename&name=' + encodeURIComponent(cur.name)
+          + '&to=' + encodeURIComponent(to), { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); ren.disabled = false; return; }
+        toast('站点已改名为 ' + to);
+        jsaSel = to;
+        await jsaReloadSites();
+      } catch (e) { toast('改名失败：' + e.message, true); ren.disabled = false; }
+    });
+    ops.appendChild(ren);
+  }
 
   if (cur.running && String(cur.port) !== String(location.port)) {
     const open = el('button', 'btn btn-sm', '打开站点');

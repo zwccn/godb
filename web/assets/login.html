@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="steel">
+<html lang="zh-CN" data-theme="aurora">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,14 +9,17 @@
      照样能登录进去改配置。样式只留这一屏用得到的。 -->
 <style>
   :root {
-    --bg: #17171f;
-    --panel: #1e1e2e;
-    --border: #313244;
-    --text: #ced2e2;
-    --text-2: #a6adc8;
-    --text-3: #8a8fa3;
-    --accent: #89b4fa;
-    --danger: #f0616d;
+    /* 跟主控制台的默认皮肤（极光）对齐：深蓝底 + 薄荷主色。
+       这里不引 style.css，也不是六套切换，所以直接把这套值抄一份 ——
+       登录页是「app.js 挂了也能进」的兜底页面，不能依赖外部样式表。 */
+    --bg: #0a0e24;
+    --panel: #101636;
+    --border: #262f60;
+    --text: #e8eaff;
+    --text-2: #a4abd6;
+    --text-3: #7b83b2;
+    --accent: #7fe3cc;
+    --danger: #ff7b8e;
     --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
@@ -28,11 +31,12 @@
     background: var(--bg);
     color: var(--text);
     font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-    /* 和主控制台同一套「科技灰」气质：极淡的网格 + 顶边一条光带 */
+    /* 极光的两团光：左上紫蓝天光最亮，右上薄荷更淡 —— 两块一样亮就分不出主次。
+       圆心都在视口外缘，只露出扩散的边缘，免得变成一个看得见的圆。 */
     background-image:
-      linear-gradient(rgba(122, 172, 232, .045) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(122, 172, 232, .045) 1px, transparent 1px);
-    background-size: 28px 28px;
+      radial-gradient(1200px 620px at 18% -8%, rgba(112, 94, 232, .30), transparent 70%),
+      radial-gradient(900px 520px at 92% 2%, rgba(47, 208, 176, .15), transparent 72%);
+    background-repeat: no-repeat;
   }
   .card {
     position: relative;
@@ -48,7 +52,8 @@
     position: absolute;
     left: 0; right: 0; top: -1px;
     height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(96, 168, 248, .6), transparent);
+    /* 紫蓝 → 薄荷，跟极光背景的两团光同色系，卡片像是被同一束光扫过 */
+    background: linear-gradient(90deg, transparent, rgba(112, 94, 232, .65), rgba(47, 208, 176, .55), transparent);
   }
   h1 {
     margin: 0 0 4px;
@@ -64,13 +69,13 @@
     padding: 8px 10px;
     border: 1px solid var(--border);
     border-radius: 7px;
-    background: #14141b;
+    background: #0b1030;
     color: var(--text);
     font: inherit;
     font-family: var(--mono);
     outline: none;
   }
-  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(76, 158, 240, .16); }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(127, 227, 204, .16); }
   button {
     width: 100%;
     margin-top: 4px;
@@ -78,7 +83,7 @@
     border: none;
     border-radius: 7px;
     background: var(--accent);
-    color: #10131a;
+    color: #06231f;
     font: inherit;
     font-weight: 600;
     cursor: pointer;
@@ -88,9 +93,9 @@
   .err {
     margin: 12px 0 0;
     padding: 7px 10px;
-    border: 1px solid rgba(240, 97, 109, .45);
+    border: 1px solid rgba(255, 123, 142, .45);
     border-radius: 6px;
-    background: rgba(240, 97, 109, .1);
+    background: rgba(255, 123, 142, .1);
     color: var(--danger);
     font-size: 12px;
   }

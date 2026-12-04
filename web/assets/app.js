@@ -52,11 +52,12 @@ const txPill = document.getElementById('txPill');
 // 颜色全在 CSS 变量里，这里只负责切 html[data-theme]，并把选择记在本机。
 const THEME_KEY = 'godb.theme';
 // 第一次打开用哪套皮肤。深色是 CSS 里的 :root（不加属性），所以「默认」和
-// 「无属性」不是一回事：选深色会主动清掉属性，首次访问则要先写上 data-theme="steel"。
-const DEFAULT_THEME = 'steel';
-// 顺序即设置页里的展示顺序；默认的那套排第一。
+// 「无属性」不是一回事：选深色会主动清掉属性，首次访问则要先写上 data-theme="aurora"。
+const DEFAULT_THEME = 'aurora';
+// 顺序即设置页里的展示顺序。
 // 深色系三套在前（科技灰 / 深色 / 极光），浅色系三套在后，色点那排看过去是
-// 从暗到亮的一条渐变，比按加入时间乱排好找。
+// 从暗到亮的一条渐变，比按加入时间乱排好找 —— 默认的极光因此留在第三位，
+// 不为了「默认」把它拎到最前面，打断这条渐变。
 const THEME_LIST = [
   { id: 'steel', name: '科技灰' },
   { id: 'dark', name: '深色' },
@@ -193,7 +194,7 @@ document.addEventListener('keydown', ev => {
 });
 // 进入页面时按上次的选择点亮按钮（属性已经由 head 里的内联脚本设好了）。
 // 兜底是 'dark' 而不是 DEFAULT_THEME：属性缺省等于深色（:root 就是那套变量），
-// 首次访问的 'steel' 由内联脚本写上去。
+// 首次访问的 'aurora' 由内联脚本写上去。
 applyTheme(document.documentElement.getAttribute('data-theme') || 'dark', false);
 
 // ---------- 字号 ----------

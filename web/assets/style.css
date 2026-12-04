@@ -8094,12 +8094,14 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 .jsa-site.on { background: var(--hint-active-bg, var(--bg-2)); color: var(--text); }
 .jsa-site-curl {
   flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--text-3);
 }
-.jsa-site-curl.on { background: var(--ok); }
+/* 运行中的点带一圈淡光，在一排文字里第一眼就能定位 */
+.jsa-site-curl.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg, transparent); }
+.jsa-srow .c-time .jsa-site-curl { display: inline-block; margin-right: 7px; vertical-align: 1px; }
 .jsa-site-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jsa-site-pt { flex: 0 0 auto; font-family: var(--mono); font-size: calc(10.5px * var(--fs)); color: var(--text-3); }
 .jsa-site-caret {
@@ -8163,9 +8165,6 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   border-radius: 10px;
   background: var(--bg-1);
 }
-/* 没做的功能压暗一档，但不隐藏：让人知道「这块有，只是还没做」，
-   比整块消失更诚实。 */
-.jsa-card.off { opacity: .62; }
 .jsa-card-k {
   font-size: calc(11px * var(--fs));
   letter-spacing: .05em;
@@ -8211,6 +8210,21 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 /* 字段并排：短内容两个挤一行，长内容自然换行 */
 .jsa-fields { display: flex; flex-wrap: wrap; gap: 0 26px; }
 .jsa-field-row { display: flex; gap: 18px; margin-top: 10px; }
+/* 开关下方的一行注脚：说清这个开关实际绑到哪个地址，
+   替代原来那张独立的「访问范围」卡（和远程访问是同一件事）。 */
+.jsa-field-note {
+  margin-top: 7px;
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--fs));
+  color: var(--text-3);
+}
+/* 站点页的边角说明：不占卡片格，也不用淡成一整块 "暂不支持" */
+.jsa-note {
+  margin-top: 10px;
+  font-size: calc(11px * var(--fs));
+  line-height: 1.5;
+  color: var(--text-3);
+}
 .jsa-check {
   display: flex;
   align-items: center;
@@ -8219,7 +8233,15 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   color: var(--text-2);
   cursor: pointer;
 }
-.jsa-danger { margin-top: 12px; }
+/* 删除收在访问控制卡的最下面：一条分隔线把它和上面的保存动作隔开，
+   颜色用危险色但不上大红按钮，免得整页只有它最扎眼。 */
+.jsa-danger {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.jsa-danger .set-linkbtn { color: var(--danger-text); }
+.jsa-danger .set-linkbtn:hover { color: var(--danger); }
 .jsa-add {
   display: flex;
   flex-direction: column;
@@ -8653,8 +8675,12 @@ body[data-nav="off"] .er { left: 0; }
 }
 .jsw-trash-row .set-linkbtn { flex: 0 0 auto; }
 
-/* 站点页的「访问入口」卡片：两条路各占一行，标签 + 地址 + 说明 */
-.jsa-entry { grid-column: 1 / -1; }
+/* 站点页的「访问入口」卡片：两条路各占一行，标签 + 地址 + 说明。
+   两列宽就够 —— 整行铺满时地址后面空一大片，反而看不出重点。 */
+.jsa-entry { grid-column: span 2; }
+@media (max-width: 720px) {
+  .jsa-entry { grid-column: 1 / -1; }
+}
 .jsa-entry-row {
   display: flex;
   align-items: baseline;
@@ -8668,6 +8694,8 @@ body[data-nav="off"] .er { left: 0; }
   color: var(--text-3);
 }
 .jsa-entry-link {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--accent);
   font-size: calc(12px * var(--fs));
   text-decoration: none;
@@ -8677,6 +8705,8 @@ body[data-nav="off"] .er { left: 0; }
 }
 .jsa-entry-link:hover { text-decoration: underline; }
 .jsa-entry-hint {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: calc(10.5px * var(--fs));
   color: var(--text-3);
   overflow: hidden;

@@ -208,13 +208,19 @@ async function segJsapp(cdp) {
     return {
       name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
       cards: cards.map(c => (c.querySelector('.jsa-card-k') || {}).textContent || ''),
+      bindNote: (document.querySelector('.jsa-field-note') || {}).textContent || '',
+      httpsNote: (document.querySelector('.jsa-note') || {}).textContent || '',
       iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
       srows: document.querySelectorAll('.jsa-home .jsa-srow').length,
       statsHidden: !stat || stat.hidden,
     };
   })()`);
-  check('站点页：设置区里有 端口/访问范围/SSL',
-    ['端口', '访问范围', 'SSL / HTTPS'].every(k => d2.cards.includes(k)), d2.cards.join(' · '));
+  // 访问范围并进「远程访问」开关注脚，SSL 缩成一行说明：都不再单独占卡
+  check('站点页：端口/访问控制卡 + 监听注脚 + HTTPS 说明',
+    ['端口', '访问控制'].every(k => d2.cards.includes(k))
+      && d2.bindNote.includes('监听') && d2.httpsNote.includes('HTTPS')
+      && !d2.cards.includes('访问范围') && !d2.cards.includes('SSL / HTTPS'),
+    d2.cards.join(' · ') + ' | ' + d2.bindNote + ' | ' + d2.httpsNote);
   check('站点页：不铺脚本表、头部有内容管理按钮', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
   check('站点页：不显示全局统计（避免误读成这个站点的调用数）', d2.statsHidden === true);
 

@@ -586,7 +586,10 @@ function renderSitesOverview(body) {
     row.appendChild(el('div', 'c-name', site.name + (site.main ? ' · 控制台' : '')));
     row.appendChild(el('div', 'c-url', site.addr || ''));
     row.appendChild(el('div', 'c-size', String(site.scripts || 0)));
-    row.appendChild(el('div', 'c-time', site.running ? '运行中' : '未运行'));
+    const status = el('div', 'c-time');
+    status.appendChild(el('i', 'jsa-site-curl' + (site.running ? ' on' : '')));
+    status.appendChild(document.createTextNode(site.running ? '运行中' : '未运行'));
+    row.appendChild(status);
     // 直达内容管理：概览页看着像"只能看"，其实最常做的事是去改这个站点的文件。
     // stopPropagation 是必须的 —— 行本身的点击是"切到这个站点"。
     const ops = el('div', 'c-ops');
@@ -700,6 +703,7 @@ function renderSiteHome(body, d) {
   entry.appendChild(el('div', 'jsa-card-k', '访问入口'));
   const entryRow = (tag, href, hint) => {
     const row = el('div', 'jsa-entry-row');
+    row.title = tag + '：' + hint;
     row.appendChild(el('span', 'jsa-entry-tag', tag));
     const a = document.createElement('a');
     a.href = href;
@@ -803,6 +807,11 @@ function renderSiteHome(body, d) {
     swRow.appendChild(eLab);
   }
   cAcc.appendChild(swRow);
+  // 「访问范围」原来另有一张卡，和这个复选框说的是同一件事（remote=true 就是
+  // 0.0.0.0）。两处显示、一处能改，改完还得猜另一处跟没跟着变 —— 直接并到开关下面，
+  // 监听地址就是开关的实时注脚。
+  cAcc.appendChild(el('div', 'jsa-field-note',
+    cur.remote ? '监听 0.0.0.0 —— 局域网可访问' : '监听 127.0.0.1 —— 只有本机能连'));
 
   const saveAcc = el('button', 'btn btn-sm', '保存访问控制');
   saveAcc.type = 'button';
@@ -823,35 +832,20 @@ function renderSiteHome(body, d) {
   });
   cAcc.appendChild(saveAcc);
 
-  // 访问范围
-  const cNet = el('div', 'jsa-card');
-  cNet.appendChild(el('div', 'jsa-card-k', '访问范围'));
-  cNet.appendChild(el('div', 'jsa-card-v', cur.remote ? '所有网卡' : '仅本机'));
-  cNet.appendChild(el('div', 'jsa-card-sub',
-    cur.remote ? '0.0.0.0 —— 局域网可访问' : '127.0.0.1 —— 只有本机能连'));
-  grid.appendChild(cNet);
-
-
-  // SSL
-  const cSSL = el('div', 'jsa-card off');
-  cSSL.appendChild(el('div', 'jsa-card-k', 'SSL / HTTPS'));
-  cSSL.appendChild(el('div', 'jsa-card-v', '暂不支持'));
-  cSSL.appendChild(el('div', 'jsa-card-sub',
-    '目前只有 PostgreSQL 协议支持 TLS；HTTP 站点的证书与监听还没做'));
-  grid.appendChild(cSSL);
-  // 访问控制占整行，放最后：放中间会把「访问范围 / 内容 / SSL」挤到下一行，
-  // 第一行只剩一个窄窄的「端口」卡，右边空一大块。
+  // 访问控制占整行，放最后：放中间会把「端口 / 内容」挤到下一行。
   grid.appendChild(cAcc);
 
-  // 端口 / 访问范围 / SSL / 访问控制：配一次就不动，收在齿轮后面，不占主页视线。
-  // 副站点没有运行统计可看（计数是进程级的），主页会空得只剩一句说明 ——
-  // 那种情况下把站点信息直接铺开，别让人对着空白猜。
-  /* 站点信息（端口 / 访问范围 / SSL / 访问控制）两个站点一样铺开。
+  /* 站点信息两处铺开：入口 / 端口 / 访问控制。
      曾经主站点把它收在齿轮后面、副站点直接铺开，结果同一个页面在两种站点
      下长得完全不同 —— 一致性比「刚好塞满」重要。 */
   box.appendChild(grid);
 
-  // 删除是危险动作，单独一条，离普通配置远一点。
+  // SSL 只占一整张卡的话，那一格既不能点也没内容，看起来像页面没加载完。
+  // 改成卡片下方的一行小字：不隐藏（确实没有），也不再骗人像个功能入口。
+  box.appendChild(el('div', 'jsa-note',
+    'HTTPS 暂不支持：目前只有 PostgreSQL 协议支持 TLS，HTTP 站点的证书与监听还没做。'));
+
+  // 删除是危险动作：贴着访问控制卡底部用分隔线隔开。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。
   if (!cur.main) {
     const danger = el('div', 'jsa-danger');
@@ -872,7 +866,9 @@ function renderSiteHome(body, d) {
       } catch (e) { toast('删除失败：' + e.message, true); }
     });
     danger.appendChild(del);
-    box.appendChild(danger);
+    // 放在访问控制卡的最下面，用一条线隔开：危险操作靠着自己那一组配置，
+    // 不用滚到页面最底下才看见，也不会和上面的开关混在一起。
+    cAcc.appendChild(danger);
   }
 
   body.insertBefore(box, body.firstChild);

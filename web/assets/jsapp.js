@@ -676,7 +676,40 @@ function renderSiteHome(body, d) {
   box.appendChild(head);
 
 
+  /* 访问入口：一个端口底下住着两套东西，页面只写个地址的话，
+     改 html 的人会以为自己在改接口，反之亦然。这里把两条路摊开写：
+       /        静态首页（wwwroot/index.html，浏览器直接渲染）
+       /app/... 服务端脚本（goja 执行） */
+  const base = location.protocol + '//' + (cur.addr || '');
+  const hasIndexHtml = (d.statics || []).some((x) => /(^|\/)wwwroot\/index\.html?$/i.test(x.path));
+  const hasIndexJs = (d.scripts || []).some((x) => x.path === 'index.js');
+  const entry = el('div', 'jsa-card jsa-entry');
+  entry.appendChild(el('div', 'jsa-card-k', '访问入口'));
+  const entryRow = (tag, href, hint) => {
+    const row = el('div', 'jsa-entry-row');
+    row.appendChild(el('span', 'jsa-entry-tag', tag));
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.className = 'jsa-entry-link';
+    a.textContent = href.replace(/^https?:\/\//, '');
+    row.appendChild(a);
+    row.appendChild(el('span', 'jsa-entry-hint', hint));
+    entry.appendChild(row);
+  };
+  if (hasIndexHtml) {
+    entryRow('首页', base + '/', '静态 · wwwroot/index.html（浏览器渲染）');
+  }
+  if (hasIndexJs) {
+    entryRow('脚本', base + '/app/index', '服务端 · index.js（goja 执行）');
+  }
+  if (!hasIndexHtml && !hasIndexJs) {
+    entry.appendChild(el('div', 'jsa-card-sub', '还没有入口文件：新建 wwwroot/index.html（静态页）或 index.js（脚本）'));
+  }
+
   const grid = el('div', 'jsa-home-grid');
+  grid.appendChild(entry);
 
   // 端口
   const cPort = el('div', 'jsa-card');

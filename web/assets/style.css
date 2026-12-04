@@ -8648,3 +8648,34 @@ body[data-nav="off"] .er { left: 0; }
   color: var(--text-2);
 }
 .jsw-trash-row .set-linkbtn { flex: 0 0 auto; }
+
+/* 站点页的「访问入口」卡片：两条路各占一行，标签 + 地址 + 说明 */
+.jsa-entry { grid-column: 1 / -1; }
+.jsa-entry-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  min-width: 0;
+}
+.jsa-entry-tag {
+  flex: 0 0 34px;
+  font-size: calc(10.5px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-entry-link {
+  color: var(--accent);
+  font-size: calc(12px * var(--fs));
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jsa-entry-link:hover { text-decoration: underline; }
+.jsa-entry-hint {
+  font-size: calc(10.5px * var(--fs));
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

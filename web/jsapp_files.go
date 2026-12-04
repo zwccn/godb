@@ -237,7 +237,45 @@ func jsPathError(err error) string {
 // 三行注释 + 一句能跑的响应，改起来有落点。
 func newScriptTemplate(rel string) string {
 	rel = filepath.ToSlash(strings.TrimPrefix(rel, "/"))
-	if !strings.HasSuffix(strings.ToLower(rel), ".js") {
+	lower := strings.ToLower(rel)
+
+	if lower == "wwwroot/index.html" || lower == "wwwroot/index.htm" {
+		// 首页模板单独一份：它会被 / 直接回退到，写清这点省得每次查
+		return "<!doctype html>\n" +
+			"<html lang=\"zh-CN\">\n" +
+			"<head>\n" +
+			"<meta charset=\"utf-8\">\n" +
+			"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" +
+			"<title>首页</title>\n" +
+			"</head>\n" +
+			"<body>\n" +
+			"<h1>站点已经起来了</h1>\n" +
+			"<!-- 这个文件在 wwwroot/ 下：访问 / 或 /wwwroot/index.html 都会看到它 -->\n" +
+			"</body>\n" +
+			"</html>\n"
+	}
+
+	switch {
+	case strings.HasSuffix(lower, ".html"), strings.HasSuffix(lower, ".htm"):
+		// 静态页：给骨架，不然点开是一屏白，还得自己想 doctype 怎么写
+		return "<!doctype html>\n" +
+			"<html lang=\"zh-CN\">\n" +
+			"<head>\n" +
+			"<meta charset=\"utf-8\">\n" +
+			"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" +
+			"<title>新页面</title>\n" +
+			"</head>\n" +
+			"<body>\n" +
+			"\n" +
+			"</body>\n" +
+			"</html>\n"
+	case strings.HasSuffix(lower, ".css"):
+		return "/* /" + rel + " */\n\n"
+	case strings.HasSuffix(lower, ".json"):
+		return "{}\n"
+	}
+
+	if !strings.HasSuffix(lower, ".js") {
 		return ""
 	}
 	url := "/app/" + strings.TrimSuffix(rel, ".js")

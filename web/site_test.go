@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,4 +310,53 @@ func TestSiteDBAllowListOnCookie(t *testing.T) {
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("cookie 里指向不允许的库应当 403，实际 %d %q", rr.Code, rr.Body.String())
 	}
+}
+
+// 编辑器的补全表必须按脚本实际运行的库给，不能用主库（s.DB）的表。
+// 以前 blog 站点从主站打开文件时，补全会给 default 库的 articles/employees，
+// 用户照着写上 `db.table.articles.count()`，运行时 blog 库没有这张表 → null。
+func TestJSAppFileTablesFollowSiteDB(t *testing.T) {
+	s, _ := siteServer(t)
+
+	// 只在主库建表；blog 库保持空。
+	sess := s.DB.Session("site-db-hint")
+	if _, err := s.DB.Exec(sess, `create table main_only_hint (id serial primary key, name text)`); err != nil {
+		t.Fatalf("建表: %v", err)
+	}
+
+	fileReq := func(site, path string) []string {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/jsapp/file?path="+url.QueryEscape(path)+"&site="+site, nil)
+		req.RemoteAddr = "127.0.0.1:5000"
+		rr := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s 打开文件 %s: %d %q", site, path, rr.Code, rr.Body.String())
+		}
+		var v struct {
+			Tables []string `json:"tables"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &v); err != nil {
+			t.Fatalf("解析失败: %v", err)
+		}
+		return v.Tables
+	}
+
+	mainTables := fileReq("default", "api/who.js")
+	if !containsStr(mainTables, "main_only_hint") {
+		t.Errorf("主站点应看到主库的表，实际 %v", mainTables)
+	}
+	blogTables := fileReq("blog", "api/who.js")
+	if containsStr(blogTables, "main_only_hint") {
+		t.Errorf("blog 站点不该看到主库的表（照着写会报 null），实际 %v", blogTables)
+	}
+}
+
+func containsStr(list []string, want string) bool {
+	for _, x := range list {
+		if x == want {
+			return true
+		}
+	}
+	return false
 }

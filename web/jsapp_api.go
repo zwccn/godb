@@ -12,6 +12,7 @@ import (
 
 	"godb/db"
 	"godb/gojs"
+	"godb/site"
 )
 
 // 「JS 应用」页的后端：脚本清单 + 运行统计。
@@ -408,7 +409,7 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 
 	// 注解在语法错误时也要解析：用户常常先写注解和声明、再补函数体，
 	// 这时候没有列名补全等于没法往下写。
-	view.Vars, view.Tables, view.Schemas = s.buildVars(view.Path, view.Content)
+	view.Vars, view.Tables, view.Schemas = s.buildVars(r, view.Path, view.Content)
 	view.Chains = chainTables(view.Content)
 
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
@@ -488,11 +489,22 @@ type jsappVar struct {
 // buildVars 汇总"变量 → 行形状"：先放注解，再补 SQL 推断出来的空缺。
 //
 // 注解优先：用户写了注解就是明说了，不该被我们的推断覆盖（哪怕推断看起来更细）。
-func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string, map[string][]jsappColumn) {
-	if s.DB == nil {
+//
+// 库必须按**这次请求**解析，不能用 s.DB（主库）：副站点脚本跑在自己配的默认库上，
+// 而编辑器是从主站点打开的。以前拿主库的表下发，blog 站点会看到 default 的
+// articles、employees，照着补全写完运行就报「不能读取 null 的属性」——
+// 补全给了实际不存在的东西，比不给更坏。dbForRequest 和脚本运行走的是同一套
+// （?db= / cookie / 站点默认库），两边看到的表就一致了。
+func (s *Server) buildVars(r *http.Request, file, content string) (map[string]jsappVar, []string, map[string][]jsappColumn) {
+	// 编辑器从主站点打开副站点的文件靠 ?site= 指路（站点 context 只在实际站点路由上才有）。
+	// 补上这层标记，dbForRequest 才会走副站点自己的默认库，和脚本运行一致。
+	r = r.WithContext(site.NewContext(r.Context(), s.siteNameFor(r)))
+	d, err := s.dbForRequest(r)
+	if err != nil || d == nil {
+		// 站点指定的库打不开：明确不给补全，而不是拿主库的表凑数骗人。
 		return nil, nil, nil
 	}
-	infos := s.DB.Tables()
+	infos := d.Tables()
 	byName := make(map[string]db.TableInfo, len(infos))
 	names := make([]string, 0, len(infos))
 	for _, t := range infos {
@@ -533,7 +545,7 @@ func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string,
 	}
 
 	// as(...) 的标注排在注解之后、推断之前：它是用户明确写的，比我们猜的可靠
-	for name, shape := range asShapes(s.DB, file, content) {
+	for name, shape := range asShapes(d, file, content) {
 		if _, done := out[name]; done {
 			continue
 		}
@@ -556,7 +568,7 @@ func (s *Server) buildVars(file, content string) (map[string]jsappVar, []string,
 		out[name] = jsappVar{Source: "as", Columns: cols}
 	}
 
-	for name, shape := range inferRowShapes(s.DB, file, content) {
+	for name, shape := range inferRowShapes(d, file, content) {
 		if _, done := out[name]; done {
 			continue // 注解优先
 		}

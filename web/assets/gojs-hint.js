@@ -193,6 +193,57 @@
     return hit.columns.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
   }
 
+  // tableColumnsIn 从一段源码里认出"这条链查的是哪张表"，返回那一行的列补全项。
+  // 判据和 lambda 参数一样，两条，取离得最近的：
+  //   1. db.table.X / db.from("X")（表名写在源码里，最可靠）；
+  //   2. chains：const q = db.table.emp; q.one() —— 变量 → 表。
+  // 两表 join 不猜（toList() 返回 [{表: 行}]，字段是哪张表要看键名）。
+  function tableColumnsIn(text) {
+    const reTbl = /db\s*\.\s*table\s*\.\s*([A-Za-z_$][\w$]*)/g;
+    let m;
+    let lastTbl = null;
+    while ((m = reTbl.exec(text))) lastTbl = m;
+    const atFrom = text.lastIndexOf('db.from(');
+
+    let table = null;
+    if (lastTbl && lastTbl.index > atFrom) {
+      table = lastTbl[1];
+    } else if (atFrom >= 0) {
+      const fm = /db\s*\.\s*from\s*\(\s*"([^"]+)"/.exec(text.slice(atFrom));
+      if (fm) table = fm[1];
+    }
+    // 链写在变量上，这段里没有 db.table/db.from —— 靠变量 → 表认回来。
+    if (!table) {
+      const reVar = /([A-Za-z_$][\w$]*)\s*\.\s*one\s*\(\s*\)/g;
+      let lastVar = null;
+      while ((m = reVar.exec(text))) lastVar = m;
+      if (lastVar && state.chains[lastVar[1]]) table = state.chains[lastVar[1]];
+    }
+    if (!table) return null;
+    const cols = state.schemas[table];
+    if (!cols || !cols.length) return null;
+    return cols.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
+  }
+
+  // rowColumnsOf 处理 `.one().` 之后补列：one() 是终端方法，返回某张表的一行
+  // （或 null），不是构造器。认不出表就返回 null —— 弹一串全局名字只会插错东西。
+  function rowColumnsOf(cm, cur) {
+    return tableColumnsIn(cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur));
+  }
+
+  // rowColumnsForOwner 处理 `const row = db.table.emp.one(); row.` 这种：
+  // 变量接的是 one() 的结果，而不是构造器本身（chains 那套管不到）。
+  // 只认赋值表达式里确实写了 one() 且能看出表的情况，别的赋值一律不猜。
+  function rowColumnsForOwner(cm, cur, owner) {
+    const esc = owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const text = cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur);
+    const re = new RegExp('(?:const|let|var)\\s+' + esc + '\\s*=\\s*([^;\\n]*\\.one\\s*\\(\\s*\\))', 'g');
+    let m;
+    let last = null;
+    while ((m = re.exec(text))) last = m;
+    return last ? tableColumnsIn(last[1]) : null;
+  }
+
   // lambdaInfo 给悬停用：e 本身说明它是哪个参数；e.salary 说明是哪张表的哪一列。
   function lambdaInfo(cm, cur, owner, member) {
     const hit = lambdaTableOf(cm, cur, owner);
@@ -420,12 +471,23 @@
       const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
       return build(items, word, from, cur);
     }
+    // `db.table.articles.one().` / `db.from("x").one().` → one() 返回这一行，
+    // 补这一行的列。前面的 elem（`rows[0].`）只认带注解的变量，接不住链式。
+    // 认不出表就明确返回 null，别掉到下面的 scopeItems() 弹全局关键字。
+    const oneDot = /\.\s*one\s*\(\s*\)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    if (oneDot) {
+      const cols = rowColumnsOf(cm, cur);
+      return cols ? build(cols, word, from, cur) : null;
+    }
     if (owner) {
       const members = memberItems(owner);
       if (members) return build(members, word, from, cur);
       // lambda 参数：`.where((e) => e.` —— e 是哪张表由前面最近的 db.from 决定
       const lambda = lambdaColumns(cm, cur, owner);
       if (lambda) return build(lambda, word, from, cur);
+      // 变量接的是 one() 的结果：`const row = db.table.emp.one(); row.`
+      const row = rowColumnsForOwner(cm, cur, owner);
+      if (row) return build(row, word, from, cur);
       // 不认识的 owner：不猜。给一串全局名字只会插错地方
       return null;
     }

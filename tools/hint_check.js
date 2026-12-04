@@ -133,6 +133,33 @@ Hint.setFile(baseFile);
   Hint.setFile(baseFile);
 }
 
+// 2.8 one() 返回一行：`.one().` 之后补这一行的列（不是全局关键字）
+{
+  const cases = [
+    ['db.table.employees.one().', 0],
+    ['db.from("employees").one().', 0],
+    ['db.table.employees.where((e) => e.id > 1).one().', 0],
+    ['const e = db.table.employees.one();\ne.', 1],
+  ];
+  for (const [t, ln] of cases) {
+    const cm = fakeCM(t, ln, (t.split('\n')[ln] || '').length);
+    check('one() 后补列 · ' + t.slice(0, 34), (Hint.complete(cm) || { list: [] }).list.map((i) => i.text),
+      ['id', 'name', 'salary']);
+  }
+  // 补到一半：光标在列名中间时按已输入的前缀收窄
+  const half = 'db.table.employees.one().sa';
+  const cmHalf = fakeCM(half, 0, half.length);
+  check('one().sa 前缀收窄', (Hint.complete(cmHalf) || { list: [] }).list.map((i) => i.text),
+    ['salary']);
+}
+
+// 2.9 one() 认不出表：明确不补，别弹全局关键字
+{
+  const t = 'const e = 1; e.one().';
+  const cm = fakeCM(t, 0, t.length);
+  check('one() 认不出表就不补', Hint.complete(cm), null);
+}
+
 // 3. 没有 db.from：不猜
 {
   const text = 'const e = 1; e.';

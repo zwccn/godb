@@ -8683,3 +8683,26 @@ body[data-nav="off"] .er { left: 0; }
 
 .jsa-srow .c-ops { text-align: right; }
 .jsa-srow .c-ops .set-linkbtn { font-size: calc(11px * var(--fs)); }
+
+/* 左树的分组可折叠：箭头 + 收起后的子项 */
+.sn-group.sn-toggle { cursor: pointer; user-select: none; position: relative; padding-left: 20px; }
+/* 箭头用 CSS 三角画，不靠字体：9px 的 ▾ 在小字号下糊成一个点，看不出能点 */
+.sn-group.sn-toggle::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 0;
+  height: 0;
+  margin-top: -4px;
+  border: 4px solid transparent;
+  border-top-color: var(--text-3);
+  transition: transform .12s ease;
+}
+.sn-group.sn-toggle.sn-collapsed::before {
+  border-top-color: transparent;
+  border-left-color: var(--text-3);
+  margin-top: -4px;
+  margin-left: 1px;
+}
+.sn-sub.sn-hidden { display: none; }

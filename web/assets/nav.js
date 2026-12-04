@@ -10,15 +10,45 @@
 
   let sites = [];
 
+  /* 折叠状态存在 localStorage 里：树是每次进页面重建的，不记的话刷新一下
+     就全展开，用户刚收起来的那组又弹回来。 */
+  const COLLAPSE_KEY = 'godb-nav-collapsed';
+  let collapsed = {};
+  try { collapsed = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}') || {}; } catch (e) { collapsed = {}; }
+  const saveCollapse = () => {
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch (e) { /* 无痕模式写不了，忽略 */ }
+  };
+
+  // 折起来 / 展开：分组标题的下一个兄弟就是它的 .sn-sub
+  function toggleGroup(head, id) {
+    const sub = head.nextElementSibling;
+    if (!sub || !sub.classList.contains('sn-sub')) return;
+    const want = !sub.classList.contains('sn-hidden');
+    sub.classList.toggle('sn-hidden', want);
+    head.classList.toggle('sn-collapsed', want);
+    head.setAttribute('aria-expanded', want ? 'false' : 'true');
+    if (id) { collapsed[id] = want; saveCollapse(); }
+  }
+
   function item(label, opts) {
     const d = document.createElement('div');
     d.className = 'sn-item' + (opts.group ? ' sn-group' : '') + (opts.add ? ' sn-add' : '');
     d.textContent = label;
     d.dataset.id = opts.id || '';
     if (opts.title) d.title = opts.title;
-    // 分组只是分类标题，不绑事件也不给手型 —— 点了没反应比能点更明确
     if (opts.run) d.addEventListener('click', opts.run);
-    else if (opts.group) d.classList.add('sn-static');
+    else if (opts.group) {
+      // 分组头现在可点：点了收/展开它下面那串。箭头由 CSS 画。
+      d.classList.add('sn-toggle');
+      d.setAttribute('role', 'button');
+      d.tabIndex = 0;
+      d.setAttribute('aria-expanded', collapsed[opts.id] ? 'false' : 'true');
+      if (collapsed[opts.id]) d.classList.add('sn-collapsed');
+      d.addEventListener('click', () => toggleGroup(d, opts.id));
+      d.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleGroup(d, opts.id); }
+      });
+    }
     return d;
   }
 
@@ -68,6 +98,13 @@
     TREE.appendChild(sub);
 
     TREE.appendChild(item('设置', { id: 'settings', run: () => window.openSettings && window.openSettings() }));
+
+    // 恢复上次的折叠状态：两组的 sub 现在都挂上了
+    for (const head of TREE.querySelectorAll('.sn-group.sn-toggle')) {
+      if (!collapsed[head.dataset.id]) continue;
+      const sib = head.nextElementSibling;
+      if (sib && sib.classList.contains('sn-sub')) sib.classList.add('sn-hidden');
+    }
     sync();
   }
 

@@ -23,9 +23,11 @@ type Site struct {
 	// Enabled 为空表示启用。指针对齐其他开关（JS.Enabled）的写法：
 	// 文件里写没写、写了什么，能一眼看出来。
 	Enabled *bool `json:"enabled,omitempty"`
-	// DBs 是允许访问的库；空或 ["*"] 表示全部。
+	// DBs / DefaultDB 已废弃（v5 起库配置搬到各站点的 db.js）。
+	// 保留字段只为读旧 config.json：Load 里迁完就清空，Save 不再写回。
+	// 运行时一律以 db.js 为准，别在别处读这两个字段。
 	DBs []string `json:"dbs,omitempty"`
-	// DefaultDB 是没带 ?db= 时用的库；空表示全局默认库。
+	// DefaultDB 同上，迁移后恒为空。
 	DefaultDB string `json:"defaultDB,omitempty"`
 }
 
@@ -140,9 +142,6 @@ func (c *Config) normalizeSites() {
 	for i := range c.Sites {
 		s := &c.Sites[i]
 		s.Name = strings.ToLower(strings.TrimSpace(s.Name))
-		if len(s.DBs) == 0 {
-			s.DBs = []string{"*"}
-		}
 		if s.Enabled == nil {
 			s.Enabled = Bool(true)
 		}
@@ -209,18 +208,8 @@ func (c *Config) validateSites() error {
 			}
 			return fmt.Errorf("站点 %s 的端口不能和 PostgreSQL 端口相同（都是 %d）", s.Name, s.Port)
 		}
-		for _, d := range s.DBs {
-			d = strings.ToLower(strings.TrimSpace(d))
-			if d == "" {
-				return fmt.Errorf("站点 %s 的 dbs 里有空名字", s.Name)
-			}
-			if d != "*" && !dbNameOK(d) {
-				return fmt.Errorf("站点 %s 的 dbs 里有非法库名：%q", s.Name, d)
-			}
-		}
-		if s.DefaultDB != "" && !s.AllowsDB(s.DefaultDB) {
-			return fmt.Errorf("站点 %s 的 defaultDB %q 不在允许列表 %v 里", s.Name, s.DefaultDB, s.DBs)
-		}
+		// 库配置（dbs/defaultDB）已从 config.json 搬到各站点的 db.js，
+		// 校验由 SiteDBCfg.Validate 在迁移/加载时做，这里不再看老字段。
 		// 对外监听必须先有密码：副站点没有控制台，但它照样能跑脚本，
 		// 一个 /app/* 接口就够读写整个库了。
 		if s.Remote && !c.Auth.RequirePassword {

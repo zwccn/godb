@@ -316,6 +316,11 @@ func (s *Server) fetchPolicy() *gojs.FetchPolicy {
 // 脚本指定了库但库不存在时不静默回落 —— 那会让脚本读到另一份数据，
 // 症状是"接口返回了不相干的行"，极难查。
 func (s *Server) dbForRequest(r *http.Request) (*db.DB, error) {
+	// db.js 写错时直接拒绝，不能静默回落到全局默认库 —— 那会让脚本在用户
+	// 以为"白名单还生效"的情况下读到另一份数据，是最难查的那种错。
+	if _, bad := s.loadSiteDBCfg(r); bad {
+		return nil, fmt.Errorf("站点 %s 的 db.js 配置错误，已拒绝执行脚本（详见控制台日志）", s.currentSite(r))
+	}
 	if name := r.URL.Query().Get("db"); name != "" && s.DBs != nil {
 		// 站点白名单先于"库存不存在"：越权访问不该因为库名拼对就放过去
 		if !s.siteAllowsDB(r, name) {

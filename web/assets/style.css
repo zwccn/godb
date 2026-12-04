@@ -4509,6 +4509,13 @@ input.set-site-name:focus { border-color: var(--accent); }
 #designerModal .modal-card { height: min(calc(100vh - 80px), 800px); }
 .modal-card.narrow { width: 420px; }
 
+/* 新增站点弹窗：标签仍左对齐，输入框铺满剩余宽度，三个字段行距松一点，
+   不再像左栏那个小表单一样挤成一叠。 */
+.site-add .set-row { margin-bottom: 14px; }
+.site-add .set-row > label { width: 84px; }
+.site-add .set-row input[type="text"],
+.site-add .set-row input[type="number"] { flex: 1 1 auto; width: auto; }
+
 .designer-bar {
   flex: 0 0 auto;
   display: flex;
@@ -7530,8 +7537,8 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   width: 100%;
   /* 不设 max-width + 居中：宽屏下那会让内容左右各缩进一大块，而工作台视图
      因为左栏占位够不着 1700 就不居中 —— 同一页面的两个视图边距不一样。
-     统一左对齐，边距只留 padding。 */
-  padding: 14px 24px 34px;
+     统一左对齐，边距只留 padding。留白比原来大一圈，宽屏下不贴着边。 */
+  padding: 24px 32px 40px;
 }
 
 /* ---- 顶部大数字 ---- */
@@ -7722,7 +7729,9 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 .jsw-body { flex: 1 1 auto; min-height: 0; display: flex; }
 
 .jsw-side {
-  flex: 0 0 232px;
+  /* 宽度走变量：JS 拖拽写 inline --jsw-side-w，没拖过就用下面的默认值。
+     窄屏默认值在 media query 里改变量，不用动这里的 flex。 */
+  flex: 0 0 var(--jsw-side-w, 232px);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -7859,8 +7868,9 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 .jsw-welcome-body { font-size: calc(11.5px * var(--fs)); color: var(--text-3); white-space: pre-line; text-align: center; line-height: 1.7; }
 
 .jsw-panel {
-  /* 176px ≈ 6 行输出。再高会挤编辑器，再矮放不下一条报错 + 结论行 */
-  flex: 0 0 176px;
+  /* 176px ≈ 6 行输出。再高会挤编辑器，再矮放不下一条报错 + 结论行。
+     --jsw-panel-h 由拖拽写入 inline style；没拖过则落回 176px。 */
+  flex: 0 0 var(--jsw-panel-h, 176px);
   min-height: 96px;
   display: flex;
   flex-direction: column;
@@ -7903,6 +7913,57 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 .jsw-panel-actions { margin-left: auto; font-size: calc(10.5px * var(--fs)); color: var(--text-3); }
 .jsw-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 8px 10px; }
 
+/* ---- 面板拖拽条 ----
+   竖条压在「文件树 | 编辑区」的分界上，改 --jsw-side-w；
+   横条压在「编辑区 / 输出面板」的分界上，改 --jsw-panel-h。
+   负 margin 让它们盖在原有边框上、不额外吃掉布局宽度；z-index 保证点得到。 */
+.jsw-split {
+  position: relative;
+  flex: 0 0 auto;
+  z-index: 3;
+  background: transparent;
+  touch-action: none;
+}
+.jsw-split-v { width: 8px; margin-left: -4px; margin-right: -4px; cursor: col-resize; }
+.jsw-split-h { height: 8px; margin-top: -4px; margin-bottom: -4px; cursor: row-resize; }
+
+/* 中线：常态透明，鼠标移上或拖拽中才亮起（绝对定位，不参与布局） */
+.jsw-split::before {
+  content: "";
+  position: absolute;
+  opacity: 0;
+  transition: opacity .15s ease;
+  background: var(--accent);
+  pointer-events: none;
+}
+.jsw-split-v::before { top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); }
+.jsw-split-h::before { left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%); }
+.jsw-split:hover::before,
+body.jsw-resizing .jsw-split::before { opacity: .7; }
+
+/* 中间抓手：一小段亮条，明确「这里可以握」 */
+.jsw-split::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 3px;
+  background: var(--text-3);
+  opacity: .45;
+  transition: opacity .15s ease, background-color .15s ease;
+  pointer-events: none;
+}
+.jsw-split-v::after { width: 2px; height: 30px; }
+.jsw-split-h::after { width: 30px; height: 2px; }
+.jsw-split:hover::after,
+body.jsw-resizing .jsw-split::after { opacity: 1; background: var(--accent); }
+
+/* 拖拽期间禁掉选中文字；光标锁在对应方向 */
+body.jsw-resizing { user-select: none; }
+body.jsw-resizing.jsw-resizing-h * { cursor: row-resize !important; }
+body.jsw-resizing.jsw-resizing-v * { cursor: col-resize !important; }
+
 .jsw-prob {
   display: flex;
   gap: 9px;
@@ -7935,7 +7996,8 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 
 @media (max-width: 900px) {
   .jsa-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .jsw-side { flex-basis: 170px; }
+  /* 窄屏默认收窄到 170px；拖拽写进 --jsw-side-w 后以拖拽值为准 */
+  .jsw-side { flex-basis: var(--jsw-side-w, 170px); }
   .jsa-slow-name { flex-basis: 140px; }
 }
 
@@ -7943,7 +8005,8 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 html[data-jsw-zen="1"] .topbar { display: none; }
 html[data-jsw-zen="1"] #jsfilePanel.mon { top: 0; }
 html[data-jsw-zen="1"] .jsw-side,
-html[data-jsw-zen="1"] .jsw-panel { display: none; }
+html[data-jsw-zen="1"] .jsw-panel,
+html[data-jsw-zen="1"] .jsw-split { display: none; }
 html[data-jsw-zen="1"] .jsw-tabs { background: var(--bg); }
 /* 专注时头栏还在（保存/运行/退出都在那儿），但压薄一点，少占一行 */
 html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
@@ -8138,40 +8201,42 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 .jsa-home-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 2px 12px;
+  gap: 12px;
+  padding: 2px 2px 18px;
 }
 .jsa-home-title { flex: 1 1 auto; min-width: 0; }
 .jsa-home-name {
-  font-size: calc(15px * var(--fs));
+  font-size: calc(19px * var(--fs));
   font-weight: 600;
   color: var(--text);
 }
 .jsa-home-addr {
   font-family: var(--mono);
-  font-size: calc(11.5px * var(--fs));
+  font-size: calc(12px * var(--fs));
   color: var(--text-3);
-  margin-top: 2px;
+  margin-top: 4px;
 }
 .jsa-home-ops { display: flex; gap: 8px; flex: 0 0 auto; }
 .jsa-home-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px;
+  /* 6 列细网格：入口占满一行，端口窄卡 + 内容目录宽卡并排，访问控制占满一行。
+     比 auto-fit 等宽三卡舒展 —— 长路径和长地址不再被压进同样宽的格子里。 */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
 }
 .jsa-card {
-  padding: 12px 14px;
+  padding: 16px 18px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--bg-1);
 }
 .jsa-card-k {
-  font-size: calc(11px * var(--fs));
+  font-size: calc(11.5px * var(--fs));
   letter-spacing: .05em;
   color: var(--text-3);
 }
 .jsa-card-v {
-  margin-top: 6px;
+  margin-top: 8px;
   font-family: var(--mono);
   font-size: calc(15px * var(--fs));
   color: var(--text);
@@ -8183,12 +8248,12 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   line-height: 1.5;
 }
 .jsa-card-sub {
-  margin-top: 6px;
-  font-size: calc(11px * var(--fs));
-  line-height: 1.5;
+  margin-top: 8px;
+  font-size: calc(11.5px * var(--fs));
+  line-height: 1.6;
   color: var(--text-3);
 }
-.jsa-card-edit { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.jsa-card-edit { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .jsa-port {
   width: 96px;
   height: 28px;
@@ -8213,9 +8278,29 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 }
 /* 输入框按内容给宽度，不拉满：可访问的库常常就一个词，撑满 580px 很怪 */
 .jsa-field .jsa-add-in { flex: 0 1 260px; max-width: 260px; min-width: 110px; }
-/* 字段并排：短内容两个挤一行，长内容自然换行 */
-.jsa-fields { display: flex; flex-wrap: wrap; gap: 0 26px; }
-.jsa-field-row { display: flex; gap: 18px; margin-top: 10px; }
+/* 字段并排、整行均分：标签在上、输入框在下，各占一半宽。
+   横排时 88px 标签 + 短输入框看着局促，竖排对齐更清楚、也不浪费整行。 */
+.jsa-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin-top: 12px;
+}
+@media (max-width: 720px) {
+  .jsa-fields { grid-template-columns: 1fr; }
+}
+.jsa-field-stacked { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 0; }
+.jsa-field-stacked .jsa-field-k { width: auto; }
+.jsa-field-wide, .jsa-field .jsa-field-wide { flex: 1 1 auto; max-width: none; width: 100%; }
+.jsa-field-row {
+  display: flex;
+  gap: 24px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+/* 保存动作靠右、单独一行；和上方字段/开关拉开，也和底部删除分处两端 */
+.jsa-acc-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 /* 开关下方的一行注脚：说清这个开关实际绑到哪个地址，
    替代原来那张独立的「访问范围」卡（和远程访问是同一件事）。 */
 .jsa-field-note {
@@ -8242,11 +8327,11 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 /* 删除收在访问控制卡的最下面：一条分隔线把它和上面的保存动作隔开，
    颜色用危险色但不上大红按钮，免得整页只有它最扎眼。 */
 .jsa-danger {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
   border-top: 1px solid var(--border);
 }
-.jsa-danger .set-linkbtn { color: var(--danger-text); }
+.jsa-danger .set-linkbtn { color: var(--danger-text); font-size: calc(12px * var(--fs)); }
 .jsa-danger .set-linkbtn:hover { color: var(--danger); }
 .jsa-add {
   display: flex;
@@ -8464,6 +8549,130 @@ body[data-nav="off"] .er { left: 0; }
   font-weight: 400;
   color: var(--text-3);
 }
+/* 站点总览：卡片 / 表格切换。分段控件放在标题和「清空统计」中间，
+   选中态用 --hint-active-bg（和底部页签一致），hover 只提亮不铺色。 */
+.jsa-view-seg {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 2px;
+  gap: 2px;
+  border: 0.5px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-2);
+}
+.jsa-view-btn {
+  min-width: 28px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: calc(13px * var(--fs));
+  line-height: 1;
+  cursor: pointer;
+}
+.jsa-view-btn:hover { color: var(--text); }
+.jsa-view-btn.on { background: var(--hint-active-bg); color: var(--text); }
+.jsa-scripts-head .jsa-view-seg + .btn { margin-left: 0; }
+
+/* 站点卡片：一行放不下四个数字时，摊成小卡更好扫。
+   响应式用 auto-fill，窄屏自动降列，不用写断点。 */
+.jsa-site-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: 12px;
+  padding: 12px;
+}
+.jsa-site-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 15px 12px;
+  border: 0.5px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-2);
+  cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.jsa-site-card:hover,
+.jsa-site-card:focus-visible {
+  border-color: var(--hint-active-bg);
+  background: var(--hint-active-bg);
+  outline: none;
+}
+.jsc-head { display: flex; align-items: center; gap: 8px; }
+.jsc-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: calc(14px * var(--fs));
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.jsc-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 0.5px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--sans);
+  font-size: calc(9.5px * var(--fs));
+  font-weight: 400;
+  color: var(--text-3);
+}
+.jsc-status {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(10.5px * var(--fs));
+  color: var(--text-3);
+}
+.jsc-status.on { color: var(--ok); }
+.jsc-addr {
+  margin-top: 7px;
+  font-family: var(--mono);
+  font-size: calc(11px * var(--fs));
+  color: var(--text-3);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.jsc-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 13px;
+}
+.jsc-fact { min-width: 0; }
+.jsc-fact-k {
+  font-size: calc(10px * var(--fs));
+  color: var(--text-3);
+}
+.jsc-fact-v {
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: calc(12.5px * var(--fs));
+  color: var(--text-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.jsc-fact.bad .jsc-fact-v { color: var(--danger-text); }
+.jsc-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--border-soft);
+}
+
 .jsa-scripts-head .btn { margin-left: auto; }
 .jsa-scripts-body { max-height: 46vh; overflow: auto; }
 .jsa-srow {
@@ -8665,8 +8874,9 @@ body[data-nav="off"] .er { left: 0; }
 }
 .jsf-view-btn:hover { color: var(--text); border-color: var(--text-3); }
 
-/* 预览网页时把底部面板加高（默认 176px 只够几行输出） */
-.jsw-panel.jsw-panel-tall { flex: 0 0 clamp(260px, 48vh, 520px); }
+/* 预览网页时把底部面板加高（默认 176px 只够几行输出）。
+   拖拽过的高度写进 --jsw-panel-h，此时以拖拽值为准，不再强制 clamp。 */
+.jsw-panel.jsw-panel-tall { flex: 0 0 var(--jsw-panel-h, clamp(260px, 48vh, 520px)); }
 
 /* 静态网页预览：方法/查询串/正文对 html 没意义，收起来只留「原始 / 浏览器」 */
 #jsfilePanel .jsf-run.static-mode .jsf-run-method,
@@ -8693,16 +8903,18 @@ body[data-nav="off"] .er { left: 0; }
 .jsw-trash-row .set-linkbtn { flex: 0 0 auto; }
 
 /* 站点页的「访问入口」卡片：两条路各占一行，标签 + 地址 + 说明。
-   两列宽就够 —— 整行铺满时地址后面空一大片，反而看不出重点。 */
-.jsa-entry { grid-column: span 2; }
-@media (max-width: 720px) {
-  .jsa-entry { grid-column: 1 / -1; }
+   占满整行 —— URL 后面常带一段说明，窄卡里会被挤成省略号。 */
+.jsa-entry { grid-column: 1 / -1; }
+.jsa-card-port { grid-column: span 2; }
+.jsa-card-dir { grid-column: span 4; }
+@media (max-width: 900px) {
+  .jsa-card-port, .jsa-card-dir { grid-column: 1 / -1; }
 }
 .jsa-entry-row {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  padding: 3px 0;
+  gap: 10px;
+  padding: 6px 0;
   min-width: 0;
 }
 .jsa-entry-tag {

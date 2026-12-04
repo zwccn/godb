@@ -128,8 +128,7 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			Name: name,
 			Dir:  strings.TrimSpace(r.URL.Query().Get("dir")),
 			Port: port,
-			// 新站点默认给一个 hello 脚本（gojs.EnsureSiteWorkspace 铺）
-			DBs: []string{"*"},
+			// 库配置不写在 config.json，铺目录时另写一份 db.js（默认全部库）。
 		})
 		next.Normalize()
 		if err := next.Validate(); err != nil {
@@ -153,6 +152,11 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			if strings.EqualFold(st.Name, name) {
 				if err := s.ensureSiteDirs(st.Name); err != nil {
 					log.Printf("准备站点 %s 的目录失败: %v", st.Name, err)
+				}
+				// 默认 db.js：空名单 = 全部库。写失败不回滚站点（脚本和目录还在），
+				// 下次保存库配置时会补上，行为仍是"不限库"。
+				if err := config.SaveSiteDB(st.Root(s.dataRoot()), config.SiteDBCfg{}); err != nil {
+					log.Printf("准备站点 %s 的 db.js 失败: %v", st.Name, err)
 				}
 			}
 		}
@@ -310,6 +314,7 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		next.Sites = append([]config.Site(nil), conf.Sites...)
 		var bindPort, oldPort int
 		var bindRemote bool
+		var dbChange *config.SiteDBCfg
 		for i := range next.Sites {
 			st := &next.Sites[i]
 			if !strings.EqualFold(st.Name, site.Name) {
@@ -327,18 +332,31 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Has("remote") {
 				st.Remote = r.URL.Query().Get("remote") == "1"
 			}
-			if r.URL.Query().Has("dbs") {
-				raw := strings.Split(r.URL.Query().Get("dbs"), ",")
-				out := make([]string, 0, len(raw))
-				for _, d := range raw {
-					if d = strings.TrimSpace(d); d != "" {
-						out = append(out, d)
+			// 库配置写进站点自己的 db.js，不再塞进 config.json。
+			// 没传的那个字段保留原值（控制台可能只改其中一个）。
+			if r.URL.Query().Has("dbs") || r.URL.Query().Has("defdb") {
+				cur, err := config.LoadSiteDB(st.Root(s.dataRoot()))
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "db.js 配置错误：" + err.Error()})
+					return
+				}
+				if r.URL.Query().Has("dbs") {
+					raw := strings.Split(r.URL.Query().Get("dbs"), ",")
+					cur.DBs = make([]string, 0, len(raw))
+					for _, d := range raw {
+						if d = strings.TrimSpace(d); d != "" {
+							cur.DBs = append(cur.DBs, d)
+						}
 					}
 				}
-				st.DBs = out
-			}
-			if r.URL.Query().Has("defdb") {
-				st.DefaultDB = strings.TrimSpace(r.URL.Query().Get("defdb"))
+				if r.URL.Query().Has("defdb") {
+					cur.DefaultDB = strings.TrimSpace(r.URL.Query().Get("defdb"))
+				}
+				if err := cur.Validate(); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+				dbChange = &cur
 			}
 			if r.URL.Query().Has("enabled") {
 				on := r.URL.Query().Get("enabled") == "1"
@@ -364,6 +382,12 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.Config.Save(next); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
+		}
+		if dbChange != nil {
+			if err := config.SaveSiteDB(site.Root(s.dataRoot()), *dbChange); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "写 db.js 失败：" + err.Error()})
+				return
+			}
 		}
 		if s.Net != nil {
 			if err := s.Net.Apply(next.Network); err != nil {
@@ -395,6 +419,19 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	s.writeSiteList(w)
 }
 
+// siteDBView 读一个站点的 db.js，给列表卡片用。坏配置不隐藏 —— 把错误
+// 当作文案显示出来，用户才知道要去修那个文件。
+func (s *Server) siteDBView(st config.Site) (dbs []string, defDB string) {
+	cfg, err := config.LoadSiteDB(st.Root(s.dataRoot()))
+	if err != nil {
+		return []string{"db.js 配置错误：" + err.Error()}, ""
+	}
+	if cfg.All() {
+		return []string{"*"}, cfg.DefaultDB
+	}
+	return cfg.DBs, cfg.DefaultDB
+}
+
 // writeSiteList 把"配置里想要的"和"实际在跑的"合成一张表。
 func (s *Server) writeSiteList(w http.ResponseWriter) {
 	conf := s.Config.Get()
@@ -412,6 +449,7 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 	for _, site := range conf.Sites {
 		key := strings.ToLower(site.Name)
 		calls, errsCnt := jsStat.siteCounts(site.Name)
+		dbs, defDB := s.siteDBView(site)
 		v := siteView{
 			Name:      site.Name,
 			Dir:       site.Dir,
@@ -421,8 +459,8 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 			Errors:    errsCnt,
 			Addr:      site.Addr(),
 			Port:      site.Port,
-			DBs:       site.DBs,
-			DefaultDB: site.DefaultDB,
+			DBs:       dbs,
+			DefaultDB: defDB,
 			Remote:    site.Remote,
 			Enabled:   site.EnabledOn(),
 			Main:      strings.EqualFold(site.Name, conf.MainSite),
@@ -462,6 +500,7 @@ func (s *Server) siteStatesView() []siteView {
 		// 配置侧的字段也一并填上：只报 running 的话，前端拿到的
 		// enabled=false / main=false 是假的（默认值），容易误读。
 		calls, errsCnt := jsStat.siteCounts(site.Name)
+		dbs, defDB := s.siteDBView(site)
 		v := siteView{
 			Name:      site.Name,
 			Dir:       site.Dir,
@@ -470,8 +509,8 @@ func (s *Server) siteStatesView() []siteView {
 			Calls:     calls,
 			Errors:    errsCnt,
 			Port:      site.Port,
-			DBs:       site.DBs,
-			DefaultDB: site.DefaultDB,
+			DBs:       dbs,
+			DefaultDB: defDB,
 			Remote:    site.Remote,
 			Enabled:   site.EnabledOn(),
 			Main:      strings.EqualFold(site.Name, conf.MainSite),

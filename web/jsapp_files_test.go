@@ -72,6 +72,26 @@ func TestJSAppNewFile(t *testing.T) {
 	}
 }
 
+// db.js 是库配置，不是接口脚本，但它要出现在文件清单里让人能打开编辑；
+// 「运行」置灰是前端的事（jswIsConfig），后端清单不该再把它藏起来。
+func TestJSAppListShowsDBConfig(t *testing.T) {
+	s, _ := siteServer(t)
+	root := gojs.SiteRoot(s.dataRoot(), "default")
+	scripts, _ := listScripts(root)
+	found := false
+	for _, sc := range scripts {
+		if sc.Path == "db.js" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("db.js 没出现在文件清单里: %+v", scripts)
+	}
+	if n := s.countSiteScripts("default"); n < 1 {
+		t.Errorf("db.js 没算进脚本数: %d", n)
+	}
+}
+
 func TestJSAppNewPathGuards(t *testing.T) {
 	s, _ := siteServer(t)
 	cases := []struct {

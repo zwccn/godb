@@ -181,12 +181,17 @@ function closeJSApp() {
   syncTopNav();
 }
 
-// closeJSAppIfOpen 给顶栏用：Web 站点是整页覆盖层，切去工作台/总览/监控之前
+// closeJSAppIfOpen 给顶栏/左树用：Web 站点是整页覆盖层，切去工作台/总览/监控之前
 // 必须先把它收掉，否则点什么都盖在它底下。返回 true 表示"可以继续切"。
+// 早退不能只看 jsappPanel：从「内容管理」进编辑页后，站点概览已经 hidden，
+// 只剩 jsfilePanel 盖在整屏。这时点「数据库管理 → 概览」，概览是开了，
+// 却被编辑页盖住 —— 表现就是"点了没反应"（监控、模型图同理）。
+// 所以两个面板都收了才算干净：编辑页可见时照常走 closeJSApp（它会连编辑页
+// 带站点概览一起关，并且尊重"有未保存改动时用户选不关"）。
 function closeJSAppIfOpen() {
-  if (jsappPanel.classList.contains('hidden')) return true;
+  if (jsappPanel.classList.contains('hidden') && jswEl.panel.classList.contains('hidden')) return true;
   closeJSApp();
-  return jsappPanel.classList.contains('hidden');
+  return jsappPanel.classList.contains('hidden') && jswEl.panel.classList.contains('hidden');
 }
 
 // kpi 是概览顶部那张大数字卡：数字大、标签小，一眼看到"哪个不对"
@@ -331,6 +336,18 @@ let jsaSites = [];
 let jsaSel = '';
 let jsaData = null;
 
+// 站点总览的视图：卡片（默认，信息密度低、一眼看清每个站点）/ 表格（紧凑、便于横向比对）。
+// 选择记在本地，下次打开还是上次那种；键名带 jsa 前缀，别和编辑器的 jsw.* 混。
+const JSA_VIEW_KEY = 'jsa.siteView';
+function jsaSiteView() {
+  try { return localStorage.getItem(JSA_VIEW_KEY) === 'table' ? 'table' : 'card'; }
+  catch (e) { return 'card'; }
+}
+function jsaSetSiteView(v) {
+  try { localStorage.setItem(JSA_VIEW_KEY, v); } catch (e) { /* 隐私模式不让存，本次仍生效 */ }
+  jsaPaint();
+}
+
 function jsaSelSite() {
   // 空 = 站点管理总览。以前这里兜底到第一个站点，所以「没选中」和
   // 「选了 default」分不出来 —— 汇总页就无处安放。
@@ -407,51 +424,68 @@ function renderJSAppNav(d, sites) {
   // 从「加一个站点」进去要滚过网络/存储/超时才能找到站点那一段，不合理）
   const add = el('button', 'jsa-site-foot', '+ 新增站点');
   add.type = 'button';
-  add.addEventListener('click', () => {
-    if (box.querySelector('.jsa-add')) { box.querySelector('.jsa-add').remove(); return; }
-    const form = el('div', 'jsa-add');
-    const ni = document.createElement('input');
-    ni.type = 'text';
-    ni.placeholder = '站点名，比如 shop';
-    ni.className = 'jsa-add-in';
-    const pi = document.createElement('input');
-    pi.type = 'number';
-    pi.placeholder = '端口';
-    pi.className = 'jsa-add-in jsa-add-port';
-    const di = document.createElement('input');
-    di.type = 'text';
-    di.placeholder = '内容目录（可选，如 sites/shop）';
-    di.className = 'jsa-add-in';
-    di.title = '相对数据目录；留空就是 web/<站点名>。新建后不再改';
-    const ok = el('button', 'btn btn-sm', '创建');
-    ok.type = 'button';
-    ok.addEventListener('click', async () => {
-      const name = ni.value.trim();
-      const port = parseInt(pi.value, 10);
-      if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
-        toast('站点名只能是小写字母、数字、下划线，且不能以数字开头', true);
-        return;
-      }
-      if (!port || port < 1 || port > 65535) { toast('端口要在 1~65535 之间', true); return; }
-      ok.disabled = true;
-      try {
-        const res = await fetch('/api/sites?action=create&name=' + encodeURIComponent(name)
-          + '&port=' + port + '&dir=' + encodeURIComponent(di.value.trim()), { method: 'POST' });
-        const dd = await res.json().catch(() => ({}));
-        if (dd.error) { toast(dd.error, true); ok.disabled = false; return; }
-        toast('站点 ' + name + ' 已创建（默认一个 hello 脚本）');
-        jsaSel = name;
-        await jsaReloadSites();
-      } catch (e) { toast('创建失败：' + e.message, true); ok.disabled = false; }
-    });
-    form.appendChild(ni);
-    form.appendChild(pi);
-    form.appendChild(di);
-    form.appendChild(ok);
-    box.appendChild(form);
-    ni.focus();
-  });
+  add.addEventListener('click', () => openSiteAddModal());
   box.appendChild(add);
+}
+
+/* 新增站点弹窗：三个字段摊开在居中卡片里，不再是左栏里挤成一列的小表单。
+   和 askText 同一套 modal 骨架，但这里字段多，单独一个 modal 不复用它。 */
+function openSiteAddModal() {
+  const modal = document.getElementById('siteAddModal');
+  const ni = document.getElementById('siteAddName');
+  const pi = document.getElementById('siteAddPort');
+  const di = document.getElementById('siteAddDir');
+  const hint = document.getElementById('siteAddHint');
+  const ok = document.getElementById('btnSiteAddOk');
+  if (!modal) return;
+  ni.value = ''; pi.value = ''; di.value = '';
+  hint.textContent = ''; hint.className = 'modal-hint';
+  ok.disabled = false;
+  modal.classList.remove('hidden');
+  setTimeout(() => ni.focus(), 30);
+
+  const close = () => {
+    modal.classList.add('hidden');
+    document.getElementById('btnSiteAddOk').onclick = null;
+    document.getElementById('btnSiteAddCancel').onclick = null;
+    document.getElementById('btnSiteAddClose').onclick = null;
+    ni.onkeydown = null; pi.onkeydown = null; di.onkeydown = null;
+  };
+  const submit = async () => {
+    const name = ni.value.trim();
+    const port = parseInt(pi.value, 10);
+    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
+      hint.textContent = '站点名只能是小写字母、数字、下划线，且不能以数字开头';
+      hint.className = 'modal-hint err';
+      ni.focus();
+      return;
+    }
+    if (!port || port < 1 || port > 65535) {
+      hint.textContent = '端口要在 1~65535 之间';
+      hint.className = 'modal-hint err';
+      pi.focus();
+      return;
+    }
+    ok.disabled = true;
+    try {
+      const res = await fetch('/api/sites?action=create&name=' + encodeURIComponent(name)
+        + '&port=' + port + '&dir=' + encodeURIComponent(di.value.trim()), { method: 'POST' });
+      const dd = await res.json().catch(() => ({}));
+      if (dd.error) { hint.textContent = dd.error; hint.className = 'modal-hint err'; ok.disabled = false; return; }
+      close();
+      toast('站点 ' + name + ' 已创建（默认一个 hello 脚本）');
+      jsaSel = name;
+      await jsaReloadSites();
+    } catch (e) { hint.textContent = '创建失败：' + e.message; hint.className = 'modal-hint err'; ok.disabled = false; }
+  };
+  ok.onclick = submit;
+  document.getElementById('btnSiteAddCancel').onclick = close;
+  document.getElementById('btnSiteAddClose').onclick = close;
+  const enter = ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); submit(); }
+    if (ev.key === 'Escape') { ev.preventDefault(); close(); }
+  };
+  ni.onkeydown = enter; pi.onkeydown = enter; di.onkeydown = enter;
 }
 
 /* ---- 右侧：站点主页（IIS 那种「点站点 → 出来一堆功能」） ----
@@ -546,6 +580,69 @@ function dateText(iso) {
   return mm + '-' + dd + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
+/* jsaSiteCard 把表格里一行的信息摊开成一张卡：站点名、地址、脚本数、
+   调用数、库白名单、运行状态、内容管理入口。表格适合比数字，卡适合"看一眼
+   这是什么站点"，所以默认给卡，表格留给想对齐数字的时候。 */
+function jsaSiteCard(site) {
+  const card = el('div', 'jsa-site-card');
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
+  card.title = '切到 ' + site.name + '（看它的脚本与配置）';
+
+  const head = el('div', 'jsc-head');
+  const nm = el('div', 'jsc-name', site.name);
+  nm.appendChild(el('span', 'jsc-tag', site.main ? '控制台' : '站点'));
+  head.appendChild(nm);
+  const status = el('div', 'jsc-status' + (site.running ? ' on' : ''));
+  status.appendChild(el('i', 'jsa-site-curl' + (site.running ? ' on' : '')));
+  status.appendChild(document.createTextNode(site.running ? '运行中' : '未运行'));
+  head.appendChild(status);
+  card.appendChild(head);
+
+  const addr = el('div', 'jsc-addr', site.addr || '未监听');
+  card.appendChild(addr);
+
+  const facts = el('div', 'jsc-facts');
+  const fact = (k, v, cls) => {
+    const box = el('div', 'jsc-fact' + (cls ? ' ' + cls : ''));
+    box.appendChild(el('div', 'jsc-fact-k', k));
+    box.appendChild(el('div', 'jsc-fact-v', String(v)));
+    return box;
+  };
+  facts.appendChild(fact('脚本', site.scripts || 0));
+  const calls = fact('调用', (site.calls || 0) + (site.errors ? ' · ' + site.errors + ' 错' : ''),
+    site.errors ? 'bad' : '');
+  calls.title = '本站点累计调用 ' + (site.calls || 0) + ' 次，错误 ' + (site.errors || 0)
+    + ' 次（进程内计数，重启清零）';
+  facts.appendChild(calls);
+  // 库白名单是站点的关键配置，摆到卡片正面：不用点进去才知道这个站点能碰哪些库
+  const dbText = (site.dbs || []).length
+    ? (site.dbs.length === 1 && site.dbs[0] === '*' ? '全部' : site.dbs.join('、'))
+    : '全部';
+  const dbFact = fact('可访问的库', dbText);
+  dbFact.title = '默认库：' + (site.defaultDB || '全局默认');
+  facts.appendChild(dbFact);
+  card.appendChild(facts);
+
+  const foot = el('div', 'jsc-foot');
+  const edit = el('button', 'btn btn-sm jsc-edit', '内容管理');
+  edit.type = 'button';
+  edit.title = '改 ' + site.name + ' 的脚本与静态文件';
+  edit.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    openWorkspace('', site.main ? '' : site.name);
+  });
+  foot.appendChild(edit);
+  card.appendChild(foot);
+
+  const activate = () => { jsaSel = site.name; jsaPaint(); };
+  card.addEventListener('click', activate);
+  card.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); activate(); }
+  });
+  return card;
+}
+
 /* renderSitesOverview 是「站点管理」自己的主页：所有站点一张表。
    运行统计（调用 / 错误 / 趋势）是全进程合计、跨所有站点的，放它下面才说得通；
    放在某个站点页里，看的人会以为那是这个站点的数字。 */
@@ -558,7 +655,7 @@ function renderSitesOverview(body) {
   const t = el('div', 'jsa-home-title');
   t.appendChild(el('div', 'jsa-home-name', '全部站点'));
   t.appendChild(el('div', 'jsa-home-addr',
-    jsaSites.length + ' 个站点 · 上方统计为所有站点合计，表内为各站点单独计数'));
+    jsaSites.length + ' 个站点 · 上方统计为所有站点合计，卡片/表内为各站点单独计数'));
   head.appendChild(t);
   box.appendChild(head);
 
@@ -567,6 +664,21 @@ function renderSitesOverview(body) {
   const title = el('div', 'jsa-scripts-title', '站点');
   title.appendChild(el('span', 'jsa-scripts-n', ' · ' + jsaSites.length + ' 个'));
   hd.appendChild(title);
+
+  // 卡片 / 表格切换：卡片更像"站点一览"，表格便于横向比对数字。
+  // 用一组小按钮直给当前视图；默认卡片，选择记在 jsa.siteView。
+  const view = jsaSiteView();
+  const seg = el('div', 'jsa-view-seg');
+  for (const [mode, label, tip] of [['card', '▦', '卡片视图'], ['table', '☰', '表格视图']]) {
+    const b = el('button', 'jsa-view-btn' + (view === mode ? ' on' : ''), label);
+    b.type = 'button';
+    b.title = tip;
+    b.setAttribute('aria-label', tip);
+    b.setAttribute('aria-pressed', view === mode ? 'true' : 'false');
+    b.addEventListener('click', () => { if (view !== mode) jsaSetSiteView(mode); });
+    seg.appendChild(b);
+  }
+  hd.appendChild(seg);
 
   // 统计的重置入口跟着统计走（原来在页面标题栏里）
   const clear = el('button', 'btn btn-sm', '清空统计');
@@ -578,6 +690,16 @@ function renderSitesOverview(body) {
   wrap.appendChild(hd);
 
   const list = el('div', 'jsa-scripts-body');
+  if (view === 'card') {
+    const grid = el('div', 'jsa-site-cards');
+    for (const site of jsaSites) grid.appendChild(jsaSiteCard(site));
+    list.appendChild(grid);
+    wrap.appendChild(list);
+    box.appendChild(wrap);
+    body.insertBefore(box, body.firstChild);
+    return;
+  }
+
   const table = el('div', 'jsa-stable jsa-stable-sites');
   const th = el('div', 'jsa-srow jsa-shead');
   th.appendChild(el('div', 'c-name', '站点'));
@@ -763,8 +885,8 @@ function renderSiteHome(body, d) {
   const grid = el('div', 'jsa-home-grid');
   grid.appendChild(entry);
 
-  // 端口
-  const cPort = el('div', 'jsa-card');
+  // 端口（窄卡，和内容目录并排；内容目录是长路径，给它更宽的那格）
+  const cPort = el('div', 'jsa-card jsa-card-port');
   cPort.appendChild(el('div', 'jsa-card-k', '端口'));
   if (cur.main) {
     cPort.appendChild(el('div', 'jsa-card-v', String(cur.port)));
@@ -800,7 +922,7 @@ function renderSiteHome(body, d) {
   grid.appendChild(cPort);
 
   // 内容目录：新建站点时可以指定。这里显示真实路径，免得去 web/<名>/ 找了半天
-  const cDir = el('div', 'jsa-card');
+  const cDir = el('div', 'jsa-card jsa-card-dir');
   cDir.appendChild(el('div', 'jsa-card-k', '内容目录'));
   const dirV = el('div', 'jsa-card-v jsa-card-path', cur.root || '');
   dirV.title = cur.root || '';
@@ -828,12 +950,21 @@ function renderSiteHome(body, d) {
   };
   const fDbs = mkField('可访问的库', (cur.dbs || []).join(', '), '* 或 blog, shop');
   const fDef = mkField('默认库', cur.defaultDB || '', '留空 = 全局默认库');
-  // 两个字段并排：内容就几个字符，各占一整行（还拉满宽度）太浪费
+  // 两个字段铺开：整行均分，不再挤在左半边。标签在上、输入框在下 ——
+  // 横排时标签 88px + 短输入框看着局促，竖排一来对齐、二来输入框能自然撑开。
   const fields = el('div', 'jsa-fields');
+  fDbs.w.classList.add('jsa-field-stacked');
+  fDef.w.classList.add('jsa-field-stacked');
+  fDbs.i.classList.add('jsa-field-wide');
+  fDef.i.classList.add('jsa-field-wide');
   fields.appendChild(fDbs.w);
   fields.appendChild(fDef.w);
   cAcc.appendChild(fields);
+  // 告诉用户配置存哪：想直接改文件时不用猜，也不用担心两处改了互相覆盖。
+  cAcc.appendChild(el('div', 'jsa-card-sub',
+    '保存在站点目录的 db.js，直接改文件也即时生效。'));
 
+  // 开关单独一行，和字段之间留分隔，别跟在输入框后面挤成一团
   const swRow = el('div', 'jsa-field-row');
   const rLab = el('label', 'jsa-check');
   const rIn = document.createElement('input');
@@ -876,7 +1007,11 @@ function renderSiteHome(body, d) {
       await jsaReloadSites();
     } catch (e) { toast('保存失败：' + e.message, true); saveAcc.disabled = false; }
   });
-  cAcc.appendChild(saveAcc);
+  // 保存按钮右对齐：配置读起来是「从上到下填」，动作单独靠右成一行，
+  // 不再和注脚堆在左边。删站点仍在这张卡的最底部（见下方 danger）。
+  const accActions = el('div', 'jsa-acc-actions');
+  accActions.appendChild(saveAcc);
+  cAcc.appendChild(accActions);
 
   // 访问控制占整行，放最后：放中间会把「端口 / 内容」挤到下一行。
   grid.appendChild(cAcc);
@@ -912,8 +1047,8 @@ function renderSiteHome(body, d) {
       } catch (e) { toast('删除失败：' + e.message, true); }
     });
     danger.appendChild(del);
-    // 放在访问控制卡的最下面，用一条线隔开：危险操作靠着自己那一组配置，
-    // 不用滚到页面最底下才看见，也不会和上面的开关混在一起。
+    // 放在访问控制卡的最下面，通栏、左对齐：危险操作和上面的「保存」动作
+    // 分处两端（保存靠右、删除靠左），一眼能分清哪个是常规、哪个是不可逆。
     cAcc.appendChild(danger);
   }
 
@@ -1004,6 +1139,13 @@ const jsw = {
 
 function jswTab(path) {
   return jsw.tabs.find((t) => t.path === path) || null;
+}
+
+// 站点根目录的 db.js 是库配置：它出现在文件树里、能打开能编辑能保存，
+// 但不是接口脚本（/app/db 不存在），所以「运行」这条路要堵死。
+// 只认根目录 —— 子目录里同名的 db.js 是普通模块，照常能跑。
+function jswIsConfig(path) {
+  return (path || '') === 'db.js';
 }
 
 function jsHintOptions() {
@@ -1278,6 +1420,12 @@ function jswRenderTree() {
         row.appendChild(el('span', 'jsw-mod', '模块'));
         row.title = f.path + '\n模块文件：给 require 用，不挂路由（/app/lib/... 会 404）'
           + (f.summary ? '\n' + f.summary : '');
+      }
+      // db.js 是站点库配置：列在文件树里让人能改，但标出来它不是接口脚本，
+      // 免得悬停看到 /app/db 这个不存在的地址还以为能访问。
+      if (jswIsConfig(f.path)) {
+        row.appendChild(el('span', 'jsw-mod', '配置'));
+        row.title = f.path + '\n库配置：编辑保存后下一次请求就生效（不是接口脚本，不能运行）';
       }
       if (tab && tab.dirty) row.appendChild(el('span', 'jsw-dot', '●'));
       row.addEventListener('click', () => jswOpen(f.path));
@@ -1588,6 +1736,7 @@ function jswSyncHead() {
     bits.push((tab.size / 1024).toFixed(tab.size < 1024 ? 2 : 1) + ' KB');
     if (tab.mtime) bits.push(tab.mtime.slice(5, 19).replace('T', ' '));
     if (tab.dirty) bits.push('未保存');
+    if (jswIsConfig(tab.path)) bits.push('库配置（可编辑，不可运行）');
     if (!tab.canEdit) bits.push('只读（远程会话不能改脚本）');
     if (jswEl.meta) {
       jswEl.meta.textContent = bits.join(' · ');
@@ -1596,9 +1745,18 @@ function jswSyncHead() {
   }
   const saveBtn = document.getElementById('btnJSFileSave');
   const runBtn = document.getElementById('btnJSFileRun');
+  const runBtn2 = document.getElementById('btnJSFileRun2');
+  const noRun = !!tab && jswIsConfig(tab.path);
   const anyDirty = jsw.tabs.filter((t) => t.dirty).length;
   if (saveBtn) saveBtn.disabled = !tab || !tab.canEdit;
-  if (runBtn) runBtn.disabled = !tab || !tab.canEdit;
+  if (runBtn) {
+    runBtn.disabled = !tab || !tab.canEdit || noRun;
+    runBtn.title = noRun ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）' : '保存并运行（Ctrl+Enter）';
+  }
+  if (runBtn2) {
+    runBtn2.disabled = !tab || !tab.canEdit || noRun;
+    runBtn2.title = noRun ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）' : '保存并运行（Ctrl+Enter）';
+  }
   const maybe = document.getElementById('btnJSFileMaybe');
   if (maybe) {
     maybe.classList.toggle('hidden', anyDirty < 2);
@@ -1892,7 +2050,11 @@ function jswRunForm() {
   run.type = 'button';
   run.className = 'btn btn-sm';
   run.textContent = '运行';
-  run.title = '保存并运行（Ctrl+Enter）';
+  const runTab = jswTab(jsw.active);
+  const runBlocked = !runTab || !runTab.canEdit || jswIsConfig(runTab.path);
+  run.disabled = runBlocked;
+  run.title = jswIsConfig(runTab && runTab.path)
+    ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）' : '保存并运行（Ctrl+Enter）';
   run.addEventListener('click', () => jswRun(jsw.active));
   box.appendChild(run);
 
@@ -1947,6 +2109,12 @@ async function jswRun(path) {
   const tab = jswTab(path);
   if (!tab) {
     toast('先打开一个文件', true);
+    return;
+  }
+  // db.js 是库配置，不是接口脚本。即便用户从快捷键 / 右键菜单绕开置灰的
+  // 按钮，也在这里兜住 —— 真去请求 /app/db 只会得到莫名其妙的 404。
+  if (jswIsConfig(tab.path)) {
+    toast('db.js 是站点的库配置文件，只能编辑，不能运行', true);
     return;
   }
   // 静态文件没有「服务端执行」这回事：它只是被原样发给浏览器。
@@ -2161,7 +2329,8 @@ function jswEditorMenu(cm, tab, ev) {
     { label: '全选', hint: 'Ctrl+A', run: () => cm.execCommand('selectAll') },
     { sep: true },
     { label: '保存', hint: 'Ctrl+S', disabled: !canEdit || !tab.dirty, run: () => jswSave(tab.path) },
-    { label: '运行', hint: 'Ctrl+Enter', run: () => { jswSetPanel('output'); jswRun(tab.path); } },
+    { label: '运行', hint: 'Ctrl+Enter', disabled: jswIsConfig(tab.path),
+      run: () => { jswSetPanel('output'); jswRun(tab.path); } },
     { sep: true },
     { label: '关闭标签', hint: 'Ctrl+W', run: () => jswCloseTab(tab.path) },
   ];
@@ -2312,6 +2481,92 @@ window.jswNewDir = jswNewDir;
 window.jswDelete = jswDelete;
 window.jswRename = jswRename;
 window.jswSave = jswSave;
+
+/* ───────────── 面板拖拽 ─────────────
+   竖条改左侧文件树宽度，横条改底部输出面板高度。
+   和 app.js 的 editor-resize 同一套：pointer 事件 + setPointerCapture，
+   夹在上下限之间，双击回默认，尺寸写 localStorage（刷新后还在）。
+   宽度/高度走 CSS 变量，所以窄屏默认（170px）和预览加高都不冲突。 */
+(function initJswSplits() {
+  const body = document.querySelector('.jsw-body');
+  const side = document.querySelector('.jsw-side');
+  const panel = document.getElementById('jswPanel');
+  const vGrip = document.getElementById('jswSideSplit');
+  const hGrip = document.getElementById('jswPanelSplit');
+  if (!body || !side || !panel || !vGrip || !hGrip) return;
+
+  const SKEY = 'jsw.sideW', PKEY = 'jsw.panelH';
+  // 存过才写 inline 变量；没存过就留空，让 CSS 默认值生效
+  const stored = k => { const n = Number(localStorage.getItem(k)); return Number.isFinite(n) && n > 0 ? n : 0; };
+  const refreshCM = () => { for (const t of jsw.tabs) if (t.cm) t.cm.refresh(); };
+
+  let sideW = stored(SKEY), panelH = stored(PKEY);
+  if (sideW) side.style.setProperty('--jsw-side-w', sideW + 'px');
+  if (panelH) panel.style.setProperty('--jsw-panel-h', panelH + 'px');
+
+  // 编辑区至少留 420px 宽 / 190px 高，别把代码区挤没
+  const clampSide = w => Math.max(140, Math.min(w, Math.max(180, body.clientWidth - 420)));
+  const clampPanel = h => Math.max(96, Math.min(h, Math.max(120, body.clientHeight - 190)));
+
+  // 通用拖拽：axis=v 用 X 位移，axis=h 用反向 Y 位移（往上拖面板变高）
+  function bind(grip, axis, cls, getStart, clamp, apply, save, reset) {
+    grip.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      const startPos = axis === 'v' ? ev.clientX : ev.clientY;
+      const startSize = getStart();
+      let cur = startSize;
+      document.body.classList.add('jsw-resizing', cls);
+      try { grip.setPointerCapture(ev.pointerId); } catch (e) {}
+
+      const move = e => {
+        const pos = axis === 'v' ? e.clientX : e.clientY;
+        const delta = axis === 'v' ? pos - startPos : startPos - pos;
+        cur = clamp(startSize + delta);
+        apply(cur);
+      };
+      const end = () => {
+        document.body.classList.remove('jsw-resizing', cls);
+        grip.removeEventListener('pointermove', move);
+        grip.removeEventListener('pointerup', end);
+        grip.removeEventListener('pointercancel', end);
+        try { grip.releasePointerCapture(ev.pointerId); } catch (e) {}
+        save(cur);
+      };
+      grip.addEventListener('pointermove', move);
+      grip.addEventListener('pointerup', end);
+      grip.addEventListener('pointercancel', end);
+    });
+    // 双击回默认：清 inline 变量 + 清记忆，CSS 默认值立刻接管
+    grip.addEventListener('dblclick', ev => { ev.preventDefault(); reset(); });
+  }
+
+  bind(vGrip, 'v', 'jsw-resizing-v',
+    () => side.getBoundingClientRect().width,
+    clampSide,
+    w => { sideW = w; side.style.setProperty('--jsw-side-w', w + 'px'); refreshCM(); },
+    w => localStorage.setItem(SKEY, String(Math.round(w))),
+    () => { sideW = 0; side.style.removeProperty('--jsw-side-w'); localStorage.removeItem(SKEY); refreshCM(); });
+
+  bind(hGrip, 'h', 'jsw-resizing-h',
+    () => panel.getBoundingClientRect().height,
+    clampPanel,
+    h => { panelH = h; panel.style.setProperty('--jsw-panel-h', h + 'px'); refreshCM(); },
+    h => localStorage.setItem(PKEY, String(Math.round(h))),
+    () => { panelH = 0; panel.style.removeProperty('--jsw-panel-h'); localStorage.removeItem(PKEY); refreshCM(); });
+
+  // 窗口缩小后把记住的尺寸夹回来，别让面板顶到编辑器
+  window.addEventListener('resize', () => {
+    if (sideW) {
+      const w = clampSide(sideW);
+      if (w !== sideW) { sideW = w; side.style.setProperty('--jsw-side-w', w + 'px'); refreshCM(); }
+    }
+    if (panelH) {
+      const h = clampPanel(panelH);
+      if (h !== panelH) { panelH = h; panel.style.setProperty('--jsw-panel-h', h + 'px'); refreshCM(); }
+    }
+  });
+})();
 
 // 深链：本文件全部定义完之后再打开，不依赖 app.js 的定时器
 // （外部脚本 fetch 期间定时器可能先跑，那时这里还没定义）。

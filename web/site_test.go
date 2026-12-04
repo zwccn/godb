@@ -34,12 +34,20 @@ func siteServer(t *testing.T) (*Server, string) {
 		}
 		os.WriteFile(filepath.Join(static, "who.txt"), []byte(name), 0o644)
 		writeScript(t, root, "api/who.js", `Response.Ok({ site: "`+name+`" });`)
+		// 库白名单现在声明在站点自己的 db.js 里，不再放 config.Site。
+		dbcfg := config.SiteDBCfg{}
+		if name == "blog" {
+			dbcfg = config.SiteDBCfg{DBs: []string{"blog"}, DefaultDB: "blog"}
+		}
+		if err := config.SaveSiteDB(root, dbcfg); err != nil {
+			t.Fatalf("准备 %s 的 db.js: %v", name, err)
+		}
 	}
 
 	seed := config.Default()
 	seed.Sites = []config.Site{
 		{Name: "default", Port: 8080},
-		{Name: "blog", Port: 8081, DBs: []string{"blog"}, DefaultDB: "blog"},
+		{Name: "blog", Port: 8081},
 	}
 	seed.MainSite = "default"
 	store, err := config.Load(t.TempDir(), seed, nil)
@@ -211,8 +219,16 @@ func TestConfigSaveSites(t *testing.T) {
 		t.Errorf("主站点端口应当跟 network 走，得到 %d", main.Port)
 	}
 	shop, ok := got.SiteByName("shop")
-	if !ok || shop.Port != 9098 || shop.DefaultDB != "shop" {
+	if !ok || shop.Port != 9098 {
 		t.Errorf("shop 站点不对：%+v", shop)
+	}
+	// dbs/defaultDB 不再写进 config.json，而是在站点的 db.js 里。
+	shopDB, err := config.LoadSiteDB(gojs.SiteRoot(dataDir, "shop"))
+	if err != nil {
+		t.Fatalf("读 shop 的 db.js: %v", err)
+	}
+	if len(shopDB.DBs) != 1 || shopDB.DBs[0] != "shop" || shopDB.DefaultDB != "shop" {
+		t.Errorf("shop 的 db.js 不对：%+v", shopDB)
 	}
 
 	// 新站点的目录要顺手建好：否则配了站点、访问 /app/* 一律 404

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,20 @@ func (s *Server) knownSite(name string) bool {
 // siteStaticRoot 是站点的静态目录：<站点根>/wwwroot。
 func (s *Server) siteStaticRoot(r *http.Request) string { return s.SiteStaticDir(s.currentSite(r)) }
 
+// loadSiteDBCfg 是当前站点库配置的唯一入口：读站点目录下的 db.js。
+//
+// db.js 写错时返回 bad=true，调用方必须按"不允许任何库"处理 —— 配置坏了却
+// 放行全部库，等于白名单被悄悄拆掉，比明确拒绝危险得多。错误写日志，
+// 用户从 siteDBList 的报错提示里能看到文件名。
+func (s *Server) loadSiteDBCfg(r *http.Request) (dbc config.SiteDBCfg, bad bool) {
+	dbc, err := config.LoadSiteDB(s.siteRoot(r))
+	if err != nil {
+		log.Printf("[site] %s 的 db.js 无效：%v", s.siteNameFor(r), err)
+		return config.SiteDBCfg{DBs: []string{"<db.js 配置错误>"}}, true
+	}
+	return dbc, false
+}
+
 // siteConfig 返回当前站点的配置；没有配置存储时返回 false（单站点/测试）。
 func (s *Server) siteConfig(r *http.Request) (config SiteConfig, ok bool) {
 	if s.Config == nil {
@@ -115,49 +130,41 @@ func (s *Server) siteConfig(r *http.Request) (config SiteConfig, ok bool) {
 	if !found {
 		return SiteConfig{}, false
 	}
-	return SiteConfig{Name: site.Name, DefaultDB: site.DefaultDB, DBs: site.DBs, Allows: site.AllowsDB}, true
+	dbc, bad := s.loadSiteDBCfg(r)
+	if bad {
+		return SiteConfig{}, false
+	}
+	return SiteConfig{Name: site.Name, DefaultDB: dbc.DefaultDB, DBs: dbc.DBs, Allows: dbc.Allows}, true
 }
 
-// siteDefaultDB 返回站点配置的默认库（空表示用全局默认库）。
+// siteDefaultDB 返回站点 db.js 里的默认库（空表示用全局默认库）。
 func (s *Server) siteDefaultDB(r *http.Request) string {
-	if s.Config == nil {
+	dbc, bad := s.loadSiteDBCfg(r)
+	if bad {
 		return ""
 	}
-	c := s.Config.Get()
-	site, ok := c.SiteByName(s.currentSite(r))
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(site.DefaultDB)
+	return strings.TrimSpace(dbc.DefaultDB)
 }
 
-// siteAllowsDB 判断当前站点能否访问某个库（没有配置存储时一律允许）。
+// siteAllowsDB 判断当前站点能否访问某个库（只看 db.js）。
 func (s *Server) siteAllowsDB(r *http.Request, name string) bool {
-	if s.Config == nil {
-		return true
+	dbc, bad := s.loadSiteDBCfg(r)
+	if bad {
+		return false
 	}
-	c := s.Config.Get()
-	site, ok := c.SiteByName(s.currentSite(r))
-	if !ok {
-		return true
-	}
-	return site.AllowsDB(name)
+	return dbc.Allows(name)
 }
 
 // siteDBList 把允许的库拼成给用户看的一段文字。
 func (s *Server) siteDBList(r *http.Request) string {
-	if s.Config == nil {
+	dbc, bad := s.loadSiteDBCfg(r)
+	if bad {
+		return "db.js 配置错误（详见控制台日志）"
+	}
+	if dbc.All() {
 		return "全部"
 	}
-	c := s.Config.Get()
-	site, ok := c.SiteByName(s.currentSite(r))
-	if !ok {
-		return "全部"
-	}
-	if site.AllDBs() {
-		return "全部"
-	}
-	return strings.Join(site.DBs, ", ")
+	return strings.Join(dbc.DBs, ", ")
 }
 
 // SiteConfig 是"当前站点对库的限制"的最小视图（避免 web 到处 import config 细节）。

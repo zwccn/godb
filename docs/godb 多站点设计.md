@@ -36,8 +36,8 @@
 {
   "network": { "httpPort": 8080, "httpRemote": false, "pgPort": 6432, ... },
   "sites": [
-    { "name": "default", "port": 8080, "remote": false, "dbs": ["*"], "defaultDB": "" },
-    { "name": "blog",    "port": 8081, "remote": true,  "dbs": ["blog"], "defaultDB": "blog" }
+    { "name": "default", "port": 8080, "remote": false },
+    { "name": "blog",    "port": 8081, "remote": true }
   ],
   "mainSite": "default"
 }
@@ -48,8 +48,26 @@
 | `name` | 目录名规则（小写字母/数字/下划线，首字符非数字，≤63），唯一 |
 | `port` | 1~65535，站点间唯一，且不能等于 `pgPort` |
 | `remote` | 与现有 `httpRemote` 同义：false 只监听回环，true 监听 `0.0.0.0` |
-| `dbs` | `["*"]` 表示全部库；否则是允许列表（`?db=` 只能在这里面） |
-| `defaultDB` | 空 = 默认库 `godb`；非空必须在 `dbs` 内 |
+
+**站点能访问哪些库不写在这里**，而是声明在该站点目录下的 `db.js`：
+
+```js
+// <数据目录>/web/blog/db.js
+module.exports = {
+  dbs: ["blog", "shop"],   // 白名单；留空或 ["*"] 表示全部库
+  defaultDB: "blog"        // 没带 ?db= 时用的库；空 = 全局默认库
+};
+```
+
+`dbs` 是白名单：物理上有 3 个库、这里只列 2 个，第三个库对这个站点的脚本就不可见。
+`db.js` 由控制台「访问控制」卡片维护，也可以直接改文件 —— 手改后下一次请求就生效
+（按文件时间戳失效缓存，不用重启）。它也会出现在编辑器的文件树里，可以打开、编辑、保存，
+但「运行」是置灰的：它不是接口脚本，`/app/db` 这个地址并不存在。字符串必须用双引号，
+因为用的是项目自带的 JS 解释器（和普通脚本同一套限制）。
+
+`db.js` 写错时是 **fail-closed**：站点拒绝执行脚本并写日志，绝不退回"不限库"——
+配置坏了却放行全部库，等于白名单被悄悄拆掉。老 `config.json` 里的 `dbs`/`defaultDB`
+在启动时会自动迁进各站点的 `db.js` 并从 `config.json` 清掉，所以两处不会同时生效。
 
 **兼容**：没有 `sites` 配置时，自动派生出单站点 `default`（端口/remote 取 `network` 的老字段），
 所以旧 `config.json` 不用改也能起来。
@@ -67,9 +85,9 @@
 
 `currentDB(r)` 的取值顺序改成：
 
-1. `?db=` —— 必须在站点 `dbs` 允许列表内，否则 **400**：`站点 blog 不能访问库 shop（允许：blog）`
+1. `?db=` —— 必须在站点 `db.js` 的 `dbs` 允许列表内，否则 **400**：`站点 blog 不能访问库 shop（允许：blog）`
 2. cookie `godb_db_<站点名>` —— 只在主站点生效（副站点没有控制台，不认它）
-3. 站点 `defaultDB`
+3. 站点 `db.js` 里的 `defaultDB`
 4. 全局默认库
 
 **cookie 必须按站点改名**：浏览器 cookie 不区分端口，`godb_sid` / `godb_db`
@@ -79,7 +97,7 @@
 
 | 文件 | 改什么 | 量 |
 |---|---|---|
-| `config/config.go` | 新增 `Site`、`Sites []Site`、`MainSite`；`Validate` 加端口唯一/目录名/`dbs`/`defaultDB` 校验；`Default()` 给单站点；`Normalize()` 把老 `network` 派生为单站点 | ~200 |
+| `config/config.go` | 新增 `Site`、`Sites []Site`、`MainSite`；`Validate` 加端口唯一/目录名校验（库配置的校验后来随 `db.js` 迁走）；`Default()` 给单站点；`Normalize()` 把老 `network` 派生为单站点 | ~200 |
 | `config/sites.go`（新） | `SiteByName`、`Main()`、`AllowedDBs()`、端口冲突检查 | ~90 |
 | `web/site.go`（新） | `siteOf(r)`（从 context 取，缺省主站点）、`siteRoot(r)`、`siteStaticRoot(r)` | ~80 |
 | `web/server.go` | `Routes()` 拆成 `mainRoutes()` / `siteRoutes(site)`；`Handler()` 用主站点；`currentDB` 走站点允许列表 | ~120 |
@@ -100,7 +118,7 @@
 | 站点目录不存在 | `站点 blog 的目录不存在：<数据目录>/web/blog（放一个 index.js 即可）` |
 | 端口重复 | `站点 a 和 b 用了同一个端口 8081` |
 | 端口被占 | `站点 blog 的端口 8081 已被占用：listen tcp 127.0.0.1:8081: bind: ...` |
-| `defaultDB` 不在 `dbs` | `站点 blog 的 defaultDB "shop" 不在允许列表 [blog] 里` |
+| `defaultDB` 不在 `dbs` | `db.js 的 defaultDB "shop" 不在 dbs 允许列表里` |
 | 访问未授权库 | `站点 blog 不能访问库 shop（允许：blog）` |
 | 站点名非法 | `站点名只能用小写字母、数字、下划线，且不能以数字开头：Blog-1` |
 | 非主站点访问控制台 API | 404（日志记一条 `[site:blog] /api/... 403→404`） |
@@ -109,7 +127,7 @@
 
 | 类 | 用例 |
 |---|---|
-| 配置 | 老配置无 `sites` → 派生单站点；端口重复/等于 pgPort → 拒绝；`defaultDB` 越界 → 拒绝 |
+| 配置 | 老配置无 `sites` → 派生单站点；端口重复/等于 pgPort → 拒绝；老 `dbs`/`defaultDB` 迁进 `db.js` 后从 JSON 清掉；`db.js` 里 `defaultDB` 越界 → 拒绝且 fail-closed |
 | 迁移 | 老布局 `web/index.js` + `wwwroot/` → 自动进 `web/default/`；再启动一次不重复搬 |
 | 路由 | 主站点 `/api/config` 200；副站点 `/api/config` **404**；副站点 `/app/x`、`/wwwroot/a.png` 正常 |
 | 隔离 | 两个站点各有 `api/x.js`，返回各自内容；静态各取各自 `wwwroot` |

@@ -58,8 +58,8 @@ func TestSitesValidation(t *testing.T) {
 		{"站点名非法", func(c *Config) { c.Sites[1].Name = "Blog-1" }, "站点名只能用"},
 		{"站点名重复", func(c *Config) { c.Sites[1].Name = "default" }, "站点名重复"},
 		{"和 PG 端口冲突", func(c *Config) { c.Sites[1].Port = c.Network.PGPort }, "PostgreSQL 端口"},
-		{"defaultDB 越界", func(c *Config) { c.Sites[1].DefaultDB = "shop" }, "不在允许列表"},
-		{"库名非法", func(c *Config) { c.Sites[1].DBs = []string{"Bad Name"} }, "非法库名"},
+		// dbs/defaultDB 的校验已随配置搬到 db.js（见 sitedb_test.go），
+		// 这里不再拿 Site 的老字段测 Config.Validate。
 		{"mainSite 不存在", func(c *Config) { c.MainSite = "nope" }, "不在 sites 里"},
 	}
 	for _, c := range cases {

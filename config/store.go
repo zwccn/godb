@@ -70,6 +70,12 @@ func Load(dir string, seed Config, seedFlags []string) (*Store, error) {
 		// 用户翻配置文件看不出 /app/* 到底开没开 —— 配置的唯一来源就成了空话。
 		before, _ := json.Marshal(c)
 		c.Normalize()
+		// 老配置里的 dbs/defaultDB 迁进各站点 db.js，再从内存里清掉。
+		// 这步必须在 Validate 之前：老字段的合法性由 SaveSiteDB 负责检查。
+		migrated, err := MigrateSiteDBs(dir, c.Sites)
+		if err != nil {
+			return nil, fmt.Errorf("配置文件 %s 的库配置迁移失败: %w", s.path, err)
+		}
 		after, _ := json.Marshal(c)
 		if err := c.Validate(); err != nil {
 			return nil, fmt.Errorf("配置文件 %s 不合法: %w", s.path, err)
@@ -78,7 +84,7 @@ func Load(dir string, seed Config, seedFlags []string) (*Store, error) {
 		s.IgnoredFlags = append(s.IgnoredFlags, seedFlags...)
 		// 迁移过、或规范化补了内容，就写回文件：不然每次启动都要再算一遍，
 		// 用户也看不到新增的字段（会以为面板上的开关没保存）。
-		if oldVer < c.Version || !bytes.Equal(before, after) {
+		if oldVer < c.Version || migrated || !bytes.Equal(before, after) {
 			if err := writeAtomic(s.path, c); err != nil {
 				return nil, fmt.Errorf("配置文件 %s 已升级到 v%d，但写回失败: %w", s.path, c.Version, err)
 			}
@@ -105,6 +111,11 @@ func Load(dir string, seed Config, seedFlags []string) (*Store, error) {
 // 调用方可以安全地认为「保存失败 = 什么都没变」。
 func (s *Store) Save(c Config) (Config, error) {
 	c.Normalize()
+	// 库配置唯一来源在 db.js。调用方万一还传了老字段（老代码路径），
+	// 这里迁到 db.js 后清掉，保证写出去的 config.json 里没有它们。
+	if _, err := MigrateSiteDBs(filepath.Dir(s.path), c.Sites); err != nil {
+		return Config{}, err
+	}
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

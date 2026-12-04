@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"godb/config"
 	"godb/gojs"
 )
 
@@ -27,6 +28,14 @@ import (
 // 不做定时任务 —— 有人来删东西时顺手清一次，够用且没有后台 goroutine。
 const maxTrashKeep = 7 * 24 * time.Hour
 
+// isSiteDBFile 判断相对路径是不是站点的库配置文件。只认根目录的 db.js ——
+// 子目录里同名的文件是普通模块，不该拦。
+func isSiteDBFile(rel string) bool {
+	return filepath.ToSlash(filepath.Clean(rel)) == config.SiteDBFile
+}
+
+const dbFileLocked = "db.js 是站点的库配置文件：可以在文件列表里打开它编辑内容，但不能在这里新建、改名或删除它（删掉会静默变成不限库）"
+
 type jsFileOpReq struct {
 	Path string `json:"path"` // 新建/删除的目标
 	To   string `json:"to"`   // 改名的目标
@@ -42,6 +51,10 @@ func (s *Server) handleJSAppNew(w http.ResponseWriter, r *http.Request) {
 	full, err := gojs.ResolveNewFile(root, req.Path)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": jsPathError(err)})
+		return
+	}
+	if isSiteDBFile(req.Path) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": dbFileLocked})
 		return
 	}
 	if _, err := os.Stat(full); err == nil {
@@ -93,6 +106,10 @@ func (s *Server) handleJSAppRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": jsPathError(err)})
 		return
 	}
+	if isSiteDBFile(req.Path) || isSiteDBFile(req.To) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": dbFileLocked})
+		return
+	}
 	if _, err := os.Stat(to); err == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "目标已经有同名文件或目录了"})
 		return
@@ -126,6 +143,10 @@ func (s *Server) handleJSAppDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if filepath.Clean(full) == filepath.Clean(mustAbs(root)) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不能删站点根目录"})
+		return
+	}
+	if isSiteDBFile(req.Path) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": dbFileLocked})
 		return
 	}
 	if _, err := os.Stat(full); err != nil {

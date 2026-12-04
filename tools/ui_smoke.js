@@ -187,25 +187,49 @@ async function segJsapp(cdp) {
   check('JS 应用：左栏不再挂文件', d.filesInNav === 0, d.filesInNav + ' 个');
   check('JS 应用：顶部没有「工作区」「站点」按钮', !d.workspaceBtn && !d.siteBtn);
 
-  // 进来先落在「全部站点」：统计是所有站点合计的，不该挂在某个站点下面
+  // 进来先落在「全部站点」：统计是所有站点合计的，不该挂在某个站点下面。
+  // 视图默认是卡片，表格要手动切 —— 两条都验，免得改了默认就把表格弄丢。
   const siteOv = await cdp.eval(`(() => ({
     title: (document.querySelector('.jsa-home-name') || {}).textContent || '',
-    rows: document.querySelectorAll('.jsa-stable .jsa-srow:not(.jsa-shead)').length,
+    cards: document.querySelectorAll('.jsa-site-cards .jsa-site-card').length,
+    cardNames: [...document.querySelectorAll('.jsa-site-card .jsc-name')].map(x => x.textContent),
+    cardFacts: [...document.querySelectorAll('.jsa-site-card .jsc-fact-k')].map(x => x.textContent),
+    viewOn: [...document.querySelectorAll('.jsa-view-btn.on')].map(x => x.getAttribute('aria-label')),
     stats: (() => { const s = document.querySelector('.jsa-stats'); return !!s && !s.hidden; })(),
     kpis: document.querySelectorAll('.jsa-kpi').length,
+  }))()`);
+  check('站点管理：默认落在「全部站点」，卡片视图列出所有站点',
+    /全部站点/.test(siteOv.title) && siteOv.cards >= 2 && /default/.test(siteOv.cardNames.join(' ')),
+    `${siteOv.title} · ${siteOv.cards} 卡 · 视图 ${siteOv.viewOn.join('/')}`);
+  check('站点管理：默认就是卡片视图，卡片上有脚本/调用/库',
+    siteOv.viewOn.includes('卡片视图')
+      && ['脚本', '调用', '可访问的库'].every(k => siteOv.cardFacts.includes(k)),
+    siteOv.viewOn.join('/') + ' | ' + siteOv.cardFacts.join('/'));
+  check('站点管理：统计在总览层（所有站点合计），5 张 KPI',
+    siteOv.stats === true && siteOv.kpis === 5, `${siteOv.kpis} 张 · 统计${siteOv.stats ? '显示' : '隐藏'}`);
+
+  // 切到表格视图：原来的按站点分列调用数还在
+  await cdp.eval(`[...document.querySelectorAll('.jsa-view-btn')].find(b => b.title === '表格视图').click()`);
+  await sleep(350);
+  const siteTbl = await cdp.eval(`(() => ({
+    on: [...document.querySelectorAll('.jsa-view-btn.on')].map(x => x.getAttribute('aria-label')),
+    cards: document.querySelectorAll('.jsa-site-cards .jsa-site-card').length,
+    rows: document.querySelectorAll('.jsa-stable-sites .jsa-srow:not(.jsa-shead)').length,
     numCols: [...document.querySelectorAll('.jsa-stable-sites .jsa-shead .c-num')].map(x => x.textContent),
     numCells: document.querySelectorAll('.jsa-stable-sites .jsa-srow:not(.jsa-shead) .c-num').length,
   }))()`);
-  check('站点管理：默认落在「全部站点」，列出所有站点',
-    /全部站点/.test(siteOv.title) && siteOv.rows >= 2, `${siteOv.title} · ${siteOv.rows} 行`);
-  check('站点管理：统计在总览层（所有站点合计），5 张 KPI',
-    siteOv.stats === true && siteOv.kpis === 5, `${siteOv.kpis} 张 · 统计${siteOv.stats ? '显示' : '隐藏'}`);
-  check('站点管理：概览表按站点分列调用数',
-    siteOv.numCols.includes('调用') && siteOv.numCells >= 2,
-    siteOv.numCols.join('/') + ' · ' + siteOv.numCells + ' 格');
+  check('站点管理：切表格后按站点分列调用数，卡片收起',
+    siteTbl.on.includes('表格视图') && siteTbl.cards === 0 && siteTbl.rows >= 2
+      && siteTbl.numCols.includes('调用') && siteTbl.numCells >= 2,
+    siteTbl.on.join('/') + ' · ' + siteTbl.rows + ' 行 · ' + siteTbl.numCells + ' 格');
+  // 切回卡片并记住：下面的点站点仍从卡片进入
+  await cdp.eval(`[...document.querySelectorAll('.jsa-view-btn')].find(b => b.title === '卡片视图').click()`);
+  await sleep(350);
+  check('站点管理：能切回卡片视图',
+    await cdp.eval(`document.querySelectorAll('.jsa-site-cards .jsa-site-card').length >= 2`));
 
-  // 点一行 → 该站点的配置页（这里不该再出现全局统计）
-  await cdp.eval(`document.querySelector('.jsa-srow:not(.jsa-shead)').click()`);
+  // 点卡片 → 该站点的配置页（这里不该再出现全局统计）
+  await cdp.eval(`document.querySelector('.jsa-site-card').click()`);
   await sleep(500);
   const d2 = await cdp.eval(`(() => {
     const cards = [...document.querySelectorAll('.jsa-home .jsa-card')];
@@ -268,6 +292,24 @@ async function segJsapp(cdp) {
     secs.titles.includes('脚本') && secs.titles.includes('静态文件')
     && /服务端执行/.test(secs.hints.join(' ')) && /发给浏览器/.test(secs.hints.join(' ')),
     secs.titles.join(' / '));
+
+  // db.js 是库配置：列在文件树里、能打开能编辑，但「运行」置灰（不是接口脚本）
+  const dbNode = await cdp.eval(`[...document.querySelectorAll('#jswTree .jsw-node.jsw-file')]
+    .some(e => e.textContent.includes('db.js'))`);
+  check('db.js：出现在编辑器文件树里', dbNode === true);
+  await cdp.eval(`jswOpen('db.js')`);
+  await waitFor(cdp, `jsw.active === 'db.js'`, '打开 db.js', 5000);
+  const dbState = await cdp.eval(`(() => ({
+    src: (jswTab('db.js') && jswTab('db.js').cm ? jswTab('db.js').cm.getValue() : ''),
+    head: document.getElementById('btnJSFileRun').disabled,
+    meta: (document.querySelector('#jsfilePanel .jsw-meta') || {}).textContent || '',
+  }))()`);
+  await cdp.eval(`jswSetPanel('output')`);
+  const dbRun2 = await cdp.eval(`document.getElementById('btnJSFileRun2').disabled`);
+  check('db.js：可打开编辑，且两个「运行」按钮都置灰',
+    /module\.exports/.test(dbState.src) && dbState.head === true && dbRun2 === true,
+    'src=' + dbState.src.slice(0, 30) + ' head=' + dbState.head + ' run2=' + dbRun2);
+  await cdp.eval(`jswCloseTab('db.js')`);
 
   // （链式补全的 UI 验证要真的打开一个文件，openScriptFile 在编辑页已打开时会卡住，
   //   这里不测；逻辑由 gojs-hint 的正则单测 + 手工确认覆盖。）

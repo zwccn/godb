@@ -1040,9 +1040,13 @@ try {
       <div id="jswTree" class="jsw-tree" role="tree" aria-label="脚本文件"></div>
       <div class="jsw-side-foot" id="jswSideFoot"></div>
     </aside>
+    <!-- 拖这条改左侧文件树宽度（双击恢复默认） -->
+    <div id="jswSideSplit" class="jsw-split jsw-split-v" title="拖动改变文件树宽度，双击恢复默认"></div>
     <div class="jsw-main">
       <div id="jswTabs" class="jsw-tabs" role="tablist" aria-label="打开的文件"></div>
       <div id="jswEditors" class="jsw-editors"></div>
+      <!-- 拖这条改底部输出面板高度（双击恢复默认） -->
+      <div id="jswPanelSplit" class="jsw-split jsw-split-h" title="拖动改变输出面板高度，双击恢复默认"></div>
       <div class="jsw-panel" id="jswPanel">
         <div class="jsw-panel-head">
           <button class="jsw-ptab on" data-p="problems" type="button">问题 <span id="jswProbCount" class="jsw-pcount">0</span></button>
@@ -1475,6 +1479,40 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
       <div class="foot-actions">
         <button id="btnPromptCancel" class="btn btn-sm">取消</button>
         <button id="btnPromptOk" class="btn btn-primary btn-sm">确定</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新增站点：三个字段，用居中弹窗填，不再挤在 238px 的左栏里 -->
+<div id="siteAddModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="新增站点">
+  <div class="modal-card narrow site-add">
+    <div class="modal-head">
+      <span>新增站点</span>
+      <button id="btnSiteAddClose" class="icon-btn" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="set-row">
+        <label for="siteAddName">站点名</label>
+        <input id="siteAddName" type="text" spellcheck="false" autocomplete="off"
+               placeholder="比如 shop（小写字母 / 数字 / 下划线）">
+      </div>
+      <div class="set-row">
+        <label for="siteAddPort">端口</label>
+        <input id="siteAddPort" type="number" min="1" max="65535" placeholder="比如 8082">
+      </div>
+      <div class="set-row">
+        <label for="siteAddDir">内容目录</label>
+        <input id="siteAddDir" type="text" spellcheck="false" autocomplete="off"
+               placeholder="可选，如 sites/shop；留空 = web/&lt;站点名&gt;">
+      </div>
+      <div class="set-hint">站点名小写开头，端口 1~65535。内容目录相对数据目录，新建后不再改。</div>
+    </div>
+    <div class="modal-foot">
+      <span id="siteAddHint" class="modal-hint"></span>
+      <div class="foot-actions">
+        <button id="btnSiteAddCancel" class="btn btn-sm">取消</button>
+        <button id="btnSiteAddOk" class="btn btn-primary btn-sm">创建</button>
       </div>
     </div>
   </div>

@@ -224,7 +224,8 @@ func (s *Server) HandlerForSite(site string) http.Handler {
 	} else {
 		h = s.withAuth(s.siteRoutes())
 	}
-	return withSite(site, h)
+	// 压缩放最外层：路由、鉴权、静态文件都受益，且不需要各自关心。
+	return withGzip(withSite(site, h))
 }
 
 func newID() string {

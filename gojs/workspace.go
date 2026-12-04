@@ -291,7 +291,22 @@ var paramFilePattern = regexp.MustCompile(`^\[([A-Za-z_][A-Za-z0-9_]*)\]\.js$`)
 // 只支持**最后一段**作为参数：`/app/api/users/42/posts` 这种要参数在中间的，
 // 得往上再套目录（web/api/users/[id]/posts.js），真到那一步就该考虑改成
 // 查询串传参了（`?userId=42`），不必让路由规则长成框架。
+
+// isModulePath 判断这条请求路径落在模块目录里。
+// 只认根下的 lib/：api/lib/x.js 仍然可以是接口（那是"这个接口的私有实现"）。
+func isModulePath(urlPath string) bool {
+	clean := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	return clean == "lib" || strings.HasPrefix(clean, "lib/")
+}
+
 func ResolveRoute(webRoot, urlPath string) (string, map[string]string, error) {
+	// lib/ 是模块目录：里面的文件给 require 用，不挂路由。
+	// 不排除的话 /app/lib/reply 能直接访问到内部工具函数 —— 既是暴露面，
+	// 也让脚本列表里多出一堆"看着像接口其实不是"的行。
+	// require 走的是 ResolveModule，和这里不是一条路，所以照常可用。
+	if isModulePath(urlPath) {
+		return "", nil, ErrNotFound
+	}
 	file, err := ResolveScript(webRoot, urlPath)
 	if err == nil {
 		return file, nil, nil

@@ -1228,6 +1228,12 @@ function jswRenderTree() {
       } else {
         row.title = f.url + (f.summary ? '\n' + f.summary : '');
       }
+      // lib/ 下的是模块：不挂路由，别照着 URL 去访问
+      if (f.module) {
+        row.appendChild(el('span', 'jsw-mod', '模块'));
+        row.title = f.path + '\n模块文件：给 require 用，不挂路由（/app/lib/... 会 404）'
+          + (f.summary ? '\n' + f.summary : '');
+      }
       if (tab && tab.dirty) row.appendChild(el('span', 'jsw-dot', '●'));
       row.addEventListener('click', () => jswOpen(f.path));
       row.addEventListener('contextmenu', (ev) => {
@@ -1411,7 +1417,9 @@ async function jswOpen(path) {
     path: d.path || path,
     etag: d.etag || '',
     dirty: false,
-    error: d.error || null,
+    // 只有 .js 会有语法错误：后端对 HTML 也尝试解析，那份 error 存进来
+    // 会让「问题 N」一直亮着，点开却什么都没有
+    error: /\.js$/i.test(d.path || path) ? (d.error || null) : null,
     view: d,
     size: d.size || 0,
     mtime: d.mtime || '',

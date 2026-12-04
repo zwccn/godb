@@ -8706,3 +8706,13 @@ body[data-nav="off"] .er { left: 0; }
   margin-left: 1px;
 }
 .sn-sub.sn-hidden { display: none; }
+
+/* 模块标记：lib/ 下的文件不挂路由 */
+.jsw-mod {
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: calc(9.5px * var(--fs));
+  color: var(--text-3);
+  border: 0.5px solid var(--border);
+  border-radius: 3px;
+}

@@ -21,10 +21,13 @@ import (
 
 // jsappScript 是清单里的一行。
 type jsappScript struct {
-	Path  string `json:"path"`  // 相对 web/：api/partner.js
-	URL   string `json:"url"`   // 访问路径：/app/api/partner（参数段写成 :id）
-	Size  int64  `json:"size"`  // 字节
-	MTime string `json:"mtime"` // 便于看出"哪个是刚改的"
+	// Module 表示这是 lib/ 下的模块（给 require 用，不挂路由）。
+	// 前端据此标一行「模块」，免得有人照着 URL 去访问它。
+	Module bool   `json:"module,omitempty"`
+	Path   string `json:"path"`  // 相对 web/：api/partner.js
+	URL    string `json:"url"`   // 访问路径：/app/api/partner（参数段写成 :id）
+	Size   int64  `json:"size"`  // 字节
+	MTime  string `json:"mtime"` // 便于看出"哪个是刚改的"
 	// Summary 是文件开头那行 `// 说明`。概览页的卡片靠它说清"这个接口干什么" ——
 	// 光看路径猜不出来，而脚本里本来就有这行注释。
 	Summary string `json:"summary,omitempty"`
@@ -224,6 +227,8 @@ func listScripts(root string) ([]jsappScript, []string) {
 			Size:    st.Size(),
 			MTime:   st.ModTime().Format(time.RFC3339),
 			Summary: scriptSummary(path),
+			// lib/ 下的是模块：不挂路由，界面上标出来
+			Module: rel == "lib" || strings.HasPrefix(rel, "lib/"),
 		})
 		return nil
 	})

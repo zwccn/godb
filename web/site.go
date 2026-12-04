@@ -140,6 +140,30 @@ func (s *Server) siteConfig(r *http.Request) (config SiteConfig, ok bool) {
 	return SiteConfig{Name: site.Name, DefaultDB: dbc.DefaultDB, AllowDBs: dbc.AllowDBs, Allows: dbc.Allows}, true
 }
 
+// siteDBChoices 返回"这个站点能用、而且真实存在的库名"，给脚本里的 db.dbs 用。
+//
+// 只列真实存在的：枚举的意义是"照着写不会错"，把已删除的库列进来就又变成陷阱。
+// 顺序固定（默认库在前，其余按名字），补全列表才不会每次刷新都跳。
+func (s *Server) siteDBChoices(r *http.Request) []string {
+	dbc, bad := s.loadSiteDBCfg(r)
+	if bad {
+		return nil
+	}
+	if s.DBs == nil {
+		if s.DB != nil {
+			return []string{s.DB.Name}
+		}
+		return nil
+	}
+	out := make([]string, 0, 4)
+	for _, n := range s.DBs.Names() {
+		if dbc.Allows(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // siteDefaultDB 返回站点 db.js 里的默认库（空表示用全局默认库）。
 func (s *Server) siteDefaultDB(r *http.Request) string {
 	dbc, bad := s.loadSiteDBCfg(r)

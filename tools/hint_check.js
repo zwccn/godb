@@ -279,6 +279,28 @@ Hint.setFile(baseFile);
   Hint.setFile(baseFile);
 }
 
+// 7. 库名枚举：db.dbs. 之后列出这个站点能用的库（名字就是值，可直接喂给 use）
+{
+  Hint.configure({
+    globals: [{
+      name: 'db', kind: 'object',
+      members: [
+        { name: 'dbs', sig: '库名枚举 · db.dbs.blog', type: 'object' },
+        { name: 'use', sig: '(库名) → db' },
+      ],
+    }],
+    keywords: [],
+    dbs: ['godb', 'blog'],
+  });
+  Hint.setFile(baseFile);
+  const t = 'db.use(db.dbs.';
+  const cm = fakeCM(t, 0, t.length);
+  check('db.dbs. 列出库名', (Hint.complete(cm) || { list: [] }).list.map((i) => i.text),
+    ['godb', 'blog']);
+  Hint.configure({ globals: [], keywords: [] });
+  Hint.setFile(baseFile);
+}
+
 if (failed) {
   console.log('\n失败 ' + failed + ' 项');
   process.exit(1);

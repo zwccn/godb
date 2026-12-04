@@ -28,6 +28,7 @@
     links: {},          // 别名 → 库名（db. 之后列出来）
     linkTables: {},     // 别名 → 该库的表名（db.db1.table. / db.db1.from(" 之后）
     linkSchemas: {},    // 别名 → 表 → 列（lambda 参数补全用）
+    dbNames: [],        // 这个站点能用的库名（db.dbs. 之后列出来）
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -37,6 +38,7 @@
     state.globals = payload.globals || [];
     state.keywords = payload.keywords || [];
     state.queryMembers = payload.queryMembers || [];
+    state.dbNames = payload.dbs || [];
     state.byName = new Map();
     state.globals.forEach((g) => state.byName.set(g.name, g));
   }
@@ -504,6 +506,12 @@
       if (methods) {
         return build(methods.map((x) => makeItem(x[0], x[1], 'fn')), word, from, cur);
       }
+    }
+
+    // `db.dbs.` → 这个站点能用的库名（填进去就是库名字符串，可直接喂给 use）
+    const dbEnum = /db\s*\.\s*dbs\s*\.\s*[A-Za-z_$]*$/.exec(before);
+    if (dbEnum && state.dbNames.length) {
+      return build(state.dbNames.map((n) => makeItem(n, '库', 'value')), word, from, cur);
     }
 
     // `db.old.table.` → 那个库的表名（别名的表和默认库分开给）

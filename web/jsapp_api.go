@@ -413,7 +413,7 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 		ETag:    etagOf(st),
 		MTime:   st.ModTime().Format(time.RFC3339),
 		Modules: []jsappModule{},
-		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords, QueryMembers: jsHintQueryMembers, Links: s.siteDBLinks(r)},
+		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords, QueryMembers: jsHintQueryMembers, Links: s.siteDBLinks(r), DBs: s.siteDBChoices(r)},
 		CanEdit: isLocalRequest(r),
 	}
 

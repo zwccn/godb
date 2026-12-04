@@ -887,10 +887,16 @@ const posts = db.db2.from("articles").count();
 // 也可以临时按库名取，不用写配置：
 const t = db.use("shop");
 
-Response.Ok({ n, posts, current: db.name });
+// 库名记不住就查枚举：db.dbs 是"能用且真实存在"的库名，值是库名字符串
+const h = db.use(db.dbs.shop);
+Response.Ok({ n, posts, current: db.name, names: Object.keys(db.dbs) });
 ```
 
 要点：
+
+- `db.dbs` 是**库名枚举**（`db.dbs.blog` 的值就是 `"blog"`），只列这个站点
+  `allowDbs` 允许、且磁盘上真实存在的库；编辑器里 `db.dbs.` 之后会列出候选，
+  所以不用背库名，也不会拼错。要遍历用 `Object.keys(db.dbs)`。
 
 - 别名句柄和 `db` 是同一类对象（`query/one/exec/try/insert/insertMany/update/delete/from/table/begin/tx`）。
 - **别名直接写赋值，别加 `const`/`let`**：配置里没有作用域，加了就读不到这个名字。

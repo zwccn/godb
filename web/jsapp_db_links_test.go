@@ -118,3 +118,31 @@ func TestJSAppDBLinkRejectsOutsideWhitelist(t *testing.T) {
 		t.Fatalf("别名越界时不该放行：%d %q", rr.Code, rr.Body.String())
 	}
 }
+
+// db.dbs：库名枚举。只列"能用且真实存在"的库，值就是库名字符串，可直接喂给 use。
+func TestJSAppDBNameEnum(t *testing.T) {
+	s, dir := siteServer(t)
+	blogRoot := gojs.SiteRoot(dir, "blog")
+
+	// blog 站点只允许 blog 库：枚举里就不该出现 godb。
+	if err := config.SaveSiteDB(blogRoot, config.SiteDBCfg{AllowDBs: []string{"blog"}, DefaultDB: "blog"}); err != nil {
+		t.Fatalf("写 db.js：%v", err)
+	}
+	writeScript(t, blogRoot, "api/enum.js",
+		`const names = Object.keys(db.dbs);
+		 Response.Ok({ names: names, blog: db.dbs.blog, godb: db.dbs.godb, used: db.use(db.dbs.blog).name });`)
+	rr := serveSite(s, "blog", "GET", "/app/api/enum")
+	if rr.Code != 200 {
+		t.Fatalf("db.dbs 不可用：%d %q", rr.Code, rr.Body.String())
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, `"names":["blog"]`) {
+		t.Fatalf("枚举应当只含 blog：%q", body)
+	}
+	if !strings.Contains(body, `"blog":"blog"`) || !strings.Contains(body, `"godb":null`) {
+		t.Fatalf("枚举的键值不对：%q", body)
+	}
+	if !strings.Contains(body, `"used":"blog"`) {
+		t.Fatalf("db.use(db.dbs.blog) 没生效：%q", body)
+	}
+}

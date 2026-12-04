@@ -22,11 +22,22 @@ import (
 // 收尾函数必须由调用方在脚本执行完（无论成功失败）时调用一次：它把所有
 // 句柄上忘了关的事务回滚掉。漏掉这一步，表锁会被带进下一个请求。
 func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp,
-	links map[string]string, lookup func(name string) (*db.DB, *txn.Session, error)) (*gojs.Object, func() (bool, error)) {
+	links map[string]string, lookup func(name string) (*db.DB, *txn.Session, error),
+	dbNames []string) (*gojs.Object, func() (bool, error)) {
 
 	root := s.newDBLink(d.Name, d, sess, in)
 	handles := []*dbLink{root}
 	obj := root.obj
+
+	// db.dbs：库名枚举。值是库名字符串，所以能直接喂给 use ——
+	//   db.use(db.dbs.shop)
+	// 只列"这个站点能用且真实存在"的库：枚举存在的意义是不用背库名，
+	// 列进一个打不开的库就又变成陷阱了。
+	enums := gojs.NewObject()
+	for _, n := range dbNames {
+		enums.Set(n, gojs.String(n))
+	}
+	obj.Set("dbs", enums)
 
 	// 同一个别名只解一次：句柄里带着事务状态，两次拿到不同对象的话
 	// `db.shop.begin(); db.shop.commit()` 就会各说各话。

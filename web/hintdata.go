@@ -62,6 +62,7 @@ var jsHintGlobals = []hintGlobal{
 		Name: "db", Kind: "object",
 		Members: []hintMember{
 			{Name: "name", Sig: "当前库名", Type: "string"},
+			{Name: "dbs", Sig: "库名枚举 · db.dbs.blog", Type: "object"},
 			{Name: "use", Sig: "(库名) → db", Type: "object"},
 			{Name: "query", Sig: "(sql, ...params)"},
 			{Name: "one", Sig: "(sql, ...params)"},
@@ -205,4 +206,7 @@ type jsHintView struct {
 	// Links 是 db.js 里登记的别名（db1 = from("shop")），供 `db.` 之后列出别名，
 	// 以及 `db.db1.` 走和 `db.` 同一份方法表。
 	Links map[string]string `json:"links,omitempty"`
+	// DBs 是当前站点能用的库名（真实存在的），供 `db.dbs.` 之后列出候选。
+	// 和脚本里 db.dbs 的键同源，避免"补全里有、运行时没有"。
+	DBs []string `json:"dbs,omitempty"`
 }

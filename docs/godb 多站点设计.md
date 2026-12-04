@@ -94,7 +94,8 @@ db.name;                                   // 当前库名
 | 会话 | 同一浏览器 `godb_sid` 不变，各库各一份会话上下文 |
 | 事务 | 每库各自独立，**不能跨库原子提交**（独立 WAL + 表级 2PL）；收尾时逐个回滚忘了关的 |
 | 解析失败 | 返回"每个方法都报这个错"的假句柄，错误在调用点出现并带原因，不是 `null 属性` |
-| 补全 | `hint.links` 下发别名、`linkTables` 下发各库表名、`linkSchemas` 下发文件用到的列；`chains` 走别名库的值是 `别名:表名` |
+| 补全 | `hint.links` 下发别名、`hint.dbs` 下发可用库名（`db.dbs.` 的候选）、`linkTables` 下发各库表名、`linkSchemas` 下发文件用到的列；`chains` 走别名库的值是 `别名:表名` |
+| 库名枚举 | 脚本里 `db.dbs` 是"库名 → 库名"的对象（只含 `allowDbs` 允许且真实存在的库），`db.use(db.dbs.blog)` 直接用，不用背库名 |
 
 **兼容**：没有 `sites` 配置时，自动派生出单站点 `default`（端口/remote 取 `network` 的老字段），
 所以旧 `config.json` 不用改也能起来。

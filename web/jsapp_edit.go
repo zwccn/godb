@@ -126,7 +126,7 @@ func (s *Server) handleJSAppSave(w http.ResponseWriter, r *http.Request) {
 		// 走到这里说明这次请求是本机的（上面已判过），所以前端保存完
 		// 仍然是可编辑状态。不回这一位的话，前端下一次保存会以为变只读了。
 		CanEdit: true,
-		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords, QueryMembers: jsHintQueryMembers, Links: s.siteDBLinks(r)},
+		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords, QueryMembers: jsHintQueryMembers, Links: s.siteDBLinks(r), DBs: s.siteDBChoices(r)},
 	}
 	view.Vars, view.Tables, view.Schemas = s.buildVars(r, view.Path, view.Content)
 	view.Links, view.LinkTables, view.LinkSchemas = s.buildLinkHints(r, view.Content)

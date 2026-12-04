@@ -216,6 +216,15 @@ interface GojsDB {
      */
     name: string;
     /**
+     * 库名枚举：值是库名字符串，只包含这个站点能用且真实存在的库。
+     *
+     *     db.use(db.dbs.blog)
+     *
+     * 好处是不用背库名、也不会拼错；编辑器里 db.dbs. 之后会列出候选。
+     * 想遍历：Object.keys(db.dbs)。
+     */
+    dbs: Record<string, string>;
+    /**
      * 按库名取一个句柄，能力和 db 完全一样（含 begin/tx）。
      *
      *     const old = db.use("shop");

@@ -578,6 +578,7 @@ function renderSitesOverview(body) {
   th.appendChild(el('div', 'c-url', '地址'));
   th.appendChild(el('div', 'c-size', '脚本'));
   th.appendChild(el('div', 'c-time', '状态'));
+  th.appendChild(el('div', 'c-ops', ''));
   table.appendChild(th);
 
   for (const site of jsaSites) {
@@ -586,6 +587,18 @@ function renderSitesOverview(body) {
     row.appendChild(el('div', 'c-url', site.addr || ''));
     row.appendChild(el('div', 'c-size', String(site.scripts || 0)));
     row.appendChild(el('div', 'c-time', site.running ? '运行中' : '未运行'));
+    // 直达内容管理：概览页看着像"只能看"，其实最常做的事是去改这个站点的文件。
+    // stopPropagation 是必须的 —— 行本身的点击是"切到这个站点"。
+    const ops = el('div', 'c-ops');
+    const edit = el('button', 'set-linkbtn', '内容管理');
+    edit.type = 'button';
+    edit.title = '改 ' + site.name + ' 的脚本与静态文件';
+    edit.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openWorkspace('', site.main ? '' : site.name);
+    });
+    ops.appendChild(edit);
+    row.appendChild(ops);
     row.addEventListener('click', () => {
       jsaSel = site.name;
       jsaPaint();

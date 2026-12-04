@@ -8437,7 +8437,8 @@ body[data-nav="off"] .er { left: 0; }
 .jsa-scripts-body { max-height: 46vh; overflow: auto; }
 .jsa-srow {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.7fr) 62px 96px;
+  /* 第五列留给「内容管理」按钮：窄屏下它会挤，但比让人多点两层强 */
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.7fr) 62px 96px 88px;
   gap: 10px;
   align-items: center;
   padding: 7px 12px;
@@ -8679,3 +8680,6 @@ body[data-nav="off"] .er { left: 0; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.jsa-srow .c-ops { text-align: right; }
+.jsa-srow .c-ops .set-linkbtn { font-size: calc(11px * var(--fs)); }

@@ -1,7 +1,9 @@
 package web
 
 import (
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,8 +35,26 @@ type siteView struct {
 	Main      bool     `json:"main"`
 	// Scripts 是这个站点 web/<name>/ 下的 .js 个数。
 	// 放在列表里，是为了让「站点管理」能在不跳转的情况下看出每个站点有多少内容。
-	Scripts   int      `json:"scripts"`
-	Error     string   `json:"error,omitempty"`
+	Scripts int    `json:"scripts"`
+	Error   string `json:"error,omitempty"`
+}
+
+// checkPortFree 试绑一下目标地址，确认操作系统层面没有别的进程占着。
+// Config.Validate 只查「站点之间撞端口」和「跟 PG 撞端口」，查不到另一个 godb
+// 实例、nginx 之类；那种情况下配置保存成功、监听却起不来，用户只看到一句 bind 错。
+//
+// 按端口判断而不是按地址：同一个端口从「仅本机」切到「所有网卡」时，
+// 当前监听的就是自己，试绑 0.0.0.0 必然失败，但那不是外部占用。
+func checkPortFree(port, currentPort int, remote bool) error {
+	if port == currentPort {
+		return nil
+	}
+	addr := (config.Site{Port: port, Remote: remote}).Addr()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("端口 %d 已被占用（%s）：%v", port, addr, err)
+	}
+	return ln.Close()
 }
 
 func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +109,11 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		port, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
 		if err != nil || port < 1 || port > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "端口要在 1~65535 之间"})
+			return
+		}
+		// 新站点默认只听本机（create 没有 remote 参数，Normalize 也不会改副站点）
+		if err := checkPortFree(port, 0, false); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
 		next := conf
@@ -172,11 +197,14 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		}
 		next := conf
 		next.Sites = append([]config.Site(nil), conf.Sites...)
+		var bindPort, oldPort int
+		var bindRemote bool
 		for i := range next.Sites {
 			st := &next.Sites[i]
 			if !strings.EqualFold(st.Name, site.Name) {
 				continue
 			}
+			oldPort = st.Port
 			if r.URL.Query().Has("port") {
 				port, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
 				if err != nil || port < 1 || port > 65535 {
@@ -204,6 +232,17 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Has("enabled") {
 				on := r.URL.Query().Get("enabled") == "1"
 				st.Enabled = &on
+			}
+			// port 变了要查；remote 变了但端口没变时由 checkPortFree 自己跳过
+			if r.URL.Query().Has("port") {
+				bindPort, bindRemote = st.Port, st.Remote
+			}
+		}
+		// 主站点的地址由「连接」页管，不在这里查；副站点试绑一下再保存。
+		if bindPort != 0 && !strings.EqualFold(site.Name, conf.MainSite) {
+			if err := checkPortFree(bindPort, oldPort, bindRemote); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
 			}
 		}
 		next.Normalize()

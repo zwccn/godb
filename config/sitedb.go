@@ -315,8 +315,17 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 	path := SiteDBPath(siteRoot)
 	var b strings.Builder
 	b.WriteString(siteDBMarker + "\n")
-	b.WriteString("// allowDbs 填 [\"*\"] 或留空 = 所有库（默认）；列出来就只允许这些。defaultDB 是没带 ?db= 时用的库。\n")
-	if len(c.Links) > 0 {
+	b.WriteString("// allowDbs 填 [\"*\"] 或留空 = 所有库（默认）；列出来就只允许这些。\n")
+	b.WriteString("// defaultDB 是没带 ?db= 时用的库，留空 = 全局默认库。\n")
+	if len(c.Links) == 0 {
+		// 没登记别名时留一段注释示例：这是唯一需要"看一眼才知道怎么写"的配置，
+		// 写活了反而会坏 —— from("shop") 要那个库真的存在，否则 db.db1 一调就报错。
+		b.WriteString("//\n")
+		b.WriteString("// 一个脚本要同时用两个库时，按下面的格式登记（去掉行首的 // 即可）：\n")
+		b.WriteString("//   db1 = from(\"shop\");\n")
+		b.WriteString("//   db2 = from(\"blog\");\n")
+		b.WriteString("// 脚本里就能用 db.db1 / db.db2 访问；目标库必须在 allowDbs 里。\n")
+	} else {
 		b.WriteString("// 别名：脚本里用 db.<别名> 访问指定的库（目标库必须在 allowDbs 里）。\n")
 		aliases := make([]string, 0, len(c.Links))
 		for a := range c.Links {

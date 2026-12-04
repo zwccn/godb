@@ -157,3 +157,24 @@ func TestSiteDBOmitsEmptyDefaultDB(t *testing.T) {
 		t.Fatalf("有值时应当写出来：\n%s", b)
 	}
 }
+
+// 新站点的 db.js 里带一段注释示例：别名是唯一"不翻文档就不知道怎么写"的配置，
+// 但示例必须是注释 —— 写活了会指向可能不存在的库，一调就报错。
+func TestSiteDBTemplateHasCommentedAliasSample(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveSiteDB(root, SiteDBCfg{AllowDBs: []string{"*"}}); err != nil {
+		t.Fatalf("写 db.js：%v", err)
+	}
+	b, _ := os.ReadFile(SiteDBPath(root))
+	s := string(b)
+	if !strings.Contains(s, `//   db1 = from("shop");`) {
+		t.Fatalf("模板里应当有注释的别名示例：\n%s", s)
+	}
+	cfg, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("带注释示例的模板必须能正常解析：%v", err)
+	}
+	if len(cfg.Links) != 0 {
+		t.Fatalf("注释掉的示例不该被当成别名：%+v", cfg.Links)
+	}
+}

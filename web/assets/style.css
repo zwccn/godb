@@ -8498,6 +8498,17 @@ body[data-nav="off"] .er { left: 0; }
 }
 .jsa-srow .c-size,
 .jsa-srow .c-time { text-align: right; color: var(--text-3); }
+/* 站点总览多一列「调用」：脚本表还是 5 列，只有这张表改成 6 列 */
+.jsa-stable-sites .jsa-srow {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.5fr) 52px 88px 88px 80px;
+}
+.jsa-srow .c-num {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: calc(11px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-srow .c-num.has-error { color: var(--danger-text); }
 .jsa-empty {
   padding: 16px 12px;
   font-size: calc(12px * var(--fs));

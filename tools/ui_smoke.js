@@ -193,11 +193,16 @@ async function segJsapp(cdp) {
     rows: document.querySelectorAll('.jsa-stable .jsa-srow:not(.jsa-shead)').length,
     stats: (() => { const s = document.querySelector('.jsa-stats'); return !!s && !s.hidden; })(),
     kpis: document.querySelectorAll('.jsa-kpi').length,
+    numCols: [...document.querySelectorAll('.jsa-stable-sites .jsa-shead .c-num')].map(x => x.textContent),
+    numCells: document.querySelectorAll('.jsa-stable-sites .jsa-srow:not(.jsa-shead) .c-num').length,
   }))()`);
   check('站点管理：默认落在「全部站点」，列出所有站点',
     /全部站点/.test(siteOv.title) && siteOv.rows >= 2, `${siteOv.title} · ${siteOv.rows} 行`);
   check('站点管理：统计在总览层（所有站点合计），5 张 KPI',
     siteOv.stats === true && siteOv.kpis === 5, `${siteOv.kpis} 张 · 统计${siteOv.stats ? '显示' : '隐藏'}`);
+  check('站点管理：概览表按站点分列调用数',
+    siteOv.numCols.includes('调用') && siteOv.numCells >= 2,
+    siteOv.numCols.join('/') + ' · ' + siteOv.numCells + ' 格');
 
   // 点一行 → 该站点的配置页（这里不该再出现全局统计）
   await cdp.eval(`document.querySelector('.jsa-srow:not(.jsa-shead)').click()`);

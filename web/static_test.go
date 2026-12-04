@@ -59,7 +59,8 @@ func TestStaticServe(t *testing.T) {
 		{"/wwwroot/doc/", 200, "text/html; charset=utf-8", "hi"},      // 目录回落 index.html
 		{"/wwwroot/doc", 200, "text/html; charset=utf-8", "hi"},       // 不带斜杠也一样
 		{"/wwwroot/nope.png", 404, "", ""},                            // 不存在
-		{"/wwwroot/css", 404, "", ""},                                 // 目录里没有 index.html → 404（不列目录）
+		// 本机访问：目录里没有 index.html 时给一层列表页；公网请求仍走 404
+		{"/wwwroot/css", 200, "text/html; charset=utf-8", "/wwwroot/css/"},
 	}
 	for _, c := range cases {
 		rr := runApp(t, s, "GET", c.path, "", nil)

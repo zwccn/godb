@@ -35,8 +35,12 @@ type siteView struct {
 	Main      bool     `json:"main"`
 	// Scripts 是这个站点 web/<name>/ 下的 .js 个数。
 	// 放在列表里，是为了让「站点管理」能在不跳转的情况下看出每个站点有多少内容。
-	Scripts int    `json:"scripts"`
-	Error   string `json:"error,omitempty"`
+	Scripts int `json:"scripts"`
+	// Calls/Errors 是本站点累计的脚本调用与错误（进程内计数，重启清零）。
+	// 和概览的 KPI 不同：那边是全进程合计，这里拆到每个站点。
+	Calls  int64  `json:"calls"`
+	Errors int64  `json:"errors"`
+	Error  string `json:"error,omitempty"`
 }
 
 // checkPortFree 试绑一下目标地址，确认操作系统层面没有别的进程占着。
@@ -393,9 +397,12 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 	out := make([]siteView, 0, len(conf.Sites))
 	for _, site := range conf.Sites {
 		key := strings.ToLower(site.Name)
+		calls, errsCnt := jsStat.siteCounts(site.Name)
 		v := siteView{
 			Name:      site.Name,
 			Scripts:   s.countSiteScripts(site.Name),
+			Calls:     calls,
+			Errors:    errsCnt,
 			Addr:      site.Addr(),
 			Port:      site.Port,
 			DBs:       site.DBs,
@@ -438,9 +445,12 @@ func (s *Server) siteStatesView() []siteView {
 		key := strings.ToLower(site.Name)
 		// 配置侧的字段也一并填上：只报 running 的话，前端拿到的
 		// enabled=false / main=false 是假的（默认值），容易误读。
+		calls, errsCnt := jsStat.siteCounts(site.Name)
 		v := siteView{
 			Name:      site.Name,
 			Addr:      site.Addr(),
+			Calls:     calls,
+			Errors:    errsCnt,
 			Port:      site.Port,
 			DBs:       site.DBs,
 			DefaultDB: site.DefaultDB,

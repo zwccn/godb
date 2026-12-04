@@ -121,6 +121,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 			Method: r.Method,
 			Path:   r.URL.Path,
 			Script: rel,
+			Site:   s.currentSite(r),
 			Status: finalStatus,
 			Ms:     hrtime.Since(start) / 1e6,
 			Err:    finalErr,
@@ -169,7 +170,6 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 			return
 		}
 	}
-
 
 	d, dbErr := s.dbForRequest(r)
 	if dbErr != nil {

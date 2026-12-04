@@ -552,7 +552,7 @@ function renderSitesOverview(body) {
   const t = el('div', 'jsa-home-title');
   t.appendChild(el('div', 'jsa-home-name', '全部站点'));
   t.appendChild(el('div', 'jsa-home-addr',
-    jsaSites.length + ' 个站点 · 统计为所有站点合计'));
+    jsaSites.length + ' 个站点 · 上方统计为所有站点合计，表内为各站点单独计数'));
   head.appendChild(t);
   box.appendChild(head);
 
@@ -572,11 +572,12 @@ function renderSitesOverview(body) {
   wrap.appendChild(hd);
 
   const list = el('div', 'jsa-scripts-body');
-  const table = el('div', 'jsa-stable');
+  const table = el('div', 'jsa-stable jsa-stable-sites');
   const th = el('div', 'jsa-srow jsa-shead');
   th.appendChild(el('div', 'c-name', '站点'));
   th.appendChild(el('div', 'c-url', '地址'));
   th.appendChild(el('div', 'c-size', '脚本'));
+  th.appendChild(el('div', 'c-num', '调用'));
   th.appendChild(el('div', 'c-time', '状态'));
   th.appendChild(el('div', 'c-ops', ''));
   table.appendChild(th);
@@ -586,6 +587,14 @@ function renderSitesOverview(body) {
     row.appendChild(el('div', 'c-name', site.name + (site.main ? ' · 控制台' : '')));
     row.appendChild(el('div', 'c-url', site.addr || ''));
     row.appendChild(el('div', 'c-size', String(site.scripts || 0)));
+    // 每个站点自己的调用数 / 错误数。和上面的全进程 KPI 口径不同，
+    // 表头写「调用」并在 title 里说明，免得有人拿它对账 KPI 对不上。
+    const num = el('div', 'c-num', String(site.calls || 0)
+      + (site.errors ? ' · ' + site.errors + ' 错' : ''));
+    num.title = '本站点累计调用 ' + (site.calls || 0) + ' 次，错误 ' + (site.errors || 0)
+      + ' 次（进程内计数，重启清零）';
+    if (site.errors) num.classList.add('has-error');
+    row.appendChild(num);
     const status = el('div', 'c-time');
     status.appendChild(el('i', 'jsa-site-curl' + (site.running ? ' on' : '')));
     status.appendChild(document.createTextNode(site.running ? '运行中' : '未运行'));

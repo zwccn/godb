@@ -2,6 +2,7 @@ package web
 
 import (
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,11 +43,21 @@ type jsTrendPoint struct {
 type jsRecord struct {
 	At     time.Time `json:"at"`
 	Method string    `json:"method"`
-	Path   string    `json:"path"`   // URL 路径（含 /app）
-	Script string    `json:"script"` // 相对 web/ 的脚本名
+	Path   string    `json:"path"`           // URL 路径（含 /app）
+	Script string    `json:"script"`         // 相对 web/ 的脚本名
+	Site   string    `json:"site,omitempty"` // 哪个站点处理的（脚本同名也能分开看）
 	Status int       `json:"status"`
 	Ms     int64     `json:"ms"`
 	Err    string    `json:"err,omitempty"`
+}
+
+// jsSiteStat 是某个站点的累计情况。和全局计数分开记：一个进程里有多个站点，
+// 总调用数说明不了"哪个站点在忙"，这张表才回答得了。
+type jsSiteStat struct {
+	Calls    int64 `json:"calls"`
+	Errors   int64 `json:"errors"`
+	Timeouts int64 `json:"timeouts"`
+	TotalMs  int64 `json:"totalMs"`
 }
 
 // jsScriptStat 是某个脚本的累计情况。
@@ -76,11 +87,16 @@ type jsStats struct {
 	totalMs  int64
 
 	byScript map[string]*jsScriptStat
+	bySite   map[string]*jsSiteStat
 
 	trend [jsTrendMinutes]jsTrendBucket
 }
 
-var jsStat = &jsStats{ring: make([]jsRecord, jsRecentSize), byScript: map[string]*jsScriptStat{}}
+var jsStat = &jsStats{
+	ring:     make([]jsRecord, jsRecentSize),
+	byScript: map[string]*jsScriptStat{},
+	bySite:   map[string]*jsSiteStat{},
+}
 
 // record 记一次请求。
 func (s *jsStats) record(rec jsRecord) {
@@ -106,6 +122,21 @@ func (s *jsStats) record(rec jsRecord) {
 	if st == nil {
 		st = &jsScriptStat{Path: rec.Script}
 		s.byScript[rec.Script] = st
+	}
+	// 站点维度用请求上下文里的名字；没有标记的老请求归到 ""，不丢计数
+	site := strings.ToLower(strings.TrimSpace(rec.Site))
+	ss := s.bySite[site]
+	if ss == nil {
+		ss = &jsSiteStat{}
+		s.bySite[site] = ss
+	}
+	ss.Calls++
+	ss.TotalMs += rec.Ms
+	if rec.Status >= 500 || rec.Status == 499 {
+		ss.Errors++
+	}
+	if rec.Status == 504 {
+		ss.Timeouts++
 	}
 	s.bumpTrend(rec)
 	st.Calls++
@@ -146,8 +177,19 @@ func (s *jsStats) reset() {
 	s.next, s.n = 0, 0
 	s.calls, s.errors, s.timeouts, s.totalMs = 0, 0, 0, 0
 	s.byScript = map[string]*jsScriptStat{}
+	s.bySite = map[string]*jsSiteStat{}
 	s.trend = [jsTrendMinutes]jsTrendBucket{}
 	s.mu.Unlock()
+}
+
+// siteCounts 给站点管理概览表用：按站点名取累计调用 / 错误。
+func (s *jsStats) siteCounts(name string) (calls, errors int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st := s.bySite[strings.ToLower(strings.TrimSpace(name))]; st != nil {
+		return st.Calls, st.Errors
+	}
+	return 0, 0
 }
 
 // snapshot 取一份用于展示的副本（按时间倒序 / 按耗时倒序）。

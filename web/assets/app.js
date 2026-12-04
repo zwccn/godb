@@ -2543,18 +2543,22 @@ let monTabAuto = true;
 // 顺序 = 页面上的顺序。锁明细放最后：它是「出事才看」的，平时先看慢SQL/慢事务。
 const MON_TABS = ['sql', 'tx', 'lock'];
 
-// 慢SQL/慢事务的排序口径。两个榜单后端都算好了（slowSql / slowSqlMax），
-// 切换时不发请求、不等下一轮轮询。
+// 慢SQL/慢事务的排序口径。后端只发一份并集（slowSql / slowTx），
+// 切换时在本地按 totalNs / maxNs 重排 —— 不发请求、不等下一轮轮询。
 //   total = 累计耗时：谁最费这台机器（高频小语句会冒头）
 //   max   = 单次最慢：谁偶发卡了一下（偶发慢查询会冒头）
 // 两种都要，因为它们是两个不同的问题：前者要优化，后者要排查。
 let monSortBy = 'total';
 
+// byKeyDesc 是稳定排序：后端给的顺序就是同分时的次序。
+function sortByField(list, field) {
+  return (list || []).slice().sort((a, b) => (b[field] || 0) - (a[field] || 0));
+}
 function monStmtRows(m) {
-  return monSortBy === 'max' ? (m.slowSqlMax || []) : (m.slowSql || []);
+  return sortByField(m.slowSql, monSortBy === 'max' ? 'maxNs' : 'totalNs');
 }
 function monTxRows(m) {
-  return monSortBy === 'max' ? (m.slowTxMax || []) : (m.slowTx || []);
+  return sortByField(m.slowTx, monSortBy === 'max' ? 'maxMs' : 'totalMs');
 }
 
 // 锁明细没有「累计/单次」之分，切到锁 Tab 时把切换器藏起来。

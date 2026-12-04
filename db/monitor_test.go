@@ -271,3 +271,50 @@ func TestRingStats(t *testing.T) {
 	}
 	_ = p95
 }
+
+// 慢 SQL / 慢事务原来发两份（按累计、按单次），同一批语句在 JSON 里出现两次。
+// 合成一份并集后：条目不能重复、两边的 Slowest 标记要合并过来、顺序不乱丢。
+func TestMergeStmtRowsDedup(t *testing.T) {
+	byTotal := []StmtStat{
+		{SQL: "SELECT hot", Write: false, N: 100, TotalNs: 1e8, MaxNs: 1e6},
+		{SQL: "SELECT cold", Write: false, N: 1, TotalNs: 5e7, MaxNs: 5e7, Slowest: true},
+	}
+	byMax := []StmtStat{
+		{SQL: "SELECT cold", Write: false, N: 1, TotalNs: 5e7, MaxNs: 5e7, Slowest: true},
+		{SQL: "SELECT hot", Write: false, N: 100, TotalNs: 1e8, MaxNs: 1e6},
+		{SQL: "UPDATE t", Write: true, N: 2, TotalNs: 1e6, MaxNs: 9e8, Slowest: true},
+	}
+	got := mergeStmtRows(byTotal, byMax)
+	if len(got) != 3 {
+		t.Fatalf("并集应有 3 条，实际 %d：%+v", len(got), got)
+	}
+	// 同一 SQL 不同读写方向是两条（聚合键不同）
+	if got[0].SQL != "SELECT hot" || got[1].SQL != "SELECT cold" || got[2].SQL != "UPDATE t" {
+		t.Fatalf("并集顺序不对：%v/%v/%v", got[0].SQL, got[1].SQL, got[2].SQL)
+	}
+	if got[1].Slowest != true || got[2].Slowest != true {
+		t.Fatalf("单次榜的 Slowest 标记没带过来：cold=%v update=%v", got[1].Slowest, got[2].Slowest)
+	}
+}
+
+func TestMergeTxRowsDedup(t *testing.T) {
+	a := []TxStat{
+		{Key: "t1|r", Tables: []string{"t1"}, TotalMs: 100, MaxMs: 10},
+		{Key: "t2|w", Tables: []string{"t2"}, Write: true, TotalMs: 50, MaxMs: 50},
+	}
+	b := []TxStat{
+		{Key: "t2|w", Tables: []string{"t2"}, Write: true, TotalMs: 50, MaxMs: 50, Slowest: true},
+		{Key: "t3|r", Tables: []string{"t3"}, TotalMs: 1, MaxMs: 900, Slowest: true},
+	}
+	got := mergeTxRows(a, b)
+	if len(got) != 3 {
+		t.Fatalf("并集应有 3 条，实际 %d", len(got))
+	}
+	if !got[1].Slowest || !got[2].Slowest {
+		t.Fatalf("Slowest 没合并：%+v", got)
+	}
+	// 空榜单是常态（没有慢事务），不能把主榜单清掉
+	if len(mergeTxRows(a, nil)) != 2 {
+		t.Fatal("空榜单不该改变结果")
+	}
+}

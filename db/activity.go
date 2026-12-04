@@ -463,9 +463,9 @@ type LockRow struct {
 type IOProfile struct {
 	Fsync      storage.FsyncProfile      `json:"fsync"`
 	Checkpoint storage.CheckpointProfile `json:"checkpoint"`
-	Pool       storage.PoolProfile        `json:"pool"`
-	Index      storage.IndexProfile       `json:"index"`
-	Space      storage.SpaceProfile       `json:"space"`
+	Pool       storage.PoolProfile       `json:"pool"`
+	Index      storage.IndexProfile      `json:"index"`
+	Space      storage.SpaceProfile      `json:"space"`
 	Tables     []storage.TableSize       `json:"tables"`
 	TotalBytes int64                     `json:"totalBytes"`
 	Rates      IORates                   `json:"rates"`
@@ -477,19 +477,17 @@ type Monitor struct {
 	Water  Water      `json:"water"`
 	Layers Layers     `json:"layers"`
 	Locks  []LockRow  `json:"locks"`
-	Slow   []StmtStat `json:"slowSql"`    // 按累计耗时排（谁最费这台机器）
-	SlowMax []StmtStat `json:"slowSqlMax"` // 按单次最慢排（谁偶发卡了一下）
-	SlowTx []TxStat   `json:"slowTx"`     // 事务按表集合聚合，同样两个口径
-	TxMax  []TxStat   `json:"slowTxMax"`
+	Slow   []StmtStat `json:"slowSql"` // 慢 SQL 并集：前端按 totalNs / maxNs 自己排
+	SlowTx []TxStat   `json:"slowTx"`  // 事务按表集合聚合，同样一份并集
 	// StmtLive / TxLive 是当前跟踪的结构数：用来回答「1000 个槽位满了没有」。
-	StmtLive    int64 `json:"stmtLive"`
-	StmtEvicted int64 `json:"stmtEvicted"`
-	TxLive      int64 `json:"txLive"`
-	Act         []Activity `json:"activities"`
-	Time     TimeoutStatus `json:"timeouts"`
-	Counters Counters      `json:"counters"`
-	Proc     ProcStats     `json:"proc"`
-	IO       IOProfile     `json:"io"`
+	StmtLive    int64         `json:"stmtLive"`
+	StmtEvicted int64         `json:"stmtEvicted"`
+	TxLive      int64         `json:"txLive"`
+	Act         []Activity    `json:"activities"`
+	Time        TimeoutStatus `json:"timeouts"`
+	Counters    Counters      `json:"counters"`
+	Proc        ProcStats     `json:"proc"`
+	IO          IOProfile     `json:"io"`
 	// Rates 是吞吐走势（QPS / TPS / 连接数）。和 Proc 分开：一个是「机器够不够」，
 	// 一个是「库有多忙」，排障时看的是两个不同的问题。
 	Rates RateStats `json:"rates"`
@@ -602,6 +600,61 @@ const slowTopN = 100
 // prependStmt 把一条「正在执行」的记录塞到榜单最前面，并把长度截回 n。
 //
 // 它不属于任何结构（还没跑完），所以只是一个临时行，不参与统计。
+// mergeStmtRows 把「按累计」与「按单次」两份榜单合成一份并集（按语句结构去重）。
+//
+// 两份命中的往往是同一批语句，只是顺序不同 —— 分别发给前端等于把正文传两遍。
+// 合成一份后，前端切「累计 / 单次」只要在本地按 totalNs / maxNs 重排，
+// 不用等下一轮轮询，也不丢条目（并集保留两边各自的 topN）。
+func mergeStmtRows(a, b []StmtStat) []StmtStat {
+	if len(b) == 0 {
+		return a
+	}
+	key := func(r StmtStat) string {
+		if r.Write {
+			return "w\x00" + r.SQL
+		}
+		return "r\x00" + r.SQL
+	}
+	idx := make(map[string]int, len(a)+len(b))
+	for i, r := range a {
+		idx[key(r)] = i
+	}
+	for _, r := range b {
+		if i, ok := idx[key(r)]; ok {
+			// Slowest 只在「单次」榜单里算，合并时要带过来。
+			if r.Slowest {
+				a[i].Slowest = true
+			}
+			continue
+		}
+		idx[key(r)] = len(a)
+		a = append(a, r)
+	}
+	return a
+}
+
+// mergeTxRows 同理，键直接用 txKey 算好的 Key。
+func mergeTxRows(a, b []TxStat) []TxStat {
+	if len(b) == 0 {
+		return a
+	}
+	idx := make(map[string]int, len(a)+len(b))
+	for i, r := range a {
+		idx[r.Key] = i
+	}
+	for _, r := range b {
+		if i, ok := idx[r.Key]; ok {
+			if r.Slowest {
+				a[i].Slowest = true
+			}
+			continue
+		}
+		idx[r.Key] = len(a)
+		a = append(a, r)
+	}
+	return a
+}
+
 func prependStmt(list []StmtStat, row StmtStat, n int) []StmtStat {
 	out := make([]StmtStat, 0, len(list)+1)
 	out = append(out, row)
@@ -713,12 +766,11 @@ func (d *DB) Monitor(t TimeoutStatus) Monitor {
 		return m.Locks[i].Table < m.Locks[j].Table
 	})
 
-	// ---- 慢 SQL ----
 	// ---- 慢 SQL：按语句结构聚合 ----
-	// 两个口径各取一份：Tab 上有「按累计 / 按单次」切换，一次给全，
-	// 切换时不用重新请求（每 2 秒才轮询一次，等一轮才有数据反而别扭）。
-	m.Slow = d.act.stmt.snapshot(slowTopN, true)
-	m.SlowMax = d.act.stmt.snapshot(slowTopN, false)
+	// 两个口径（累计 / 单次）合成一份并集发给前端，由前端切换时本地排序。
+	// 以前是各发一份 topN：同一批语句在 JSON 里出现两遍，占了监控响应近三成，
+	// 而两份的差别只是顺序。并集带上两边的条目（含 Slowest 标记），信息不缺。
+	m.Slow = mergeStmtRows(d.act.stmt.snapshot(slowTopN, true), d.act.stmt.snapshot(slowTopN, false))
 	m.StmtLive, m.StmtEvicted = d.act.stmt.count()
 
 	// 正在跑、且已经跑够久的语句塞到最前面：它还没结束，进不了任何结构，
@@ -735,14 +787,13 @@ func (d *DB) Monitor(t TimeoutStatus) Monitor {
 				LastSess: lg.Session,
 				Running:  true,
 			}
-			m.Slow = prependStmt(m.Slow, row, slowTopN)
-			m.SlowMax = prependStmt(m.SlowMax, row, slowTopN)
+			// 上限用 len+1：并集本来就可能超过 slowTopN，别在这一步把单次榜的条目切掉。
+			m.Slow = prependStmt(m.Slow, row, len(m.Slow)+1)
 		}
 	}
 
 	// ---- 慢事务：按「表集合 + 读写」聚合 ----
-	m.SlowTx = d.act.txp.snapshot(slowTopN, true)
-	m.TxMax = d.act.txp.snapshot(slowTopN, false)
+	m.SlowTx = mergeTxRows(d.act.txp.snapshot(slowTopN, true), d.act.txp.snapshot(slowTopN, false))
 	m.TxLive = d.act.txp.count()
 
 	// ---- 进程与存储资源（第一档：全标准库）----

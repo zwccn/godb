@@ -161,7 +161,8 @@ interface GojsTx {
     insertMany(table: string, rows: object[]): number;
     update(table: string, values: object, cond: object): number;
     delete(table: string, cond: object): number;
-    /** 链式查询，和 db.from 一样，只是跑在这个事务里 */
+    /** 链式查询，和 db.from 一样，只是跑在这个事务里；表名给得出来就带行类型 */
+    from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
     from(table: string): GojsQuery;
     /** 提交。没有进行中的事务会报错。 */
     commit(): void;

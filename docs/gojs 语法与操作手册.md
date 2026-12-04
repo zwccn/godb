@@ -957,6 +957,8 @@ Response.Ok({ latest, one, page: p, joined: joined.length, updated, local,
   要么各自 commit，要么各自回滚。忘了提交的写入在脚本结束时会被回滚。
 - 每个库一个会话（同一个浏览器的会话 id 一致），互不串。
 - 编辑器里 `db.db1.` 有方法补全，`db.db1.from("` / `db.db1.table.` 按**那个库**的表名补全。
+  但**类型层面**不知道别名库的表结构（`gojs.d.ts` 只按当前库生成），所以
+  `db.db1` 在 TS/JSDoc 里是 `any` —— 补全照旧，类型检查没有。见 §4.9「强类型链式」。
 
 **同一个库不要开"一读一写两个连接"**：godb 每个库同时只允许一个写事务（库级写锁），
 表锁又是表级 S/X 严格 2PL —— 写事务持着 X 锁时，另一个连接读同一张表只会等到超时。
@@ -1167,6 +1169,53 @@ Response.Json(rows[0].salary);   // 写错列名，编辑器当场标红
 
 同一个表名在两个库都有时按来源分开取列：别名的链记成 `别名:表名`，
 不会拿默认库的列去补别名库的行。
+
+### 强类型链式（TS / JSDoc）
+
+`gojs.d.ts` 里的 `db.from` / `db.table` 是**带泛型**的：表名给得出来，行类型就自动
+带出来。`jsconfig.json` 里 `checkJs: true`，所以普通 `.js` 也能吃到（不用写 TS）：
+
+```js
+// 1) lambda 参数自带类型：o 就是 orders 这一行，写错列名当场标红
+const paid = db.from("orders")
+    .where((o) => o.paid === true)
+    .orderBy("id", "desc")
+    .limit(10)
+    .all();                       // GojsSchema["orders"][]
+
+// 2) 表名当属性：同样带类型，还省一个字符串
+const one = db.table.orders.where({ id: 1 }).one();   // GojsSchema["orders"] | null
+
+// 3) 分页有泛型：p.rows 是行数组
+const p = db.from("orders").where((o) => o.paid === false).page(1, 20);
+
+// 4) 联表：两个参数各带各的行类型
+const rows = db.from("orders", "order_items")
+    .leftJoin((o, i) => o.id === i.orderId)
+    .where((o, i) => i.qty > 1)   // o、i 分别来自两张表
+    .all();
+
+// 5) 事务里的链式也带类型（t.from 同样是泛型）
+const n = db.tx((t) => t.from("orders").where((o) => o.paid === true).count());
+
+// 6) 手写 SQL：类型不会自己来，用 JSDoc 标一下
+/** @type {GojsSchema["orders"][]} */
+const raw = db.query("select * from orders where paid = ?", true);
+```
+
+类型覆盖到哪一层，这张表说清楚（避免"以为有其实是 any"）：
+
+| 写法 | 类型 |
+|---|---|
+| `db.from("表")` / `db.table.表` / `t.from("表")` | ✅ 精确（当前库的 `GojsSchema`） |
+| `.where((o) => …)` 的 lambda 参数 | ✅ 精确 |
+| `.page()` | ✅ `GojsPage<行类型>` |
+| `.all()` / `.one()` | ✅ 行数组 / 行或 `null` |
+| `.select((o) => ({ … }))` 投影 | ⚠️ 退化为 `GojsRow`（键是你自己起的，d.ts 不猜） |
+| `leftJoin(...).toList()` | ⚠️ 退化为 `GojsJoined`（按表名分组，键不可知） |
+| `db.query("…")` | ⚠️ `GojsRow`，要自己 `@type` |
+| `db.别名.xxx` | ⚠️ `any`：类型层面不知道那个库有哪些表，**只有编辑器运行时补全** |
+| `db.use("别的库")` | ⚠️ 按**当前库**的 `GojsSchema` 校验 —— 两个库表结构不同时会误报/漏报 |
 
 ### 4.9.1 控制台里的「JS 应用」：概览 + 工作区
 
@@ -1957,7 +2006,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
-| v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举；补别名上的完整链式示例（where/orderBy/limit/select/page/leftJoin/tx）与「支持/不支持」对照；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」 |
+| v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举；补别名上的完整链式示例（where/orderBy/limit/select/page/leftJoin/tx）与「支持/不支持」对照；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」与「强类型链式」（含类型覆盖到哪层的对照表）；`GojsTx.from` 补泛型 |
 | v1.17 | 2026-12-03 | §4.9.1 重写：控制台 JS 应用拆成「概览（宽屏仪表盘）」与「工作区（树 + 多标签 + 问题/输出/试运行）」，补文件增删改与回收站 |
 | v1.16 | 2026-12-02 | 新增 §4.13 多站点（每站点独立端口与脚本树、配置字段、控制台里管、cookie 按站点分名）；§4.5 改写：脚本与静态改为「每站点一套」 |
 | v1.15 | 2026-12-02 | §4.3.2 lambda 条件**已实现**：`where/orWhere/orderBy/select` 收箭头函数、外部变量支持任意表达式、两表 `leftJoin` + `toList`、编辑器按 `db.from` 补列名；报错口径与实现对齐 |

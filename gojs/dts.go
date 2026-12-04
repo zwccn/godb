@@ -193,6 +193,12 @@ interface GojsDB {
     from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
     from<A extends keyof GojsSchema, B extends keyof GojsSchema>(a: A, b: B): GojsJoinQuery<GojsSchema[A], GojsSchema[B]>;
     from(table: string): GojsQuery;
+    /**
+     * 表名直接当属性，省掉字符串：db.table.articles.where((e) => e.id === 1).one()。
+     * 每张表给对应的 GojsQuery<行类型>，写 e. 就有这一列的补全。
+     * 和 from 的区别只在写法，能力完全一样。
+     */
+    table: { [K in keyof GojsSchema]: GojsQuery<GojsSchema[K]> };
     /** 开事务（不支持嵌套）；记得 commit/rollback，忘了会在脚本结束时自动回滚并报错 */
     begin(): GojsTx;
     /**

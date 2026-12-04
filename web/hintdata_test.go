@@ -78,6 +78,25 @@ func TestHintDataTxMembers(t *testing.T) {
 	diff(t, "tx", want, got)
 }
 
+// 链式构造器的方法表必须和宿主 obj.Set 的一致。
+// `db.table.表名.` 之后就靠这张表补全，多一个名字就等于骗用户去调不存在的方法。
+func TestHintQueryMembersMatchHost(t *testing.T) {
+	src := mustRead(t, "jsapp_query.go")
+	// step("xxx" / terminal("xxx" 都是 obj.Set(name, ...) 的封装。
+	got := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?:step|terminal)\("(\w+)"`).FindAllStringSubmatch(src, -1) {
+		got[m[1]] = true
+	}
+	if len(got) == 0 {
+		t.Fatal("没在 jsapp_query.go 里找到 step/terminal 注册的方法")
+	}
+	want := map[string]bool{}
+	for _, m := range jsHintQueryMembers {
+		want[m.Name] = true
+	}
+	diff(t, "链式构造器方法", want, got)
+}
+
 // 关键字表要和 gojs 的 reserved 一致：多列一个"能补但不合法"的词，
 // 用户写出来就是语法错误。
 func TestHintKeywordsMatchToken(t *testing.T) {

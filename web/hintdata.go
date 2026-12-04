@@ -29,6 +29,34 @@ type hintGlobal struct {
 	Members []hintMember `json:"members,omitempty"`
 }
 
+// jsHintQueryMembers 是链式构造器的方法表，用在 `db.table.表名.` 和
+// `db.from("表名").` 之后。和上面那些全局一样，只列真的 obj.Set 过的方法；
+// 多列一个会让人照着写出不存在的调用。
+//
+// 为什么不复用 GojsQuery 的 dts：那份是给 TypeScript 的完整签名（带泛型），
+// 这里要的是"插入后用户接着写"的短签名（如 where(cond, ...params)），
+// 两边用途不同，靠 hintdata_test 拿 jsapp_query.go 的源码双向比对防漂。
+var jsHintQueryMembers = []hintMember{
+	{Name: "select", Sig: "(...cols) / (e => ({...}))"},
+	{Name: "where", Sig: "(cond, ...params)"},
+	{Name: "orWhere", Sig: "(cond, ...params)"},
+	{Name: "orderBy", Sig: "(col, dir?)"},
+	{Name: "limit", Sig: "(n)"},
+	{Name: "offset", Sig: "(n)"},
+	{Name: "all", Sig: "() → 行[]"},
+	{Name: "one", Sig: "() → 行 | null"},
+	{Name: "count", Sig: "() → 数字"},
+	{Name: "exists", Sig: "() → 布尔"},
+	{Name: "page", Sig: "(page?, size?)"},
+	{Name: "update", Sig: "(values) → 影响行数"},
+	{Name: "delete", Sig: "() → 影响行数"},
+	{Name: "sql", Sig: "() → 调试用 SQL"},
+	// 两表专用：只在 leftJoin 之后才有意义，但列出来无妨 —— 前端不猜，
+	// 用户写错时宿主会给明确报错（「只用于两表」）。
+	{Name: "leftJoin", Sig: "((a, b) => 条件)"},
+	{Name: "toList", Sig: "() → [{表: 行}]"},
+}
+
 var jsHintGlobals = []hintGlobal{
 	{
 		Name: "db", Kind: "object",
@@ -62,7 +90,7 @@ var jsHintGlobals = []hintGlobal{
 			{Name: "update", Sig: "(table, values, cond)"},
 			{Name: "delete", Sig: "(table, cond)"},
 			{Name: "from", Sig: "(table)"},
-						{Name: "commit", Sig: "()"},
+			{Name: "commit", Sig: "()"},
 			{Name: "rollback", Sig: "()"},
 		},
 	},
@@ -169,6 +197,7 @@ var jsHintKeywords = []string{
 
 // jsHintView 是下发前端的补全数据。
 type jsHintView struct {
-	Globals  []hintGlobal `json:"globals"`
-	Keywords []string     `json:"keywords"`
+	Globals      []hintGlobal `json:"globals"`
+	Keywords     []string     `json:"keywords"`
+	QueryMembers []hintMember `json:"queryMembers,omitempty"`
 }

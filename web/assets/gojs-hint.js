@@ -22,6 +22,7 @@
     tables: [],         // 本库所有表名（注解里补全用）
     schemas: {},        // 表名 → 列（lambda 参数补全用）
     chains: {},         // 变量名 → 表名（const q = db.table.emp / db.from("emp")）
+    queryMembers: [],   // 链式构造器的方法（db.table.表名. 之后补什么）
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -30,6 +31,7 @@
     if (!payload) return;
     state.globals = payload.globals || [];
     state.keywords = payload.keywords || [];
+    state.queryMembers = payload.queryMembers || [];
     state.byName = new Map();
     state.globals.forEach((g) => state.byName.set(g.name, g));
   }
@@ -400,6 +402,22 @@
     const owner = ownerOfDot(cm, cur);
     if (owner === 'table' && /db\.table\.[A-Za-z_$]*$/.test(before) && state.tables.length) {
       const items = state.tables.map((t) => makeItem(t, '表', 'value'));
+      return build(items, word, from, cur);
+    }
+    // `db.table.articles.` → 链式构造器的方法。
+    // 表名这一层鼠标能补出来，但再点一下就断在通用 owner 逻辑里了
+    // （owner=articles 会被当普通变量，查不到成员 → 返回 null）。
+    // 这里认的是"db.table. + 表名 + 点"这一段，给出后端下发的方法表；
+    // 表名必须在本库表里，避免把 `foo.bar.baz.` 也当成链式查询。
+    const tblDot = /db\s*\.\s*table\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    if (tblDot && state.tables.indexOf(tblDot[1]) >= 0 && state.queryMembers.length) {
+      const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
+      return build(items, word, from, cur);
+    }
+    // `db.from("articles").` → 同一份方法表（两种写法能力一样）。
+    const fromDot = /db\s*\.\s*from\s*\(\s*"[^"]+"\s*\)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    if (fromDot && state.queryMembers.length) {
+      const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
       return build(items, word, from, cur);
     }
     if (owner) {

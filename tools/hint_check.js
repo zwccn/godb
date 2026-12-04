@@ -160,6 +160,27 @@ Hint.setFile(baseFile);
   check('one() 认不出表就不补', Hint.complete(cm), null);
 }
 
+// 2.10 箭头函数单参数省略括号：`select(x=>x.` 也要补列（截图里的写法）。
+//      带括号的 `(x)=>` 是老写法，一起钉住防止改正则时回退。
+{
+  const cases = [
+    'db.table.topics.select((x)=>x.',   // 带括号（老）
+    'db.table.topics.select(x=>x.',     // 无括号（新，截图第二行）
+    'db.table.topics.select(x => x.',   // 无括号带空格
+    'db.from("topics").select(x=>x.',   // from() 写法
+  ];
+  for (const t of cases) {
+    const cm = fakeCM(t, 0, t.length);
+    check('箭头单参数 · ' + t, (Hint.complete(cm) || { list: [] }).list.map((i) => i.text),
+      ['id', 'title', 'category_id']);
+  }
+  // 两表无括号不合法（JS 语法要求多参数带括号），带括号的老路径保持：
+  const t2 = 'db.from("topics", "categories").leftJoin((t, c) => c.';
+  const cm2 = fakeCM(t2, 0, t2.length);
+  check('两表带括号 lambda 不回退', (Hint.complete(cm2) || { list: [] }).list.map((i) => i.text),
+    ['id', 'name']);
+}
+
 // 3. 没有 db.from：不猜
 {
   const text = 'const e = 1; e.';

@@ -124,6 +124,18 @@
   // 以及它后面最近的箭头函数参数表。按位置对应 —— 第一个参数是第一张表，
   // 第二个是第二张表。不做跨变量追踪（不认 `const q = db.from(...)` 之后再 `q.where`），
   // 那种情况补不出来就不补，宁缺勿错。
+  // arrowParams 从一段源码里找**最后一个**箭头函数的参数表。
+  // 三种写法都要认：`(e) =>`、`(a, b) =>`、以及单参数省略括号的 `e =>`
+  // （源码里常写成 `select(x=>x.title)`，带括号的正则会整个漏掉）。
+  // 参数按位置对应表：第一个参数 → 第一张表，第二个 → 第二张表。
+  function arrowParams(seg) {
+    const re = /(\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)|([A-Za-z_$][\w$]*))\s*=>/g;
+    let m;
+    let last = null;
+    while ((m = re.exec(seg))) last = m;
+    return last ? [last[2], last[3], last[4]].filter(Boolean) : null;
+  }
+
   // lambdaTableOf 回答"这个名字是哪个 lambda 的参数、它绑到哪张表"。
   // 依据只有两条，都在源码里：最近的 db.from("…")，和它后面最近的箭头函数参数表。
   function lambdaTableOf(cm, cur, owner) {
@@ -138,16 +150,9 @@
       const segStart = chainRoot.index + chainRoot[0].length;
       const cols0 = state.schemas[hitTable];
       if (cols0 && cols0.length) {
-        const seg0 = text.slice(segStart);
-        const re0 = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)\s*=>/g;
-        let m0;
-        let last0 = null;
-        while ((m0 = re0.exec(seg0))) last0 = m0;
-        if (last0) {
-          const params0 = [last0[1], last0[2]].filter(Boolean);
-          if (params0.indexOf(owner) >= 0) {
-            return { table: hitTable, columns: cols0 };
-          }
+        const params0 = arrowParams(text.slice(segStart));
+        if (params0 && params0.indexOf(owner) >= 0) {
+          return { table: hitTable, columns: cols0 };
         }
       }
     }
@@ -173,12 +178,8 @@
       anchor = atFrom;
     }
     if (!tables) return null;
-    const seg = text.slice(anchor);
-    const re = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)\s*=>/g;
-    let last = null;
-    while ((m = re.exec(seg))) last = m;
-    if (!last) return null;
-    const params = [last[1], last[2]].filter(Boolean);
+    const params = arrowParams(text.slice(anchor));
+    if (!params) return null;
     const idx = params.indexOf(owner);
     if (idx < 0) return null;
     const table = tables[idx] || tables[0];

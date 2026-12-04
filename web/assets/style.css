@@ -8206,7 +8206,10 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   font-size: calc(11.5px * var(--fs));
   color: var(--text-3);
 }
-.jsa-field .jsa-add-in { flex: 1 1 auto; }
+/* 输入框按内容给宽度，不拉满：可访问的库常常就一个词，撑满 580px 很怪 */
+.jsa-field .jsa-add-in { flex: 0 1 260px; max-width: 260px; min-width: 110px; }
+/* 字段并排：短内容两个挤一行，长内容自然换行 */
+.jsa-fields { display: flex; flex-wrap: wrap; gap: 0 26px; }
 .jsa-field-row { display: flex; gap: 18px; margin-top: 10px; }
 .jsa-check {
   display: flex;

@@ -778,8 +778,11 @@ function renderSiteHome(body, d) {
   };
   const fDbs = mkField('可访问的库', (cur.dbs || []).join(', '), '* 或 blog, shop');
   const fDef = mkField('默认库', cur.defaultDB || '', '留空 = 全局默认库');
-  cAcc.appendChild(fDbs.w);
-  cAcc.appendChild(fDef.w);
+  // 两个字段并排：内容就几个字符，各占一整行（还拉满宽度）太浪费
+  const fields = el('div', 'jsa-fields');
+  fields.appendChild(fDbs.w);
+  fields.appendChild(fDef.w);
+  cAcc.appendChild(fields);
 
   const swRow = el('div', 'jsa-field-row');
   const rLab = el('label', 'jsa-check');

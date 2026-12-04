@@ -22,10 +22,13 @@ func TestHintDataMatchesHost(t *testing.T) {
 		src    string
 		fn     string
 		recv   string // 往哪个对象上 Set
+		extra  string // 另外还要看的一段（db 的 use 挂在 buildDBObject 上）
 	}{
-		{"Request", host, "func buildRequest(", "obj.Set(\""},
-		{"Response", host, "func buildResponse(", "obj.Set(\""},
-		{"db", dbSrc, "func (s *Server) buildDBObject(", "obj.Set(\""},
+		{"Request", host, "func buildRequest(", "obj.Set(\"", ""},
+		{"Response", host, "func buildResponse(", "obj.Set(\"", ""},
+		// db 的成员分两处注册：句柄方法在 newDBLink（每个库一份），
+		// use 在 buildDBObject（它要按库名跨库解析）。两段合起来才是完整名单。
+		{"db", dbSrc, "func (s *Server) newDBLink(", "obj.Set(\"", "func (s *Server) buildDBObject("},
 	}
 
 	table := map[string]hintGlobal{}
@@ -35,6 +38,9 @@ func TestHintDataMatchesHost(t *testing.T) {
 
 	for _, c := range cases {
 		body := funcBody(t, c.src, c.fn)
+		if c.extra != "" {
+			body += funcBody(t, c.src, c.extra)
+		}
 		got := setOf(regexp.MustCompile(regexp.QuoteMeta(c.recv)+`(\w+)"`).FindAllStringSubmatch(body, -1), 1)
 
 		g, ok := table[c.global]

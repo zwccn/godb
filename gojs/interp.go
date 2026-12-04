@@ -71,7 +71,18 @@ type Interp struct {
 
 	// fetch 是出网策略，nil 表示没开（M3-01）。
 	fetch *FetchPolicy
+
+	// sloppyAssign 允许"没声明就赋值"落到全局对象上。
+	// 只有配置文件的执行环境打开（见 SetSloppyAssign）：那里没有变量作用域，
+	// 顶层赋值就是"登记一个名字"。脚本一律不打开，避免拼错变量名变成新全局。
+	sloppyAssign bool
 }
+
+// SetSloppyAssign 打开"未声明赋值 → 全局属性"。
+//
+// 只给配置文件用（如站点的 db.js：db1 = from("shop")）。脚本里绝不要开：
+// 那会让拼错的变量名静默变成新全局，比报错难查得多。
+func (in *Interp) SetSloppyAssign(on bool) { in.sloppyAssign = on }
 
 // NewInterp 建一个解释器并装好全部内置对象。
 func NewInterp() *Interp {
@@ -1079,8 +1090,17 @@ func (in *Interp) assign(op string, target Expr, v Value, sc *Scope) (Value, err
 		if !ok {
 			// 没有声明就赋值：JS 非严格模式会创建全局变量，那是 bug 的温床。
 			// 这里直接报错，和 C 的"未声明标识符"一致。
+			//
+			// 唯一的例外是 SetSloppyAssign(true) 的解释器（只有配置文件的
+			// 执行环境这么开）：配置里要的是"登记一个名字"，没有变量作用域
+			// 可言，写 `db1 = from("shop")` 比强迫人记 let/const 更直白。
+			// 内置对象仍然不许被顶掉 —— 那正是拼错名字最容易撞上的地方。
 			if in.globals.Has(t.Name) {
 				return Null, in.errf(t.Pos(), "%s 是内置对象，不能整体赋值", t.Name)
+			}
+			if in.sloppyAssign && op == "=" {
+				in.globals.Set(t.Name, v)
+				return v, nil
 			}
 			return Null, in.errf(t.Pos(), "%s 未定义，请先用 let 或 const 声明", t.Name)
 		}

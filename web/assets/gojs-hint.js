@@ -23,6 +23,11 @@
     schemas: {},        // 表名 → 列（lambda 参数补全用）
     chains: {},         // 变量名 → 表名（const q = db.table.emp / db.from("emp")）
     queryMembers: [],   // 链式构造器的方法（db.table.表名. 之后补什么）
+    // 多库：db.js 里 db1 = from("shop") 登记的别名。
+    // db.db1 是另一个库的句柄，表和列都要按那个库给，不能拿默认库的凑数。
+    links: {},          // 别名 → 库名（db. 之后列出来）
+    linkTables: {},     // 别名 → 该库的表名（db.db1.table. / db.db1.from(" 之后）
+    linkSchemas: {},    // 别名 → 表 → 列（lambda 参数补全用）
   };
 
   const KIND_NOTE = { fn: '函数', object: '对象', value: '变量' };
@@ -44,6 +49,29 @@
     state.tables = (view && view.tables) || [];
     state.schemas = (view && view.schemas) || {};
     state.chains = (view && view.chains) || {};
+    state.links = (view && view.links) || {};
+    state.linkTables = (view && view.linkTables) || {};
+    state.linkSchemas = (view && view.linkSchemas) || {};
+  }
+
+  // ---- 多库（别名句柄）----
+  //
+  // 别名的表/列和默认库分开存：两个库里可能有同名表，列还不一样，
+  // 混在一起补出来就是错的。
+  function tablesOf(alias) {
+    return alias ? (state.linkTables[alias] || []) : state.tables;
+  }
+
+  // schemaFor 按"链条键"取列：默认库是 "表名"，别名库是 "别名:表名"。
+  function schemaFor(key) {
+    if (!key) return null;
+    const s = String(key);
+    const at = s.indexOf(':');
+    if (at < 0) return state.schemas[s] || null;
+    const alias = s.slice(0, at);
+    const table = s.slice(at + 1);
+    const m = state.linkSchemas[alias];
+    return (m && m[table]) || null;
   }
 
   // shapeOf 返回"这个变量装的是哪张表的哪些列"。
@@ -144,46 +172,48 @@
 
     // 先看链式根是不是变量：`const q = db.table.emp; q.where((e) => e.`
     // 这种情况下光标附近没有 db.table/db.from，只能靠后端给的"变量 → 表"。
+    // chains 的值可能是 "emp"（默认库）或 "old:emp"（别名库），都走 schemaFor。
     const chainRoot = /([A-Za-z_$][\w$]*)\.(?:where|orWhere|select|orderBy|leftJoin|page|all|one|count|exists)\s*\([^()]*$/.exec(text);
     if (chainRoot && state.chains[chainRoot[1]]) {
-      const hitTable = state.chains[chainRoot[1]];
+      const hitKey = state.chains[chainRoot[1]];
       const segStart = chainRoot.index + chainRoot[0].length;
-      const cols0 = state.schemas[hitTable];
+      const cols0 = schemaFor(hitKey);
       if (cols0 && cols0.length) {
         const params0 = arrowParams(text.slice(segStart));
         if (params0 && params0.indexOf(owner) >= 0) {
-          return { table: hitTable, columns: cols0 };
+          return { table: String(hitKey).split(':').pop(), columns: cols0 };
         }
       }
     }
 
     // 表的来源有两种，取**离光标更近**的那个：
-    //   db.table.employees.where((e) => e.…)   ← 表名就在源码里，最可靠
-    //   db.from("employees").where((e) => e.…)  ← 退而求其次
-    const reTbl = /db\.table\.([A-Za-z_$][\w$]*)/g;
+    //   db.table.employees.where((e) => e.…)      ← 表名就在源码里，最可靠
+    //   db.from("employees").where((e) => e.…)    ← 退而求其次
+    // 带别名时（db.old.table.x / db.old.from("x")）按别名库取列。
+    let best = null;
+    const reTbl = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?table\s*\.\s*([A-Za-z_$][\w$]*)/g;
     let m;
-    let lastTbl = null;
-    while ((m = reTbl.exec(text))) lastTbl = m;
-    const atFrom = text.lastIndexOf('db.from(');
-
-    let tables = null;
-    let anchor = -1;
-    if (lastTbl && lastTbl.index > atFrom) {
-      tables = [lastTbl[1]];
-      anchor = lastTbl.index + lastTbl[0].length;
-    } else if (atFrom >= 0) {
-      const fm = /db\.from\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(text.slice(atFrom));
-      if (!fm) return null;
-      tables = [fm[1], fm[2]].filter(Boolean);
-      anchor = atFrom;
+    while ((m = reTbl.exec(text))) {
+      best = { idx: m.index, alias: m[1] || '', tables: [m[2]] };
     }
-    if (!tables) return null;
-    const params = arrowParams(text.slice(anchor));
+    const reFrom = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(/g;
+    let f;
+    let lastFrom = null;
+    while ((f = reFrom.exec(text))) lastFrom = f;
+    if (lastFrom) {
+      const fm = /from\s*\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(text.slice(lastFrom.index));
+      if (fm) {
+        const cand = { idx: lastFrom.index, alias: lastFrom[1] || '', tables: [fm[1], fm[2]].filter(Boolean) };
+        if (!best || cand.idx > best.idx) best = cand;
+      }
+    }
+    if (!best) return null;
+    const params = arrowParams(text.slice(best.idx));
     if (!params) return null;
     const idx = params.indexOf(owner);
     if (idx < 0) return null;
-    const table = tables[idx] || tables[0];
-    const cols = state.schemas[table];
+    const table = best.tables[idx] || best.tables[0];
+    const cols = schemaFor(best.alias ? best.alias + ':' + table : table);
     if (!cols || !cols.length) return null;
     return { table: table, columns: cols };
   }
@@ -200,30 +230,32 @@
   //   2. chains：const q = db.table.emp; q.one() —— 变量 → 表。
   // 两表 join 不猜（toList() 返回 [{表: 行}]，字段是哪张表要看键名）。
   function tableColumnsIn(text) {
-    const reTbl = /db\s*\.\s*table\s*\.\s*([A-Za-z_$][\w$]*)/g;
+    let best = null;
+    const reTbl = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?table\s*\.\s*([A-Za-z_$][\w$]*)/g;
     let m;
-    let lastTbl = null;
-    while ((m = reTbl.exec(text))) lastTbl = m;
-    const atFrom = text.lastIndexOf('db.from(');
-
-    let table = null;
-    if (lastTbl && lastTbl.index > atFrom) {
-      table = lastTbl[1];
-    } else if (atFrom >= 0) {
-      const fm = /db\s*\.\s*from\s*\(\s*"([^"]+)"/.exec(text.slice(atFrom));
-      if (fm) table = fm[1];
+    while ((m = reTbl.exec(text))) best = { idx: m.index, alias: m[1] || '', table: m[2] };
+    const reFrom = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(\s*"([^"]+)"/g;
+    let f;
+    while ((f = reFrom.exec(text))) {
+      if (!best || f.index > best.idx) best = { idx: f.index, alias: f[1] || '', table: f[2] };
     }
     // 链写在变量上，这段里没有 db.table/db.from —— 靠变量 → 表认回来。
-    if (!table) {
+    if (!best) {
       const reVar = /([A-Za-z_$][\w$]*)\s*\.\s*one\s*\(\s*\)/g;
       let lastVar = null;
       while ((m = reVar.exec(text))) lastVar = m;
-      if (lastVar && state.chains[lastVar[1]]) table = state.chains[lastVar[1]];
+      const key = lastVar && state.chains[lastVar[1]];
+      if (!key) return null;
+      const cols = schemaFor(key);
+      return cols && cols.length ? cols.map(colItem) : null;
     }
-    if (!table) return null;
-    const cols = state.schemas[table];
+    const cols = schemaFor(best.alias ? best.alias + ':' + best.table : best.table);
     if (!cols || !cols.length) return null;
-    return cols.map((c) => makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value'));
+    return cols.map(colItem);
+  }
+
+  function colItem(c) {
+    return makeItem(c.name, c.type + (c.notNull ? '' : ' · 可空'), 'value');
   }
 
   // rowColumnsOf 处理 `.one().` 之后补列：one() 是终端方法，返回某张表的一行
@@ -317,7 +349,15 @@
   function memberItems(owner) {
     const g = state.byName.get(owner);
     if (g && g.members) {
-      return g.members.map((m) => makeItem(m.name, m.sig || '', 'fn'));
+      const items = g.members.map((m) => makeItem(m.name, m.sig || '', 'fn'));
+      // `db.` 之后除了方法，还列出 db.js 里登记的别名（db1 → 库 shop）。
+      // 别名插在方法后面：它们是"库"，和方法不是一个层级，但都得能看见。
+      if (owner === 'db') {
+        Object.keys(state.links).sort().forEach((a) => {
+          items.push(makeItem(a, '库 ' + state.links[a], 'object'));
+        });
+      }
+      return items;
     }
     // 模块变量：`const fmt = require("../lib/format")` → `fmt.` 给它的导出名
     const mod = state.modules.find((m) => m.module === owner && m.exports && m.exports.length);
@@ -423,6 +463,21 @@
       return build(items, anno[1], from, cur);
     }
 
+    // `db.from("` / `db.old.from("` —— 正在写表名，给这个库的表。
+    // 必须放在"字符串里不补"之前：这里本来就在字符串里。
+    const fromStr = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(\s*"([^"]*)$/.exec(curLine.slice(0, cur.ch));
+    if (fromStr) {
+      const alias = fromStr[1] || '';
+      if (!alias || state.links[alias]) {
+        const list = tablesOf(alias);
+        if (list.length) {
+          const at = { line: cur.line, ch: cur.ch - fromStr[2].length };
+          const items = list.map((t) => makeItem(t, alias ? '表 · 库 ' + state.links[alias] : '表', 'value'));
+          return build(items, fromStr[2], at, cur);
+        }
+      }
+    }
+
     // 字符串与注释里不补全（唯一的例外是算了也没用，不如干脆不弹）
     if (inStringOrComment(cm, cur)) return null;
     const word = wordAt(cm, cur);
@@ -449,6 +504,22 @@
       if (methods) {
         return build(methods.map((x) => makeItem(x[0], x[1], 'fn')), word, from, cur);
       }
+    }
+
+    // `db.old.table.` → 那个库的表名（别名的表和默认库分开给）
+    const aliasTbl = /db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*table\s*\.\s*[A-Za-z_$]*$/.exec(before);
+    if (aliasTbl && state.links[aliasTbl[1]]) {
+      const list = tablesOf(aliasTbl[1]);
+      if (list.length) {
+        const note = '表 · 库 ' + state.links[aliasTbl[1]];
+        return build(list.map((t) => makeItem(t, note, 'value')), word, from, cur);
+      }
+    }
+    // `db.old.` → 和 `db.` 同一份方法表：别名句柄和 db 是同一种对象
+    const aliasDot = /db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*[A-Za-z_$]*$/.exec(before);
+    if (aliasDot && state.links[aliasDot[1]]) {
+      const items = memberItems('db');
+      if (items) return build(items, word, from, cur);
     }
 
     const owner = ownerOfDot(cm, cur);

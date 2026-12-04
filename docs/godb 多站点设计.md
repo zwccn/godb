@@ -69,6 +69,31 @@ module.exports = {
 配置坏了却放行全部库，等于白名单被悄悄拆掉。老 `config.json` 里的 `dbs`/`defaultDB`
 在启动时会自动迁进各站点的 `db.js` 并从 `config.json` 清掉，所以两处不会同时生效。
 
+**多库别名**：同一个脚本要用两个库时，在 `db.js` 顶层登记（脚本里就是 `db.db1`）：
+
+```js
+db1 = from("shop");     // 不能用 const/let：配置里没有作用域，靠顶层赋值登记
+db2 = from("blog");
+
+module.exports = { dbs: ["blog", "shop"], defaultDB: "blog" };
+```
+
+```js
+// api/report.js
+const n = db.db1.from("orders").count();   // shop 库
+db.use("blog");                            // 也可以按库名临时取，不写配置也行
+db.name;                                   // 当前库名
+```
+
+| 点 | 规则 |
+|---|---|
+| 白名单 | 别名目标必须已在 `dbs` 里，否则 `db.js` 校验报错（白名单只有一处定义） |
+| 解析 | `web.Server.buildDBObject` 每个库造一个句柄（库 + 会话 + 事务状态），别名惰性解析、只解一次 |
+| 会话 | 同一浏览器 `godb_sid` 不变，各库各一份会话上下文 |
+| 事务 | 每库各自独立，**不能跨库原子提交**（独立 WAL + 表级 2PL）；收尾时逐个回滚忘了关的 |
+| 解析失败 | 返回"每个方法都报这个错"的假句柄，错误在调用点出现并带原因，不是 `null 属性` |
+| 补全 | `hint.links` 下发别名、`linkTables` 下发各库表名、`linkSchemas` 下发文件用到的列；`chains` 走别名库的值是 `别名:表名` |
+
 **兼容**：没有 `sites` 配置时，自动派生出单站点 `default`（端口/remote 取 `network` 的老字段），
 所以旧 `config.json` 不用改也能起来。
 

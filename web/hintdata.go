@@ -61,6 +61,8 @@ var jsHintGlobals = []hintGlobal{
 	{
 		Name: "db", Kind: "object",
 		Members: []hintMember{
+			{Name: "name", Sig: "当前库名", Type: "string"},
+			{Name: "use", Sig: "(库名) → db", Type: "object"},
 			{Name: "query", Sig: "(sql, ...params)"},
 			{Name: "one", Sig: "(sql, ...params)"},
 			{Name: "exec", Sig: "(sql, ...params)"},
@@ -200,4 +202,7 @@ type jsHintView struct {
 	Globals      []hintGlobal `json:"globals"`
 	Keywords     []string     `json:"keywords"`
 	QueryMembers []hintMember `json:"queryMembers,omitempty"`
+	// Links 是 db.js 里登记的别名（db1 = from("shop")），供 `db.` 之后列出别名，
+	// 以及 `db.db1.` 走和 `db.` 同一份方法表。
+	Links map[string]string `json:"links,omitempty"`
 }

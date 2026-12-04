@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,20 @@ const siteDBMarker = "// db.js —— 本站点的数据库白名单（由控制
 type SiteDBCfg struct {
 	DBs       []string `json:"dbs"`
 	DefaultDB string   `json:"defaultDB"`
+	// Links 是"脚本里的别名 → 库名"，来自配置顶层的 db1 = from("shop")。
+	//
+	// 别名不改变白名单：目标库必须同时在 dbs 里，否则 Validate 直接报错 ——
+	// "允许访问哪些库"只能有一处定义（见 Sites 设计文档 §4.5）。
+	// 读取时由 parseSiteDB 从解释器的全局变量里收集，写回时按字面量重写。
+	Links map[string]string `json:"links,omitempty"`
 }
+
+// siteDBLinkKey 是 from() 返回值上的标记键：只有带这个键的对象才算"库别名"。
+// 用对象而不是裸字符串，是为了区分 `db1 = "shop"`（写错了）和 `db1 = from("shop")`。
+const siteDBLinkKey = "__godb_db"
+
+// from 在配置文件里的签名：from("库名") → 别名占位对象。
+const siteDBLinkMax = 32
 
 // Allows 判断这个站点能不能访问某个库（大小写不敏感）。
 // 空列表等价于 ["*"]：没配就是不限，和老行为的 len(DBs)==0 一致。
@@ -82,7 +96,51 @@ func (c SiteDBCfg) Validate() error {
 			return fmt.Errorf("db.js 的 defaultDB %q 不在 dbs 允许列表里", c.DefaultDB)
 		}
 	}
+	if len(c.Links) > siteDBLinkMax {
+		return fmt.Errorf("db.js 里的别名太多了（%d 个，上限 %d）", len(c.Links), siteDBLinkMax)
+	}
+	for alias, target := range c.Links {
+		if !jsIdentOK(alias) {
+			return fmt.Errorf("db.js 的别名 %q 不是合法的变量名（字母、数字、下划线、$，不能以数字开头）", alias)
+		}
+		switch alias {
+		case "db", "from", "module", "exports", "require",
+			// db 对象自己的成员：同名会被方法挡住，写了也用不上（静默失效比报错更糟）
+			"table", "query", "one", "exec", "try", "insert", "insertMany",
+			"update", "delete", "begin", "tx", "use":
+			return fmt.Errorf("db.js 的别名 %q 会和内置名字冲突，换一个", alias)
+		}
+		t := strings.ToLower(strings.TrimSpace(target))
+		if !dbNameOK(t) {
+			return fmt.Errorf("db.js 的别名 %s 指向了非法库名：%q", alias, target)
+		}
+		// 白名单只认 dbs 一处：别名不能绕开它，否则"这个站点能用哪些库"
+		// 就有两个答案了。
+		if !c.Allows(t) {
+			return fmt.Errorf("db.js 的别名 %s 指向 %q，但 dbs 里没有它 —— 先把它加进 dbs", alias, target)
+		}
+	}
 	return nil
+}
+
+// jsIdentOK 判断能不能当 JS 变量名（别名要写在配置顶层，必须是标识符）。
+func jsIdentOK(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r == '_' || r == '$':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // SiteDBPath 返回站点根目录下的 db.js 路径。
@@ -143,11 +201,33 @@ func LoadSiteDB(siteRoot string) (SiteDBCfg, error) {
 
 // parseSiteDB 用项目自带的 JS 解释器执行 db.js，取 module.exports。
 //
-// 只给 module/exports（以及被禁用的 require），不注入 db / Request 这些脚本全局：
+// 只给 module/exports、from 和（被禁用的）require，不注入 db / Request 这些脚本全局：
 // 配置文件不该能查库，否则"配库"和"用库"就搅在一起了。
+//
+// 顶层可以写 db1 = from("shop") 登记别名（解释器为此开了 sloppy 赋值）：
+// 这是**唯一**允许"未声明就赋值"的地方 —— 配置里没有作用域可言，
+// 强迫写 let/const 反而让名字读不出来（脚本作用域里的变量跑完就没了）。
 func parseSiteDB(path, src string) (SiteDBCfg, error) {
 	in := gojs.NewInterp()
 	in.SetTimeout(2 * time.Second) // 配置里写死循环不能把请求卡住
+	in.SetSloppyAssign(true)
+	in.Globals().Set("from", gojs.NewNative("from", func(args []gojs.Value) (gojs.Value, error) {
+		if len(args) != 1 {
+			return gojs.Null, fmt.Errorf("from(库名)：只接受一个库名，比如 from(\"shop\")")
+		}
+		s, ok := args[0].(gojs.String)
+		if !ok {
+			return gojs.Null, fmt.Errorf("from(库名) 的参数要是字符串：from(\"shop\")")
+		}
+		name := strings.ToLower(strings.TrimSpace(string(s)))
+		if !dbNameOK(name) {
+			return gojs.Null, fmt.Errorf("库名非法：%q（只能是小写字母、数字、下划线，且不能以数字开头）", string(s))
+		}
+		o := gojs.NewObject()
+		o.Set(siteDBLinkKey, gojs.String(name))
+		return o, nil
+	}))
+
 	v, err := in.RunSource(path, src+"\n;module.exports;")
 	if err != nil {
 		return SiteDBCfg{}, fmt.Errorf("db.js 执行失败：%w", err)
@@ -160,10 +240,36 @@ func parseSiteDB(path, src string) (SiteDBCfg, error) {
 	if err := json.Unmarshal([]byte(s), &cfg); err != nil {
 		return SiteDBCfg{}, fmt.Errorf("db.js 要导出 { dbs: [...], defaultDB: \"...\" }：%w", err)
 	}
+	cfg.Links = collectSiteDBLinks(in)
 	if err := cfg.Validate(); err != nil {
 		return SiteDBCfg{}, err
 	}
 	return cfg, nil
+}
+
+// collectSiteDBLinks 从解释器的全局里把 db1 = from("shop") 这类登记捞出来。
+//
+// 只认带 from() 标记的对象：`db1 = "shop"` 这种手滑写成字符串的不算别名，
+// 免得一个拼写错误变成"看似生效其实没连库"的配置。
+func collectSiteDBLinks(in *gojs.Interp) map[string]string {
+	g := in.Globals()
+	out := map[string]string{}
+	for _, k := range g.Keys() {
+		if k == "from" || k == "module" || k == "exports" {
+			continue
+		}
+		obj, ok := g.Get(k).(*gojs.Object)
+		if !ok {
+			continue
+		}
+		if name, ok := obj.Get(siteDBLinkKey).(gojs.String); ok {
+			out[k] = string(name)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // SaveSiteDB 把库配置写回 db.js（原子写 + 立即刷新缓存）。
@@ -178,6 +284,18 @@ func SaveSiteDB(siteRoot string, c SiteDBCfg) error {
 	var b strings.Builder
 	b.WriteString(siteDBMarker + "\n")
 	b.WriteString("// dbs 留空或填 [\"*\"] 表示所有库；defaultDB 是没带 ?db= 时用的库。\n")
+	if len(c.Links) > 0 {
+		b.WriteString("// 别名：脚本里用 db.<别名> 访问指定的库（目标库必须在 dbs 里）。\n")
+		aliases := make([]string, 0, len(c.Links))
+		for a := range c.Links {
+			aliases = append(aliases, a)
+		}
+		sort.Strings(aliases) // 固定顺序：同样的配置写出来字节一致，diff 才干净
+		for _, a := range aliases {
+			b.WriteString(a + " = from(" + strconv.Quote(c.Links[a]) + ");\n")
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("module.exports = {\n")
 	b.WriteString("  dbs: " + jsStringArray(c.DBs) + ",\n")
 	b.WriteString("  defaultDB: " + strconv.Quote(c.DefaultDB) + "\n")

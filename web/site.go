@@ -1,13 +1,16 @@
 package web
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
 
 	"godb/config"
+	"godb/db"
 	"godb/site"
+	"godb/txn"
 )
 
 // ---- 站点（见 docs/godb 多站点设计.md）----
@@ -153,6 +156,41 @@ func (s *Server) siteAllowsDB(r *http.Request, name string) bool {
 		return false
 	}
 	return dbc.Allows(name)
+}
+
+// siteDBLinks 返回当前站点 db.js 里登记的别名（db1 = from("shop")）。
+func (s *Server) siteDBLinks(r *http.Request) map[string]string {
+	dbc, bad := s.loadSiteDBCfg(r)
+	if bad || len(dbc.Links) == 0 {
+		return nil
+	}
+	return dbc.Links
+}
+
+// dbLinkResolver 按库名取"库 + 会话"，给 db.<别名> / db.use() 用。
+//
+// 会话 id 沿用当前请求的那个（同一个浏览器在各库各有一份会话上下文），
+// 所以这里不再下发新 cookie；不写 cookie 也避免了给每个别名都种一遍。
+func (s *Server) dbLinkResolver(r *http.Request, sess *txn.Session) func(string) (*db.DB, *txn.Session, error) {
+	sid := sess.ID
+	siteName := s.siteNameFor(r)
+	return func(name string) (*db.DB, *txn.Session, error) {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" {
+			return nil, nil, fmt.Errorf("库名为空")
+		}
+		if !s.siteAllowsDB(r, name) {
+			return nil, nil, fmt.Errorf("站点 %s 不能访问库 %q（允许：%s）", siteName, name, s.siteDBList(r))
+		}
+		if s.DBs == nil {
+			return nil, nil, fmt.Errorf("这个实例只开了一个库，取不到 %q", name)
+		}
+		d, err := s.DBs.Get(name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("打不开库 %q：%v", name, err)
+		}
+		return d, d.Session(sid), nil
+	}
 }
 
 // siteDBList 把允许的库拼成给用户看的一段文字。

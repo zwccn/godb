@@ -215,6 +215,70 @@ Hint.setFile(baseFile);
   check('拼错的列不给提示', Hint.lambdaInfo(cm, cm.getCursor(), 'e', 'salry'), null);
 }
 
+// 6. 多库别名：db.old.* 走的是 old 那个库的表和列，不能拿默认库的凑数。
+{
+  const dbGlobal = {
+    name: 'db', kind: 'object',
+    members: [
+      { name: 'name', sig: '当前库名' },
+      { name: 'use', sig: '(库名) → db' },
+      { name: 'query', sig: '(sql, ...params)' },
+      { name: 'from', sig: '(table)' },
+    ],
+  };
+  Hint.configure({ globals: [dbGlobal], keywords: [] });
+  Hint.setFile(Object.assign({}, baseFile, {
+    links: { old: 'shop' },
+    linkTables: { old: ['legacy', 'archive'] },
+    linkSchemas: {
+      old: {
+        legacy: [
+          { name: 'id', type: 'int4', notNull: true },
+          { name: 'tag', type: 'text', notNull: false },
+        ],
+      },
+    },
+    chains: { q: 'old:legacy' },
+  }));
+
+  const list = (t, ln) => {
+    const cm = fakeCM(t, ln === undefined ? 0 : ln, (t.split('\n')[ln === undefined ? 0 : ln] || '').length);
+    const out = Hint.complete(cm);
+    return out ? out.list.map((i) => i.text) : null;
+  };
+
+  // db. 里除了方法，还要列出别名（提示库里是哪个库）
+  const dbItems = list('db.');
+  check('db. 列出别名', dbItems && dbItems.indexOf('old') >= 0 && dbItems.indexOf('use') >= 0, true);
+
+  // db.old. 给的是 db 的方法表
+  check('db.old. 给方法', list('db.old.'),
+    ['name', 'use', 'query', 'from', 'old']);
+
+  // 表名按别名库给
+  check('db.old.table. 列表名', list('db.old.table.'), ['legacy', 'archive']);
+
+  // 字符串里写表名也能补（别名库）
+  check('db.old.from(" 列表名', list('db.old.from("'), ['legacy', 'archive']);
+  check('db.old.from("le 前缀收窄', list('db.old.from("le'), ['legacy']);
+
+  // lambda 的列来自 old 库
+  check('别名 lambda 补列', list('db.old.from("legacy").where((r) => r.'), ['id', 'tag']);
+  check('别名 table 写法补列', list('db.old.table.legacy.where((r) => r.'), ['id', 'tag']);
+
+  // one() 之后补这一行的列
+  check('别名 one() 后补列', list('db.old.from("legacy").one().'), ['id', 'tag']);
+
+  // 变量接别名句柄：chains 里是 "old:legacy"
+  check('别名变量再链式', list('const q = db.old.from("legacy");\nq.where((r) => r.', 1), ['id', 'tag']);
+
+  // 默认库的同名表不被别名影响：legacy 只在 old 库里有
+  check('别名表不出现在默认库', list('db.from("'), ['employees', 'categories', 'topics']);
+
+  Hint.configure({ globals: [], keywords: [] });
+  Hint.setFile(baseFile);
+}
+
 if (failed) {
   console.log('\n失败 ' + failed + ' 项');
   process.exit(1);

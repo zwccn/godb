@@ -860,7 +860,42 @@ module.exports = {
 配置写错时站点会拒绝执行脚本并写日志，不会退回"不限库"。
 
 写库相关的东西记得显式带上库：`db.table.employees` 查的是**当前请求选的库**。
-要跨库读写，目前只能分开两个请求（没有跨库事务）。
+
+**一个脚本里同时用几个库**：在 `db.js` 顶层用 `from(库名)` 登记别名，
+脚本里就是 `db.<别名>`：
+
+```js
+// <数据目录>/web/blog/db.js
+db1 = from("shop");          // 固定连 shop 库
+db2 = from("blog");          // 固定连 blog 库
+
+module.exports = {
+  dbs: ["blog", "shop"],     // 别名指向的库必须在这里（白名单只有这一处）
+  defaultDB: "blog"
+};
+```
+
+```js
+// api/report.js
+const shop = db.db1;                              // 别名 → 句柄
+const n = shop.from("orders").where((o) => o.paid === true).count();
+const posts = db.db2.from("articles").count();
+
+// 也可以临时按库名取，不用写配置：
+const t = db.use("shop");
+
+Response.Ok({ n, posts, current: db.name });
+```
+
+要点：
+
+- 别名句柄和 `db` 是同一类对象（`query/one/exec/try/insert/insertMany/update/delete/from/table/begin/tx`）。
+- **别名直接写赋值，别加 `const`/`let`**：配置里没有作用域，加了就读不到这个名字。
+- 别名目标必须已经在 `dbs` 里，否则 `db.js` 校验直接报错（fail-closed）。
+- 事务各归各的库：`db.db1.begin()` 只锁 shop，**不能跨库原子提交**（各库独立 WAL），
+  要么各自 commit，要么各自回滚。忘了提交的写入在脚本结束时会被回滚。
+- 每个库一个会话（同一个浏览器的会话 id 一致），互不串。
+- 编辑器里 `db.db1.` 有方法补全，`db.db1.from("` / `db.db1.table.` 按**那个库**的表名补全。
 
 > 历史包袱：早期执行侧按 `<库目录>/web` 找脚本，而编辑器看的是 `<数据目录>/web`，
 > 多库时会「编辑器里能看见、访问 404」。现在两边都走站点目录；老布局

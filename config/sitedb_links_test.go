@@ -1,0 +1,88 @@
+package config
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// 别名：db1 = from("shop") 这种字面量写法要能解析出来。
+func TestSiteDBLinksFromLiteral(t *testing.T) {
+	root := t.TempDir()
+	src := "db1 = from(\"shop\");\n" +
+		"db2 = from(\"blog\");\n" +
+		"module.exports = { dbs: [\"shop\", \"blog\"], defaultDB: \"shop\" };\n"
+	if err := os.WriteFile(SiteDBPath(root), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	if len(cfg.Links) != 2 || cfg.Links["db1"] != "shop" || cfg.Links["db2"] != "blog" {
+		t.Fatalf("别名没解出来：%+v", cfg.Links)
+	}
+}
+
+func TestSiteDBLinksValidate(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  SiteDBCfg
+		want string
+	}{
+		{"别名合法", SiteDBCfg{DBs: []string{"shop", "blog"}, Links: map[string]string{"db1": "shop"}}, ""},
+		{"目标不在 dbs", SiteDBCfg{DBs: []string{"blog"}, Links: map[string]string{"db1": "shop"}}, "先把它加进 dbs"},
+		{"别名不是标识符", SiteDBCfg{DBs: []string{"blog"}, Links: map[string]string{"db 1": "blog"}}, "不是合法的变量名"},
+		{"别名撞内置", SiteDBCfg{DBs: []string{"blog"}, Links: map[string]string{"table": "blog"}}, "冲突"},
+		{"目标非法", SiteDBCfg{DBs: []string{"*"}, Links: map[string]string{"db1": "Bad Name"}}, "非法库名"},
+	}
+	for _, c := range cases {
+		err := c.cfg.Validate()
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s：不该报错，得到 %v", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s：想要包含 %q，得到 %v", c.name, c.want, err)
+		}
+	}
+}
+
+// 控制台保存（只改 dbs/defaultDB）不能把别名擦掉，写回去还得是字面量写法。
+func TestSiteDBLinksRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	want := SiteDBCfg{
+		DBs:       []string{"blog", "shop"},
+		DefaultDB: "blog",
+		Links:     map[string]string{"db1": "shop", "db2": "blog"},
+	}
+	if err := SaveSiteDB(root, want); err != nil {
+		t.Fatalf("写 db.js：%v", err)
+	}
+	b, _ := os.ReadFile(SiteDBPath(root))
+	if !strings.Contains(string(b), `db1 = from("shop");`) {
+		t.Fatalf("写出来的不是字面量别名：\n%s", b)
+	}
+	got, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("读回失败：%v", err)
+	}
+	if len(got.Links) != 2 || got.Links["db1"] != "shop" || got.Links["db2"] != "blog" {
+		t.Fatalf("别名往返丢失：%+v", got.Links)
+	}
+}
+
+// 写成字符串的"别名"不算别名：拼错了不该静默变成"连了库"。
+func TestSiteDBLinksIgnoredWhenNotFrom(t *testing.T) {
+	root := t.TempDir()
+	src := "db1 = \"shop\";\nmodule.exports = { dbs: [\"shop\"] };\n"
+	if err := os.WriteFile(SiteDBPath(root), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadSiteDB(root)
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	if len(cfg.Links) != 0 {
+		t.Fatalf("字符串不该被当成别名：%+v", cfg.Links)
+	}
+}

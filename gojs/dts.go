@@ -209,6 +209,26 @@ interface GojsDB {
      * 回调的返回值会原样返回；和 begin() 不能嵌套（同一份事务状态）。
      */
     tx<T>(fn: (t: GojsTx) => T): T;
+    /**
+     * 当前连的是哪个库（默认库的名字）。
+     *
+     * 多库脚本靠它写日志：排查"数据写错库"时第一眼看的就是这个。
+     */
+    name: string;
+    /**
+     * 按库名取一个句柄，能力和 db 完全一样（含 begin/tx）。
+     *
+     *     const old = db.use("shop");
+     *     old.from("orders").all();      // 查的是 shop 库
+     *
+     * 库必须在本站点 db.js 的 dbs 白名单里，否则抛错。
+     * 每个句柄有自己的事务：**不能跨库原子提交**（各库独立 WAL），
+     * 要么各自 commit，要么各自回滚。
+     *
+     * 固定别名写在 db.js 里（db1 = from("shop")），脚本里用 db.db1 即可，
+     * 不必每次都写库名字符串。
+     */
+    use(name: string): GojsDB;
 }
 
 /**
@@ -363,7 +383,16 @@ declare function as(t: GojsType, v: any): any;
 
 declare const Request: GojsRequest;
 declare const Response: GojsResponse;
-declare const db: GojsDB;
+/**
+ * 当前库的句柄。db.js 里登记过的别名也能直接点出来：
+ *
+ *     // db.js：db1 = from("shop");
+ *     db.db1.from("orders").all();   // db1 固定连 shop 库
+ *
+ * 别名句柄和 db 是同一类型，但 d.ts 里认不出每个别名指向哪个库的表结构，
+ * 所以 db.db1 的类型按 GojsDB 给（列补全仍由编辑器按库下发，不受影响）。
+ */
+declare const db: GojsDB & Record<string, any>;
 
 /**
  * 出网请求（同步）。默认关闭，需在设置页开启。

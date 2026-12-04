@@ -12,18 +12,116 @@ import (
 
 // buildDBObject 造脚本能用的 db 对象，外加一个"收尾"函数。
 //
-// 收尾函数必须由调用方在脚本执行完（无论成功失败）时调用一次：它负责把
-// 脚本忘了关的事务回滚掉（见函数末尾的 finish）。
+// db 上面除了自己的方法，还挂着两样东西（都指向别的库的句柄）：
+//   - db.<别名>     别名来自站点 db.js 的 `db1 = from("shop")`；
+//   - db.use("库名") 临时取一个句柄，不写配置也能跨库。
 //
-// 方法分两拨（手册 §4.3 / §4.4）：
+// 每个句柄是一个库 + 它自己的会话 + 它自己的事务状态：db.db1.begin() 只锁
+// 那个库，跨库提交做不到（各库独立 WAL），这一点不假装支持。
+//
+// 收尾函数必须由调用方在脚本执行完（无论成功失败）时调用一次：它把所有
+// 句柄上忘了关的事务回滚掉。漏掉这一步，表锁会被带进下一个请求。
+func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp,
+	links map[string]string, lookup func(name string) (*db.DB, *txn.Session, error)) (*gojs.Object, func() (bool, error)) {
+
+	root := s.newDBLink(d.Name, d, sess, in)
+	handles := []*dbLink{root}
+	obj := root.obj
+
+	// 同一个别名只解一次：句柄里带着事务状态，两次拿到不同对象的话
+	// `db.shop.begin(); db.shop.commit()` 就会各说各话。
+	resolved := map[string]*dbLink{}
+	resolve := func(alias, name string) gojs.Value {
+		if l, ok := resolved[alias]; ok {
+			return l.obj
+		}
+		dd, ss, err := lookup(name)
+		if err != nil {
+			// 不抛错（属性访问没有错误通道）：返回一个"所有方法都报这个错"的对象，
+			// 让错误在真正用的时候出现，而且带着原因。
+			return dbFailObject(err)
+		}
+		l := s.newDBLink(name, dd, ss, in)
+		resolved[alias] = l
+		handles = append(handles, l)
+		return l.obj
+	}
+
+	for alias, target := range links {
+		a, t := alias, target
+		obj.SetLazy(a, func() gojs.Value { return resolve(a, t) })
+	}
+
+	obj.Set("use", gojs.NewNative("use", func(args []gojs.Value) (gojs.Value, error) {
+		name := strings.ToLower(strings.TrimSpace(argText(args, 0)))
+		if name == "" {
+			return gojs.Null, fmt.Errorf("use 需要库名：db.use(\"shop\")")
+		}
+		if dd, ss, err := lookup(name); err == nil {
+			l := s.newDBLink(name, dd, ss, in)
+			handles = append(handles, l)
+			return l.obj, nil
+		} else {
+			return gojs.Null, err
+		}
+	}))
+
+	// finish 在脚本结束时收尾：每个句柄上没关的事务都要回滚。
+	finish := func() (rolledBack bool, err error) {
+		for _, l := range handles {
+			rb, e := l.finish()
+			if rb {
+				rolledBack = true
+			}
+			if e != nil && err == nil {
+				err = e
+			}
+		}
+		return rolledBack, err
+	}
+	return obj, finish
+}
+
+// dbLink 是一个库句柄：库 + 会话 + 事务状态 + 给脚本的那个对象。
+type dbLink struct {
+	name   string
+	d      *db.DB
+	sess   *txn.Session
+	tx     *dbTx
+	obj    *gojs.Object
+	finish func() (bool, error)
+}
+
+// dbFailObject 造一个"每个方法都报错"的假句柄。
+//
+// 为什么不用 null：`db.shop.query(...)` 报 "不能读取 null 的属性" 完全看不出
+// 原因；这里能直接说出"站点不允许访问库 shop"或"库被删了"。
+func dbFailObject(cause error) *gojs.Object {
+	obj := gojs.NewObject()
+	fail := func(args []gojs.Value) (gojs.Value, error) { return gojs.Null, cause }
+	for _, name := range append([]string{"use"}, dbMethodNames...) {
+		obj.Set(name, gojs.NewNative(name, fail))
+	}
+	for _, name := range []string{"begin", "tx"} {
+		obj.Set(name, gojs.NewNative(name, fail))
+	}
+	obj.Set("table", gojs.NewObject())
+	return obj
+}
+
+// newDBLink 造一个库句柄。方法分两拨（手册 §4.3 / §4.4）：
 //   - SQL 版：query / one / exec / try —— 写 SQL，参数走 `?` 绑定
 //   - 对象版：insert / update / delete —— 列名由对象的键决定，不用拼 SQL
 //
 // 对象版存在的理由很实在：字段一多，手写 `insert into t (a,b,c) values (?,?,?)`
 // 很容易把列名和值的顺序写错，而数据库**不会报错**，只会把值写进错的列。
-func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp) (*gojs.Object, func() (bool, error)) {
+func (s *Server) newDBLink(name string, d *db.DB, sess *txn.Session, in *gojs.Interp) *dbLink {
 	obj := gojs.NewObject()
 	tx := &dbTx{}
+
+	// name 是给脚本看的"当前连的是哪个库"：多库脚本靠它写日志/回显，
+	// 排查"数据写错库"时第一眼看的就是它。
+	obj.Set("name", gojs.String(d.Name))
 
 	// run 执行一条 SQL，返回最后一个结果集（没有结果集时返回 nil）。
 	run := func(sqlText string) (*exec.Result, error) {
@@ -304,7 +402,7 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp) (*g
 		return true, err
 	}
 
-	return obj, finish
+	return &dbLink{name: name, d: d, sess: sess, tx: tx, obj: obj, finish: finish}
 }
 
 // dbMethodNames 是事务句柄要复用的方法名。

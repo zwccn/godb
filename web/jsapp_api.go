@@ -324,7 +324,17 @@ type jsappFileView struct {
 	//
 	// 补全用：脚本常把构造器先赋给变量再链式（`q.where((e) => e.`），
 	// 这时源码里最近的位置没有 db.table/db.from，只能靠这张表把变量认回来。
+	// 走别名库的写成 "别名:表名"，前端按这个键去 LinkSchemas 里找列。
 	Chains map[string]string `json:"chains,omitempty"`
+	// Links 是 db.js 登记的别名（db1 = from("shop")）：`db.` 之后列出来，
+	// `db.db1.` 走和 `db.` 同一份方法表。
+	Links map[string]string `json:"links,omitempty"`
+	// LinkTables 是每个别名那个库的表名（只给名字，`db.db1.table.` 和
+	// `db.db1.from("` 之后补全用）。
+	LinkTables map[string][]string `json:"linkTables,omitempty"`
+	// LinkSchemas 是别名库的列：别名 → 表 → 列。
+	// 只为"这个文件里出现过的别名"下发，免得一个文件背上所有库的表结构。
+	LinkSchemas map[string]map[string][]jsappColumn `json:"linkSchemas,omitempty"`
 	// Hint 是补全用的内置名字表。跟着文件一起下发，前端打开一个文件就
 	// 拿到了画龙点睛的那份数据，不用再发一轮请求。
 	Hint *jsHintView `json:"hint,omitempty"`
@@ -403,13 +413,14 @@ func (s *Server) handleJSAppFile(w http.ResponseWriter, r *http.Request) {
 		ETag:    etagOf(st),
 		MTime:   st.ModTime().Format(time.RFC3339),
 		Modules: []jsappModule{},
-		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords, QueryMembers: jsHintQueryMembers},
+		Hint:    &jsHintView{Globals: jsHintGlobals, Keywords: jsHintKeywords, QueryMembers: jsHintQueryMembers, Links: s.siteDBLinks(r)},
 		CanEdit: isLocalRequest(r),
 	}
 
 	// 注解在语法错误时也要解析：用户常常先写注解和声明、再补函数体，
 	// 这时候没有列名补全等于没法往下写。
 	view.Vars, view.Tables, view.Schemas = s.buildVars(r, view.Path, view.Content)
+	view.Links, view.LinkTables, view.LinkSchemas = s.buildLinkHints(r, view.Content)
 	view.Chains = chainTables(view.Content)
 
 	syms, perr := gojs.ExtractSymbols(view.Path, view.Content)
@@ -605,15 +616,35 @@ func (s *Server) buildVars(r *http.Request, file, content string) (map[string]js
 //
 // 只认这两种一眼看得出的赋值。`q = db.from(tblName)` 这种表名是变量的情况不推 ——
 // 猜错了补全会给别的表的列，比不补更糟。
+//
+// 走别名库的（`const q = db.old.from("emp")`）值写成 "old:emp"：补全时按这个键
+// 去 LinkSchemas[old][emp] 拿列，和默认库的同名表区分开。
 func chainTables(content string) map[string]string {
-	re := regexp.MustCompile(`(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:db\s*\.\s*table\s*\.\s*([A-Za-z_][\w]*)|db\s*\.\s*from\s*\(\s*"([A-Za-z_][\w]*)"\s*\))`)
+	re := regexp.MustCompile(`(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:` +
+		`db\s*\.\s*table\s*\.\s*([A-Za-z_]\w*)` +
+		`|db\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*\)` +
+		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*table\s*\.\s*([A-Za-z_]\w*)` +
+		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*\)` +
+		`)`)
 	out := map[string]string{}
 	for _, m := range re.FindAllStringSubmatch(content, -1) {
-		table := m[2]
-		if table == "" {
+		var alias, table string
+		switch {
+		case m[2] != "":
+			table = m[2]
+		case m[3] != "":
 			table = m[3]
+		case m[5] != "":
+			alias, table = m[4], m[5]
+		case m[7] != "":
+			alias, table = m[6], m[7]
 		}
-		if table != "" {
+		if table == "" {
+			continue
+		}
+		if alias != "" {
+			out[m[1]] = alias + ":" + table
+		} else {
 			out[m[1]] = table
 		}
 	}
@@ -621,6 +652,61 @@ func chainTables(content string) map[string]string {
 		return nil
 	}
 	return out
+}
+
+// buildLinkHints 给"别名库"准备补全数据：表名，以及文件里用到的那些别名的列。
+//
+// 别名来自站点 db.js（db1 = from("shop")）。库打不开或不在白名单时直接跳过：
+// 补全宁可没有，也不能拿别的库的表结构凑数。
+func (s *Server) buildLinkHints(r *http.Request, content string) (links map[string]string, linkTables map[string][]string, linkSchemas map[string]map[string][]jsappColumn) {
+	links = s.siteDBLinks(r)
+	if len(links) == 0 || s.DBs == nil {
+		return links, nil, nil
+	}
+	// 和 buildVars 一样：控制台打开副站点的文件靠 ?site= 指路。
+	r = r.WithContext(site.NewContext(r.Context(), s.siteNameFor(r)))
+	linkTables = map[string][]string{}
+	for alias, name := range links {
+		if !s.siteAllowsDB(r, name) {
+			continue
+		}
+		d, err := s.DBs.Get(name)
+		if err != nil {
+			continue
+		}
+		infos := d.Tables()
+		names := make([]string, 0, len(infos))
+		for _, t := range infos {
+			names = append(names, t.Name)
+		}
+		sort.Strings(names)
+		linkTables[alias] = names
+
+		// 列只给"文件里真的提到了这个别名"的库：一个文件挂上所有库的
+		// 全部表结构，打开就会慢，而且大部分用不上。
+		if !regexp.MustCompile(`\bdb\s*\.\s*` + regexp.QuoteMeta(alias) + `\b`).MatchString(content) {
+			continue
+		}
+		if linkSchemas == nil {
+			linkSchemas = map[string]map[string][]jsappColumn{}
+		}
+		cols := map[string][]jsappColumn{}
+		for i, t := range infos {
+			if i >= 200 { // 和默认库同一个上限：真到那量级全发会拖慢打开文件
+				break
+			}
+			list := make([]jsappColumn, 0, len(t.Columns))
+			for _, c := range t.Columns {
+				list = append(list, jsappColumn{Name: c.Name, Type: c.Type, NotNull: c.NotNull})
+			}
+			cols[t.Name] = list
+		}
+		linkSchemas[alias] = cols
+	}
+	if len(linkTables) == 0 {
+		linkTables = nil
+	}
+	return links, linkTables, linkSchemas
 }
 
 // resolveRequires 把每个 require 落到具体文件，并带出它的导出名。

@@ -3574,6 +3574,9 @@ class CDP {
       check('站点主页：主体是运行统计（KPI 在），脚本不铺成表',
         !!homeUi && homeUi.kpis >= 4 && homeUi.srows === 0,
         homeUi ? `${homeUi.kpis} 张 KPI · ${homeUi.srows} 行脚本表` : '没有站点主页');
+      /* selects 量的是竖排字段里的输入框与下拉：横排那条
+         .jsa-field .jsa-add-in{flex:0 1 260px} 在 column 下会把 flex-basis 当高度，
+         下拉会被撑成 260px 的白框（HTTPS / 压测卡都中过这一下）。 */
       // 端口 / 访问控制卡属于「单个站点」页，「全部站点」总览里没有 ——
       // 上一条量的是总览层，这一条点进站点再量（点进去就留在那儿，后面的
       // 「点内容管理进编辑页」正好接着用）。
@@ -3587,8 +3590,14 @@ class CDP {
           name: (document.querySelector('.jsa-home-name') || {}).textContent || '',
           cards: [...box.querySelectorAll('.jsa-card-k')].map(c => c.textContent || ''),
           iconEdit: !!document.querySelector('.jsa-editbtn[aria-label="内容管理"]'),
+          selects: [...document.querySelectorAll('.jsa-fields .jsa-field-stacked select, .jsa-fields .jsa-field-stacked input')]
+            .map(e => Math.round(e.getBoundingClientRect().height)),
         };
       })()`);
+      check('站点页：竖排字段的输入框 / 下拉是正常高度（没被 flex-basis 撑高）',
+        !!sitePage && sitePage.selects.length >= 2
+          && sitePage.selects.every(h => h > 0 && h < 48),
+        sitePage ? sitePage.selects.join(' / ') + ' px' : '没有站点页');
       check('站点主页：站点信息（端口 / 访问控制）与编辑图标都在页上',
         !!sitePage && sitePage.iconEdit && sitePage.cards.includes('端口')
           && sitePage.cards.includes('访问控制'),

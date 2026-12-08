@@ -8298,6 +8298,10 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
 }
 .jsa-field-stacked { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 0; }
 .jsa-field-stacked .jsa-field-k { width: auto; }
+/* 竖排时 flex 主轴是纵向，横排那条 260px 的 flex-basis 会被当成「高度」，
+   select / input 直接被拉成一个 260px 的空白框（HTTPS 卡的「证书来源」、
+   压测卡的「目标路径 / 协议」都是这么被撑坏的）。竖排一律按自身高度来。 */
+.jsa-field-stacked .jsa-add-in { flex: 0 0 auto; }
 .jsa-field-wide, .jsa-field .jsa-field-wide { flex: 1 1 auto; max-width: none; width: 100%; }
 .jsa-field-row {
   display: flex;

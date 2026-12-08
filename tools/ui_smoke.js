@@ -308,6 +308,14 @@ async function segJsapp(cdp) {
   const dbNode = await cdp.eval(`[...document.querySelectorAll('#jswTree .jsw-node.jsw-file')]
     .some(e => e.textContent.includes('db.js'))`);
   check('db.js：出现在编辑器文件树里', dbNode === true);
+  // db.js 是站点级开关（allowDbs / 别名），放在脚本段最顶：连目录也在它后面。
+  const dbFirst = await cdp.eval(`(() => {
+    const sec = document.querySelectorAll('#jswTree .jsw-group-list')[0];
+    const first = sec && sec.querySelector('.jsw-node');
+    return { name: first ? first.textContent.trim() : '', file: !!(first && first.classList.contains('jsw-file')) };
+  })()`);
+  check('db.js：置顶在脚本段第一位（目录之前）',
+    dbFirst.file && dbFirst.name.indexOf('db.js') >= 0, dbFirst.name);
   await cdp.eval(`jswOpen('db.js')`);
   await waitFor(cdp, `jsw.active === 'db.js'`, '打开 db.js', 5000);
   const dbState = await cdp.eval(`(() => ({

@@ -1369,31 +1369,13 @@ function jswRenderTree() {
     return list;
   };
 
-  const walk = (node, depth, target) => {
+  const walk = (node, depth, target, pinConfig) => {
     const host = target || box;
     const pad = 8 + depth * 12;
-    for (const kid of node.kids) {
-      const row = el('div', 'jsw-node jsw-dir');
-      row.style.paddingLeft = pad + 'px';
-      const open = !jsw.collapsed[kid.path];
-      row.appendChild(el('span', 'jsw-caret', open ? '▾' : '▸'));
-      row.appendChild(el('span', 'jsw-name', kid.name));
-      row.addEventListener('click', () => {
-        jsw.collapsed[kid.path] = open;
-        jswRenderTree();
-      });
-      row.addEventListener('contextmenu', (ev) => {
-        // 必须 stopPropagation：app.js 在 document 上挂了"非编辑器区域右键一律
-        // preventDefault + 关菜单"，冒上去会把刚弹出来的菜单立刻收掉（踩过一次，
-        // 表现就是"右键没反应"）。
-        ev.preventDefault();
-        ev.stopPropagation();
-        jswNodeMenu(ev, kid.path, true);
-      });
-      host.appendChild(row);
-      if (open) walk(kid, depth + 1, host);
-    }
-    for (const f of node.files) {
+
+    // 文件行抽成函数：db.js 要提到整棵树最前（连目录之前），
+    // 后面正常遍历时就得跳过它，不然会画两遍。
+    const renderFile = (f) => {
       const tab = jswTab(f.path);
       const row = el('div', 'jsw-node jsw-file' + (jsw.active === f.path ? ' on' : ''));
       // 缩进和目录行用同一个 pad：文件与子目录都是这个节点的子项，必须同列。
@@ -1403,7 +1385,7 @@ function jswRenderTree() {
       row.appendChild(el('span', 'jsw-caret', ''));
       const fname = f.path.slice(f.path.lastIndexOf('/') + 1);
       row.appendChild(el('span', 'jsw-name', fname));
-      // 文件名里的 [xxx] 是动态路由（[id].js → /app/api/users/:id）。
+      // 文件名里的 [xxx] 是动态路由（[id].js → /app/api/users/[id]）。
       // 光看 [id].js 像误建的文件名，旁边标一个 :id 就明白是路径参数了。
       const dyn = fname.match(/^\[(.+)\]\.js$/);
       if (dyn) {
@@ -1433,11 +1415,44 @@ function jswRenderTree() {
         jswNodeMenu(ev, f.path, false);
       });
       host.appendChild(row);
+    };
+
+    // db.js 决定本站能访问哪些库，比任何脚本都该先看到：提到脚本段顶端，
+    // 排在 api/、lib/ 这些目录之前。只有根层的真配置享受这个待遇 ——
+    // 子目录里的同名文件是普通模块（见 jswIsConfig），静态段也不参与。
+    const pinned = pinConfig && depth === 0
+      ? node.files.filter((f) => jswIsConfig(f.path)) : [];
+    for (const f of pinned) renderFile(f);
+
+    for (const kid of node.kids) {
+      const row = el('div', 'jsw-node jsw-dir');
+      row.style.paddingLeft = pad + 'px';
+      const open = !jsw.collapsed[kid.path];
+      row.appendChild(el('span', 'jsw-caret', open ? '▾' : '▸'));
+      row.appendChild(el('span', 'jsw-name', kid.name));
+      row.addEventListener('click', () => {
+        jsw.collapsed[kid.path] = open;
+        jswRenderTree();
+      });
+      row.addEventListener('contextmenu', (ev) => {
+        // 必须 stopPropagation：app.js 在 document 上挂了"非编辑器区域右键一律
+        // preventDefault + 关菜单"，冒上去会把刚弹出来的菜单立刻收掉（踩过一次，
+        // 表现就是"右键没反应"）。
+        ev.preventDefault();
+        ev.stopPropagation();
+        jswNodeMenu(ev, kid.path, true);
+      });
+      host.appendChild(row);
+      if (open) walk(kid, depth + 1, host);
+    }
+    for (const f of node.files) {
+      if (pinned.indexOf(f) >= 0) continue; // 已经画在树顶了
+      renderFile(f);
     }
   };
 
   const scriptList = section('脚本', '服务端执行 · 访问 /app/ 下的路径', true);
-  walk(buildTree(jsw.scripts, jsw.dirs), 0, scriptList);
+  walk(buildTree(jsw.scripts, jsw.dirs), 0, scriptList, true);
   if (!jsw.scripts.length && !jsw.dirs.length) {
     scriptList.appendChild(el('div', 'jsa-empty', '还没有脚本。右上角 + 新建一个。'));
   }

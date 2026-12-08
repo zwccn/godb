@@ -1008,18 +1008,110 @@ function renderSiteHome(body, d) {
   accActions.appendChild(saveAcc);
   cAcc.appendChild(accActions);
 
-  // 访问控制占整行，放最后：放中间会把「端口 / 内容」挤到下一行。
   grid.appendChild(cAcc);
 
-  /* 站点信息两处铺开：入口 / 端口 / 访问控制。
-     曾经主站点把它收在齿轮后面、副站点直接铺开，结果同一个页面在两种站点
-     下长得完全不同 —— 一致性比「刚好塞满」重要。 */
-  box.appendChild(grid);
+  // HTTPS：独立端口 + 证书管理。HTTP 端口照旧，关掉 HTTPS 不会让老书签失效。
+  const cHttps = el('div', 'jsa-card jsa-card-wide jsa-https');
+  cHttps.appendChild(el('div', 'jsa-card-k', 'HTTPS'));
+  const hpIn = document.createElement('input');
+  hpIn.type = 'number'; hpIn.min = '0'; hpIn.max = '65535';
+  hpIn.className = 'jsa-port'; hpIn.value = String(cur.httpsPort || 0);
+  const srcIn = document.createElement('select');
+  srcIn.className = 'jsa-add-in';
+  for (const [v, t] of [['ca', '系统根证书签发'], ['custom', '自有证书（上传）']]) {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; srcIn.appendChild(o);
+  }
+  srcIn.value = cur.certSource || 'ca';
+  const hostIn = document.createElement('input');
+  hostIn.type = 'text'; hostIn.className = 'jsa-add-in';
+  hostIn.value = (cur.hosts || []).join(', ');
+  hostIn.placeholder = 'localhost, 127.0.0.1, mysite.example.com';
+  const fPort = el('label', 'jsa-field jsa-field-stacked');
+  fPort.appendChild(el('span', 'jsa-field-k', 'HTTPS 端口（0 = 关闭）')); fPort.appendChild(hpIn);
+  const fSrc = el('label', 'jsa-field jsa-field-stacked');
+  fSrc.appendChild(el('span', 'jsa-field-k', '证书来源')); fSrc.appendChild(srcIn);
+  const fHost = el('label', 'jsa-field jsa-field-stacked');
+  fHost.appendChild(el('span', 'jsa-field-k', '证书域名 SAN')); fHost.appendChild(hostIn);
+  hostIn.classList.add('jsa-field-wide');
+  const httpsFields = el('div', 'jsa-fields');
+  httpsFields.appendChild(fPort); httpsFields.appendChild(fSrc); httpsFields.appendChild(fHost);
+  cHttps.appendChild(httpsFields);
 
-  // SSL 只占一整张卡的话，那一格既不能点也没内容，看起来像页面没加载完。
-  // 改成卡片下方的一行小字：不隐藏（确实没有），也不再骗人像个功能入口。
-  box.appendChild(el('div', 'jsa-note',
-    'HTTPS 暂不支持：目前只有 PostgreSQL 协议支持 TLS，HTTP 站点的证书与监听还没做。'));
+  const saveHttps = el('button', 'btn btn-sm', '保存 HTTPS');
+  saveHttps.type = 'button';
+  saveHttps.addEventListener('click', async () => {
+    const p = parseInt(hpIn.value, 10);
+    if (isNaN(p) || p < 0 || p > 65535) { toast('HTTPS 端口要在 0~65535 之间', true); return; }
+    saveHttps.disabled = true;
+    try {
+      const res = await fetch('/api/sites?action=set&name=' + encodeURIComponent(cur.name)
+        + '&httpsPort=' + p + '&certSource=' + encodeURIComponent(srcIn.value)
+        + '&hosts=' + encodeURIComponent(hostIn.value.replace(/[，、]/g, ',')));
+      const dd = await res.json().catch(() => ({}));
+      if (dd.error) { toast(dd.error, true); saveHttps.disabled = false; return; }
+      toast(p ? 'HTTPS 端口已设为 ' + p : 'HTTPS 已关闭');
+      await refresh();
+    } catch (e) { toast('保存失败：' + e.message, true); saveHttps.disabled = false; }
+  });
+  const issueBtn = el('button', 'btn btn-sm', '签发 / 更新证书');
+  issueBtn.type = 'button';
+  issueBtn.addEventListener('click', async () => {
+    issueBtn.disabled = true;
+    try {
+      const res = await fetch('/api/tls', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'issue', site: cur.name,
+          hosts: hostIn.value.split(',').map(x => x.trim()).filter(Boolean) }),
+      });
+      const dd = await res.json().catch(() => ({}));
+      if (dd.error) { toast(dd.error, true); issueBtn.disabled = false; return; }
+      toast('站点证书已签发');
+      await refresh();
+    } catch (e) { toast('签发失败：' + e.message, true); issueBtn.disabled = false; }
+  });
+  const httpsOps = el('div', 'jsa-acc-actions');
+  httpsOps.appendChild(saveHttps); httpsOps.appendChild(issueBtn);
+  cHttps.appendChild(httpsOps);
+
+  // 自有证书：两个 textarea 贴 PEM，走 upload（私钥不回显，别指望这里能读回来）
+  if ((cur.certSource || 'ca') === 'custom') {
+    const upCert = document.createElement('textarea');
+    upCert.className = 'set-textarea'; upCert.rows = 3; upCert.placeholder = '-----BEGIN CERTIFICATE-----';
+    const upKey = document.createElement('textarea');
+    upKey.className = 'set-textarea'; upKey.rows = 3; upKey.placeholder = '-----BEGIN PRIVATE KEY-----';
+    const fCert = el('label', 'jsa-field jsa-field-stacked');
+    fCert.appendChild(el('span', 'jsa-field-k', '证书 PEM')); fCert.appendChild(upCert);
+    const fKey = el('label', 'jsa-field jsa-field-stacked');
+    fKey.appendChild(el('span', 'jsa-field-k', '私钥 PEM')); fKey.appendChild(upKey);
+    const upRow = el('div', 'jsa-fields'); upRow.appendChild(fCert); upRow.appendChild(fKey);
+    cHttps.appendChild(upRow);
+    const upBtn = el('button', 'btn btn-sm', '上传自有证书');
+    upBtn.type = 'button';
+    upBtn.addEventListener('click', async () => {
+      upBtn.disabled = true;
+      try {
+        const res = await fetch('/api/tls', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'upload', site: cur.name, cert: upCert.value, key: upKey.value }),
+        });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); upBtn.disabled = false; return; }
+        toast('证书已保存'); await refresh();
+      } catch (e) { toast('上传失败：' + e.message, true); upBtn.disabled = false; }
+    });
+    const upOps = el('div', 'jsa-acc-actions'); upOps.appendChild(upBtn); cHttps.appendChild(upOps);
+  }
+
+  const httpsNote = el('div', 'jsa-note');
+  httpsNote.textContent = cur.httpsRunning
+    ? 'HTTPS 正在监听 ' + (cur.httpsAddr || ('0.0.0.0:' + cur.httpsPort))
+    : (cur.httpsError ? 'HTTPS 未启动：' + cur.httpsError
+      : 'HTTPS 状态：' + (cur.httpsPort ? '已配置端口，等待证书就绪' : '未开启（独立端口，不影响 HTTP）'));
+  cHttps.appendChild(httpsNote);
+  grid.appendChild(cHttps);
+
+  /* 站点信息铺开：入口 / 端口 / 内容目录 / 访问控制 / HTTPS。 */
+  box.appendChild(grid);
 
   // 删除是危险动作：贴着访问控制卡底部用分隔线隔开。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。

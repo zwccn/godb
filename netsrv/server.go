@@ -13,6 +13,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +24,13 @@ import (
 	"godb/netio"
 	"godb/pgwire"
 	"godb/site"
+	"godb/tlsutil"
 )
 
 // State 是当前的监听状态（实际生效的地址，不是配置里写的期望值）。
 type State struct {
 	HTTPAddr  string `json:"httpAddr"`
+	HTTPSAddr string `json:"httpsAddr,omitempty"`
 	PGAddr    string `json:"pgAddr"`
 	PGEnabled bool   `json:"pgEnabled"`
 }
@@ -47,15 +51,23 @@ type SiteState struct {
 	Name    string `json:"name"`
 	Addr    string `json:"addr"`
 	Running bool   `json:"running"`
-	// Error 是最近一次启动失败的原因；空表示正常。
-	Error string `json:"error,omitempty"`
+	// HTTPSAddr/HTTPSRunning 是 HTTPS 端口的实际状态（没配就是空串/false）。
+	// 两个 listener 彼此独立：HTTP 端口被占不影响 HTTPS 起来，反过来也一样。
+	HTTPSAddr     string `json:"httpsAddr,omitempty"`
+	HTTPSRunning  bool   `json:"httpsRunning"`
+	HTTPSError    string `json:"httpsError,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 // siteListener 是一个站点正在跑的那套东西。
 type siteListener struct {
-	addr string
-	srv  *http.Server
-	lns  []net.Listener
+	addr      string
+	httpsAddr string
+	srv       *http.Server
+	lns       []net.Listener // HTTP（可能双栈回环）
+	httpsLns  []net.Listener // HTTPS（同一套 handler）
+	// sig 是"这套监听是按什么配置/证书起的"，变了就重绑。
+	sig string
 }
 
 // Manager 持有所有站点的 HTTP listener 与一个 PG listener 的生命周期。
@@ -69,10 +81,12 @@ type Manager struct {
 	logf     func(format string, args ...interface{})
 	queryLog io.Writer
 
-	mu       sync.Mutex
-	sites    map[string]*siteListener
-	siteErrs map[string]string // 站点名 → 最近一次启动失败原因
-	httpAddr string            // 主站点地址（兼容旧字段与日志）
+	mu        sync.Mutex
+	sites     map[string]*siteListener
+	siteErrs  map[string]string // 站点名 → 最近一次 HTTP 监听失败原因
+	httpsErrs map[string]string // 站点名 → 最近一次 HTTPS 监听失败原因（HTTP 不受影响）
+	httpAddr  string            // 主站点 HTTP 地址（兼容旧字段与日志）
+	httpsAddr string            // 主站点 HTTPS 地址（同样只给日志/状态用）
 	pgSrv    *pgwire.Server
 	pgLns    []net.Listener
 	pgAddr   string
@@ -91,8 +105,9 @@ func New(cfg *config.Store, dbs *db.Manager, handler http.Handler,
 	}
 	m := &Manager{
 		cfg: cfg, dbs: dbs, handler: handler, logf: logf, queryLog: queryLog,
-		sites:    map[string]*siteListener{},
-		siteErrs: map[string]string{},
+		sites:     map[string]*siteListener{},
+		siteErrs:  map[string]string{},
+		httpsErrs: map[string]string{},
 	}
 	if dbs != nil {
 		m.db = dbs.Default()
@@ -203,33 +218,73 @@ func (m *Manager) applySitesLocked(c config.Config) error {
 	}
 	var errs []string
 	for name, s := range want {
-		addr := s.Addr()
+		sig := m.siteSig(s)
 		if cur, ok := m.sites[name]; ok {
-			if cur.addr == addr {
-				continue // 地址没变，什么都不用做
+			if cur.sig == sig {
+				continue // 地址与证书都没变，什么都不用做
 			}
-			m.stopSiteLocked(name) // 端口变了：先关旧的再开新的
+			m.stopSiteLocked(name) // 端口/证书变了：先关旧的再开新的
 		}
-		if err := m.startSiteLocked(name, addr); err != nil {
+		httpErr, httpsErr := m.startSiteLocked(name, s, sig)
+		if httpErr != nil {
 			delete(m.sites, name)
-			m.siteErrs[name] = fmt.Sprintf("端口 %s 无法监听：%v", addr, err)
+			m.siteErrs[name] = fmt.Sprintf("端口 %s 无法监听：%v", s.Addr(), httpErr)
 			errs = append(errs, fmt.Sprintf("站点 %s 的%s", name, m.siteErrs[name]))
 			continue
 		}
 		delete(m.siteErrs, name)
+		if httpsErr != nil {
+			m.httpsErrs[name] = httpsErr.Error()
+			errs = append(errs, fmt.Sprintf("站点 %s 的 HTTPS 没起来：%s", name, httpsErr))
+		} else {
+			delete(m.httpsErrs, name)
+		}
 	}
 	m.httpAddr = m.mainAddrLocked()
+	m.httpsAddr = m.mainHTTPSAddrLocked()
 	if len(errs) > 0 {
 		return &PartialError{Msgs: errs}
 	}
 	return nil
 }
 
-// startSiteLocked 在 addr 上起一个站点。调用方需持有 m.mu。
-func (m *Manager) startSiteLocked(name, addr string) error {
-	lns, err := listenLoopback(addr)
+// siteSig 是"这套监听按什么起"的指纹：HTTP 地址、HTTPS 地址、证书来源与 SAN、
+// 以及证书文件是否可读，都算进去。证书签发/上传/重建后 sig 变化 → 自动重绑，
+// 不必让用户手动重启服务。
+func (m *Manager) siteSig(s config.Site) string {
+	parts := []string{s.Addr(), s.HTTPSAddr(), s.CertSource}
+	parts = append(parts, s.Hosts...)
+	if s.OnHTTPS() {
+		cert, key, err := tlsutil.SitePaths(m.dataDir(), s.Name)
+		if err == nil {
+			for _, p := range []string{cert, key} {
+				if st, err := os.Stat(p); err == nil {
+					parts = append(parts, fmt.Sprintf("%s:%d:%d", p, st.Size(), st.ModTime().UnixNano()))
+				} else {
+					parts = append(parts, p+":missing")
+				}
+			}
+		}
+	}
+	return strings.Join(parts, "|")
+}
+
+// dataDir 从配置文件路径推出数据目录（配置存储一定由 config.Load 创建）。
+func (m *Manager) dataDir() string {
+	if m.cfg == nil || m.cfg.Path() == "" {
+		return ""
+	}
+	return filepath.Dir(m.cfg.Path())
+}
+
+// startSiteLocked 起一个站点的 HTTP（+可选 HTTPS）监听。调用方需持有 m.mu。
+//
+// 返回两个错误：HTTP 失败是硬失败（站点整体没起来），HTTPS 失败是软失败 ——
+// 证书还没签、私钥坏了不该让 HTTP 端口跟着一起关掉。
+func (m *Manager) startSiteLocked(name string, s config.Site, sig string) (error, error) {
+	lns, err := listenLoopback(s.Addr())
 	if err != nil {
-		return err
+		return err, nil
 	}
 	h := m.handler
 	if m.handlers != nil {
@@ -239,8 +294,37 @@ func (m *Manager) startSiteLocked(name, addr string) error {
 	// 请求上下文知道自己替哪个站点服务。
 	h = site.With(name, h)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	sl := &siteListener{addr: addr, srv: srv, lns: lns}
+	sl := &siteListener{addr: s.Addr(), httpsAddr: s.HTTPSAddr(), srv: srv, lns: lns, sig: sig}
 	m.sites[name] = sl
+
+	var httpsErr error
+	if s.OnHTTPS() {
+		cert, err := tlsutil.LoadSite(m.dataDir(), s.Name)
+		if err != nil {
+			httpsErr = err
+		} else {
+			httpsLns, err := listenLoopback(s.HTTPSAddr())
+			if err != nil {
+				httpsErr = fmt.Errorf("HTTPS 端口 %s 无法监听：%w", s.HTTPSAddr(), err)
+			} else {
+				cfg := &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}
+				for i, ln := range httpsLns {
+					httpsLns[i] = tls.NewListener(ln, cfg)
+				}
+				sl.httpsLns = httpsLns
+				for _, ln := range httpsLns {
+					ln := ln
+					go func() {
+						if err := srv.Serve(ln); err != nil &&
+							!errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+							m.logf("站点 %s 的 HTTPS 服务结束: %v", name, err)
+						}
+					}()
+				}
+			}
+		}
+	}
+
 	for _, ln := range lns {
 		ln := ln
 		go func() {
@@ -250,16 +334,19 @@ func (m *Manager) startSiteLocked(name, addr string) error {
 			}
 		}()
 	}
-	return nil
+	return nil, httpsErr
 }
 
 // stopSiteLocked 关掉一个站点的新连接（不动正在处理的请求）。调用方需持有 m.mu。
 func (m *Manager) stopSiteLocked(name string) {
 	if sl, ok := m.sites[name]; ok {
 		closeAll(sl.lns)
+		closeAll(sl.httpsLns)
 		delete(m.sites, name)
 	}
+	delete(m.httpsErrs, name)
 	m.httpAddr = m.mainAddrLocked()
+	m.httpsAddr = m.mainHTTPSAddrLocked()
 }
 
 // mainAddrLocked 取主站点的地址（没有主站点就取任意一个在跑的），给日志与 State 用。
@@ -271,6 +358,21 @@ func (m *Manager) mainAddrLocked() string {
 	}
 	for _, sl := range m.sites {
 		return sl.addr
+	}
+	return ""
+}
+
+// mainHTTPSAddrLocked 同上，但只取在跑的 HTTPS 端口（没开就是空串）。
+func (m *Manager) mainHTTPSAddrLocked() string {
+	c := m.cfg.Get()
+	main := strings.ToLower(c.MainSite)
+	if sl, ok := m.sites[main]; ok {
+		return sl.httpsAddr
+	}
+	for _, sl := range m.sites {
+		if sl.httpsAddr != "" {
+			return sl.httpsAddr
+		}
 	}
 	return ""
 }
@@ -291,12 +393,17 @@ func (m *Manager) StartSite(name string) error {
 	if _, running := m.sites[key]; running {
 		return nil // 已经在跑
 	}
-	if err := m.startSiteLocked(key, s.Addr()); err != nil {
-		m.siteErrs[key] = fmt.Sprintf("端口 %s 无法监听：%v", s.Addr(), err)
-		return fmt.Errorf("站点 %s 的端口 %s 无法监听: %w", s.Name, s.Addr(), err)
+	httpErr, httpsErr := m.startSiteLocked(key, s, m.siteSig(s))
+	if httpErr != nil {
+		m.siteErrs[key] = fmt.Sprintf("端口 %s 无法监听：%v", s.Addr(), httpErr)
+		return fmt.Errorf("站点 %s 的端口 %s 无法监听: %w", s.Name, s.Addr(), httpErr)
 	}
 	delete(m.siteErrs, key)
+	if httpsErr != nil {
+		m.httpsErrs[key] = httpsErr.Error()
+	}
 	m.httpAddr = m.mainAddrLocked()
+	m.httpsAddr = m.mainHTTPSAddrLocked()
 	return nil
 }
 
@@ -320,10 +427,15 @@ func (m *Manager) Sites() []SiteState {
 	out := make([]SiteState, 0, len(c.Sites))
 	for _, s := range c.Sites {
 		key := strings.ToLower(s.Name)
-		st := SiteState{Name: s.Name, Addr: s.Addr(), Error: m.siteErrs[key]}
+		st := SiteState{
+			Name: s.Name, Addr: s.Addr(), Error: m.siteErrs[key],
+			HTTPSAddr: s.HTTPSAddr(), HTTPSError: m.httpsErrs[key],
+		}
 		if sl, ok := m.sites[key]; ok {
 			st.Running = true
 			st.Addr = sl.addr
+			st.HTTPSAddr = sl.httpsAddr
+			st.HTTPSRunning = sl.httpsAddr != "" && len(sl.httpsLns) > 0
 		}
 		out = append(out, st)
 	}
@@ -334,7 +446,7 @@ func (m *Manager) Sites() []SiteState {
 func (m *Manager) State() State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return State{HTTPAddr: m.httpAddr, PGAddr: m.pgAddr, PGEnabled: m.pgAddr != ""}
+	return State{HTTPAddr: m.httpAddr, HTTPSAddr: m.httpsAddr, PGAddr: m.pgAddr, PGEnabled: m.pgAddr != ""}
 }
 
 // Close 关掉所有站点与 PG 监听（进程退出时用）。
@@ -343,9 +455,11 @@ func (m *Manager) Close() {
 	defer m.mu.Unlock()
 	for name, sl := range m.sites {
 		closeAll(sl.lns)
+		closeAll(sl.httpsLns)
 		delete(m.sites, name)
 	}
 	m.httpAddr = ""
+	m.httpsAddr = ""
 	closeAll(m.pgLns)
 	m.pgLns = nil
 }

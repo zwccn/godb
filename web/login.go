@@ -257,15 +257,17 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limiter.reset(ip)
+	// Secure 只在 HTTPS 请求上加：明文 HTTP 上加了浏览器根本不存，
+	// 而站点开了 HTTPS 端口却不加就等于把会话令牌暴露给同网段的抓包。
+	secure := r.TLS != nil
 	http.SetCookie(w, &http.Cookie{
 		Name:     authCookie,
 		Value:    s.signSession(user, time.Now().Add(authTTL)),
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
-		// 没有 HTTPS 时不设 Secure，否则 cookie 根本存不下来；
-		// 远程 + 明文 HTTP 的风险在设置页里明说了。
-		MaxAge: int(authTTL / time.Second),
+		MaxAge:   int(authTTL / time.Second),
 	})
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "user": user})
 }

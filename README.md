@@ -1373,6 +1373,8 @@ Windows 是不共享写的 `CreateFile`）。进程退出——包括被 `taskki
 | `network.pgEnabled` | `true` | 是否启用 PostgreSQL 协议 |
 | `network.pgPort` | `6432` | PG 协议端口 |
 | `network.pgRemote` | `false` | 同上 |
+| `network.sslEnabled` | `false` | PG 协议 TLS；开了以后客户端发 `SSLRequest` 就升级加密 |
+| `network.sslCertFile` / `sslKeyFile` | 空 | PG 证书；都留空时用进程内自签证书（只加密、不验证身份） |
 
 改端口 / 开关远程是**热切换**：关掉旧 listener、绑新地址，进程不退出、数据不重新加载，
 绑失败（端口被占）会自动回滚旧地址并在页面上报错。正在执行的请求不受影响，但
@@ -1380,6 +1382,42 @@ Windows 是不共享写的 `CreateFile`）。进程退出——包括被 `taskki
 
 > 开了远程访问后如果还是连不上，多半是 Windows 防火墙没放行，例如：
 > `netsh advfirewall firewall add rule name="godb 8080" dir=in action=allow protocol=TCP localport=8080`
+
+### HTTPS 站点
+
+网页控制台 / /app/* 的 HTTPS 与 PG 协议的 TLS 是**两套独立的东西**。
+HTTPS 挂在 HTTP 站点上：**每个站点各有一个独立的 HTTPS 端口**，HTTP 端口不变，
+两个协议可以同时服务 —— 老书签继续能用，不想用 HTTPS 的页面也不受影响。
+
+配置写在 `config.json` 的 `sites[]` 里：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `httpsPort` | `0`（关闭） | HTTPS 端口；0 = 只开 HTTP。`0.0.0.0` 还是 `127.0.0.1` 跟站点的 `remote` 一致 |
+| `certSource` | `ca` | `ca` = 系统根证书签发；`custom` = 上传自有证书 |
+| `hosts` | 空 | 证书 SAN 列表（域名或 IP）。留空只签 `localhost` + 回环地址；局域网/公网访问必须填实际域名/IP |
+
+**系统根证书全系统只有一张**，存在 `<data>/tls/ca.crt` + `ca.key`，在
+「设置 → 安全 → 系统根证书」里创建/下载/重建：
+
+1. 点「创建根证书」，再点「下载根证书」，把 `godb-root-ca.crt` 导入客户端的
+   「受信任的根证书颁发机构」（Windows：双击 → 安装证书 → 本地计算机 → 受信任的根证书颁发机构）。
+   只下载不导入的话浏览器仍然会报「证书不受信任」。
+2. 在「站点管理」里给站点填 HTTPS 端口与 `hosts`，点「保存 HTTPS」，再点「签发 / 更新证书」。
+3. 用 `https://<hosts 里的域名或 IP>:<httpsPort>/` 访问；本机直接 `https://localhost:<httpsPort>/`。
+
+证书来源两种：
+
+- **`ca`（默认）**：由系统根证书签发，重建 CA 时会自动重签； SAN 用站点 `hosts`。
+- **`custom`**：把已有的 PEM 证书 + 私钥贴进站点卡片上传，重建 CA **不会**动它。
+  私钥只落盘、不通过任何接口回显，文件权限 0600。
+
+重建根证书会使所有 `ca` 来源的站点证书失效（服务端会自动重签，但客户端必须重新下载并
+安装新的根证书），所以界面要求二次确认；`custom` 来源不受影响。
+
+证书签完/改完是**热生效**的：监听层按证书文件的指纹自动重绑 HTTPS listener，不用重启服务。
+HTTPS 端口被占 / 证书没签时不会拖累 HTTP 端口，错误会显示在站点状态里。
+HTTPS 请求下发的登录 cookie 会自动带 `Secure` 标志；明文 HTTP 端口保持原样。
 
 ### 性能（并发控制）
 
@@ -1430,8 +1468,9 @@ Navicat / pgAdmin 里把「密码」填上即可（用户名要与设置页填�
    没密码就开远程，等于把「执行任意 SQL」放到局域网上。
 2. **配置的写操作只接受本机请求**（`127.0.0.1` / `::1`）。远程登录后能看数据、能查，但改不了设置
    ——否则任何人都能把密码关掉。安全组里有个「退出登录」，清掉会话 cookie。
-3. PG 协议**没有 TLS**，密码是明文传输（协议本身的 cleartext 认证）。跨公网请套 SSH 隧道或 VPN。
-   控制台也一样是明文 HTTP，所以远程登录只适合可信内网。
+3. PG 协议的 TLS 默认关闭：设置页「连接 → SSL」打开后，pgwire 会在客户端发 SSLRequest 时升级加密；
+   不填证书文件时用进程内自签证书（无法被验证，仅供加密），正式用途请填 `sslCertFile` / `sslKeyFile`。
+   网页控制台默认仍是明文 HTTP，可以给站点单独开 HTTPS（见「HTTPS 站点」一节）。跨公网建议两者都开。
 
 ### 登录（只对远程生效）
 

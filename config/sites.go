@@ -18,6 +18,18 @@ type Site struct {
 	// 留空 = 默认的 web/<name>/；给了就用这个目录，站点改名时不再跟着搬。
 	Dir  string `json:"dir,omitempty"`
 	Port int    `json:"port"`
+	// HTTPSPort 是这个站点的 HTTPS 监听端口；0 = 不启用（默认）。
+	// 和 Port 是**两个独立端口**：HTTP 保持原样，HTTPS 另开一个，
+	// 这样老书签不会突然失效，也能两个协议同时服务。
+	// 地址沿用站点的 Remote（同一个站点对外/对内应该是一致的）。
+	HTTPSPort int `json:"httpsPort,omitempty"`
+	// CertSource 决定 HTTPS 用哪张证书：
+	//   "" / "ca"     —— 系统根 CA 签发（默认，也是唯一能自动续期的一种）
+	//   "custom"      —— 用户上传的证书/私钥，重建 CA 时不会动它
+	CertSource string `json:"certSource,omitempty"`
+	// Hosts 是签发给本站点证书的 SAN（域名或 IP）。留空时用 localhost + 回环地址，
+	// 给局域网 / 公网访问的话必须在这里写上实际域名或 IP，否则浏览器会报证书不匹配。
+	Hosts []string `json:"hosts,omitempty"`
 	// Remote 与 Network.HTTPRemote 同义：false 只听回环，true 听 0.0.0.0。
 	Remote bool `json:"remote"`
 	// Enabled 为空表示启用。指针对齐其他开关（JS.Enabled）的写法：
@@ -41,8 +53,22 @@ const DefaultSiteName = "default"
 // EnabledOn 表示这个站点是否该在跑。
 func (s Site) EnabledOn() bool { return s.Enabled == nil || *s.Enabled }
 
-// Addr 返回监听地址。
+// Addr 返回 HTTP 监听地址。
 func (s Site) Addr() string { return listenAddr(s.Port, s.Remote) }
+
+// HTTPSAddr 返回 HTTPS 监听地址；没配端口时返回空串。
+func (s Site) HTTPSAddr() string {
+	if s.HTTPSPort <= 0 {
+		return ""
+	}
+	return listenAddr(s.HTTPSPort, s.Remote)
+}
+
+// OnHTTPS 报告这个站点是否启用了 HTTPS。
+func (s Site) OnHTTPS() bool { return s.HTTPSPort > 0 }
+
+// UseCA 报告证书是否由系统根 CA 签发（空值按 CA 处理）。
+func (s Site) UseCA() bool { return s.CertSource == "" || s.CertSource == "ca" }
 
 // Root 返回这个站点的内容根目录（脚本 + wwwroot 都在这里面）。
 // 自定义目录只能是数据目录下面的相对路径，校验在 validateSites 里做。
@@ -145,6 +171,32 @@ func (c *Config) normalizeSites() {
 		if s.Enabled == nil {
 			s.Enabled = Bool(true)
 		}
+		// 证书来源空 = 系统根 CA：让配置文件里能看到实际生效的值，
+		// 免得 "没写" 和 "写了 ca" 在文件里长得一样、却要猜语义。
+		if s.OnHTTPS() {
+			s.CertSource = strings.ToLower(strings.TrimSpace(s.CertSource))
+			if s.CertSource == "" {
+				s.CertSource = "ca"
+			}
+			// hosts 去空白、去重；签发证书时用这份名单做 SAN。
+			hosts := make([]string, 0, len(s.Hosts))
+			seen := map[string]bool{}
+			for _, h := range s.Hosts {
+				h = strings.ToLower(strings.TrimSpace(h))
+				if h == "" || seen[h] {
+					continue
+				}
+				seen[h] = true
+				hosts = append(hosts, h)
+			}
+			s.Hosts = hosts
+		} else {
+			// 关掉 HTTPS 时把这些字段清掉：留着就是"配置里开着、实际不生效"
+			// 的死配置，下次重新开启还会拿旧证书 surprises 用户。
+			s.HTTPSPort = 0
+			s.CertSource = ""
+			s.Hosts = nil
+		}
 	}
 	if strings.TrimSpace(c.MainSite) == "" {
 		c.MainSite = DefaultSiteName
@@ -175,6 +227,9 @@ func (c *Config) validateSites() error {
 	byPort := map[int]string{}
 	byName := map[string]bool{}
 	byDir := map[string]string{}
+	// HTTPS 端口单独占一套：HTTP 和 HTTPS 是两个 listener，端口已经很少，
+	// 撞上之后先绑的那个赢，另一个静默失败最难排查。
+	byHTTPSPort := map[int]string{}
 	for _, s := range c.Sites {
 		if !siteNameRe.MatchString(s.Name) {
 			return fmt.Errorf("站点名只能用小写字母、数字、下划线，且不能以数字开头：%q", s.Name)
@@ -208,12 +263,45 @@ func (c *Config) validateSites() error {
 			}
 			return fmt.Errorf("站点 %s 的端口不能和 PostgreSQL 端口相同（都是 %d）", s.Name, s.Port)
 		}
+
+		if s.OnHTTPS() {
+			p := s.HTTPSPort
+			if err := checkPort("站点 "+s.Name+" 的 HTTPS 端口", p); err != nil {
+				return err
+			}
+			if p == s.Port {
+				return fmt.Errorf("站点 %s 的 HTTPS 端口 %d 和它自己的 HTTP 端口相同", s.Name, p)
+			}
+			if other, dup := byHTTPSPort[p]; dup {
+				return fmt.Errorf("站点 %s 和 %s 用了同一个 HTTPS 端口 %d", other, s.Name, p)
+			}
+			byHTTPSPort[p] = s.Name
+			if c.Network.PGEnabled && c.Network.PGPort == p {
+				return fmt.Errorf("站点 %s 的 HTTPS 端口不能和 PostgreSQL 端口相同（都是 %d）", s.Name, p)
+			}
+			if s.CertSource != "ca" && s.CertSource != "custom" {
+				return fmt.Errorf("站点 %s 的证书来源只能是 ca（系统根证书签发）或 custom（自有证书），当前是 %q",
+					s.Name, s.CertSource)
+			}
+			for _, h := range s.Hosts {
+				if strings.ContainsAny(h, " \t\r\n/\\") {
+					return fmt.Errorf("站点 %s 的证书域名 %q 不合法（不能含空白或路径分隔符）", s.Name, h)
+				}
+			}
+		}
 		// 库配置（dbs/defaultDB）已从 config.json 搬到各站点的 db.js，
 		// 校验由 SiteDBCfg.Validate 在迁移/加载时做，这里不再看老字段。
 		// 对外监听必须先有密码：副站点没有控制台，但它照样能跑脚本，
 		// 一个 /app/* 接口就够读写整个库了。
 		if s.Remote && !c.Auth.RequirePassword {
 			return fmt.Errorf("站点 %s 要对外监听，先设置控制台密码（否则局域网里任何人都能访问它的接口）", s.Name)
+		}
+	}
+	// HTTPS 端口和任意站点的 HTTP 端口也不能撞（两个站点交叉占位的情况、
+	// 以及"后面的站点 HTTP 端口 = 前面站点的 HTTPS 端口"都得拦住）。
+	for p, name := range byHTTPSPort {
+		if other, dup := byPort[p]; dup {
+			return fmt.Errorf("HTTPS 端口 %d（站点 %s）和 HTTP 端口冲突（站点 %s）", p, name, other)
 		}
 	}
 	if _, ok := c.SiteByName(c.MainSite); !ok {

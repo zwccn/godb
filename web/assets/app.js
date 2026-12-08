@@ -8050,6 +8050,76 @@ async function refreshSiteRuntimes() {
   }
 }
 
+/* ---- 安全：系统根证书 ----
+   全系统只有一张：创建后所有站点的 HTTPS 证书都用它签发。
+   这里全是按钮、没有输入框，所以不参与设置页的 dirty 检查 —— 点一下立刻生效。 */
+function renderCACard(box, rt) {
+  const card = el('div', 'set-ca-card');
+  card.appendChild(el('div', 'set-lead', '系统根证书（HTTPS）· 全系统只有一张'));
+  const status = el('div', 'set-hint', '正在读取…');
+  card.appendChild(status);
+  const ops = el('div', 'set-site-ops');
+  const mk = (text, fn) => {
+    const b = el('button', 'btn btn-sm', text);
+    b.type = 'button';
+    b.addEventListener('click', fn);
+    ops.appendChild(b);
+    return b;
+  };
+  let ca = null;
+  const paint = () => {
+    if (!ca || !ca.exists) {
+      status.textContent = '还没有根证书。创建后可在站点管理里为各站点签发 HTTPS 证书。';
+      return;
+    }
+    status.textContent = ca.subject + ' · 有效期 ' + ca.notBefore + ' ~ ' + ca.notAfter
+      + ' · 指纹 ' + (ca.fingerprint || '').slice(0, 23) + '…';
+  };
+  const load = async () => {
+    try {
+      const res = await fetch('/api/tls');
+      const d = await res.json();
+      ca = d.ca || null;
+      paint();
+    } catch (e) { status.textContent = '读取失败：' + e.message; }
+  };
+  mk('创建根证书', async () => {
+    if (!window.confirm('创建系统根证书？\n\n全系统只此一张，用来签发所有站点的 HTTPS 证书。')) return;
+    try {
+      const res = await fetch('/api/tls', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create-ca' }),
+      });
+      const d = await res.json();
+      if (d.error) return toast(d.error, true);
+      await load();
+      toast('根证书已创建，记得下载并安装到信任列表');
+    } catch (e) { toast('创建失败：' + e.message, true); }
+  });
+  mk('下载根证书', () => { window.location.href = '/api/tls/ca.crt'; });
+  mk('重建根证书…', async () => {
+    if (!window.confirm('重建系统根证书？\n\n所有由它签发的站点证书都会失效并自动重签。' +
+      '已经导入旧根证书的设备必须重新下载并安装新的。')) return;
+    try {
+      const res = await fetch('/api/tls', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'rebuild-ca', confirm: true }),
+      });
+      const d = await res.json();
+      if (d.error) return toast(d.error, true);
+      await load();
+      toast('根证书已重建，站点证书已重新签发');
+    } catch (e) { toast('重建失败：' + e.message, true); }
+  });
+  if (rt && rt.canEdit === false) for (const b of ops.children) b.disabled = true;
+  card.appendChild(ops);
+  card.style.marginTop = '18px';
+  card.style.paddingTop = '12px';
+  card.style.borderTop = '1px solid var(--border)';
+  box.appendChild(card);
+  load();
+}
+
 /* ---- 安全：暴露面都放这一组 ---- */
 function renderSecPane(box, d, rt) {
   box.appendChild(el('div', 'set-lead', '这里的开关决定「谁能连进来」，改完立即生效。'));
@@ -8092,8 +8162,12 @@ function renderSecPane(box, d, rt) {
   syncRemoteHint();
 
   box.appendChild(el('div', 'set-warn',
-    '网页控制台从远程访问时必须登录（本机免登录）；PG 协议是明文传输（没有 TLS），' +
-    '跨公网请自行套隧道。配置的修改只接受本机请求，远程登录后也只能查数据、改不了设置。'));
+    '网页控制台远程访问时必须登录（本机免登录）。远程控制台从 0.0.0.0 进来时应当走 HTTPS：' +
+    '站点管理里给站点配一个独立的 HTTPS 端口，并在下面创建系统根证书。' +
+    'PG 协议的 TLS 是另一套（连接页的 sslEnabled）。配置的修改只接受本机请求，' +
+    '远程登录后也只能查数据、改不了设置。'));
+
+  renderCACard(box, rt);
 
   // 远程登录进来的人需要一个出口，否则只能清 cookie
   if (rt.canEdit === false) {

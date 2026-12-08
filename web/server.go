@@ -152,6 +152,9 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/backup", s.handleBackup)
 	// 站点列表与启停：GET 看状态，POST ?action=start|stop&name=xxx（只允许本机）
 	mux.HandleFunc("/api/sites", s.handleSites)
+	// HTTPS 材料：根证书 + 站点证书（私钥不回显；只允许本机）
+	mux.HandleFunc("/api/tls", s.handleTLS)
+	mux.HandleFunc("/api/tls/ca.crt", s.handleTLSDownload)
 
 	// 基准测试：跑一次要几十秒到几分钟，异步执行（start 秒回任务、status 轮询）。
 	mux.HandleFunc("/api/bench/start", s.handleBenchStart)

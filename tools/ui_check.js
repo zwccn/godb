@@ -850,6 +850,12 @@ class CDP {
         ? `border=${stackUi[1].borderTop}px gap=${stackUi[1].tipTop - stackUi[0].plotTop - 64}px`
         : `${stackUi.length} 张图`);
 
+    /* 进程曲线要攒够两个采样点才画（刚启动时只有 1 个点，块里先显示
+       「曲线需要至少两个采样点」），所以这里等它出现，而不是直接取 ——
+       上一条「监控曲线」的 waitFor 等的是吞吐那三张图，它们不来等采样点。 */
+    await waitFor(cdp, `document.querySelector('#monPanel .proc-spark .spark-plot')`,
+      { label: '进程曲线', timeout: 8000 });
+
     // 悬浮：鼠标落在绘图区 70% 处。headless 下第一次 mouseMoved 只算「进入页面」，
     // 同一个点要再发一次才落到元素上（所以上面那几条不要照抄这个发两次的写法）。
     await cdp.eval(`document.querySelector('#monPanel .proc-spark .spark-plot').scrollIntoView({ block: 'center' })`);

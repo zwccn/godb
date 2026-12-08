@@ -335,6 +335,7 @@ function recentTable(recent) {
 let jsaSites = [];
 let jsaSel = '';
 let jsaData = null;
+let jsaBenchTimer = 0; // 站点压测 status 轮询句柄；切站点/重渲染时清掉
 
 // 站点总览的视图：卡片（默认，信息密度低、一眼看清每个站点）/ 表格（紧凑、便于横向比对）。
 // 选择记在本地，下次打开还是上次那种；键名带 jsa 前缀，别和编辑器的 jsw.* 混。
@@ -747,6 +748,159 @@ function renderSitesOverview(body) {
   body.insertBefore(box, body.firstChild);
 }
 
+/* ---- 站点 HTTP 压测卡片 ----
+   选中站点后并发打它的 /app/*（接口）或 /wwwroot/*（静态文件），看 QPS 与延迟分位。
+   目标下拉按站点名现拉清单（listScripts/listStatics 的服务端口径），也允许手填。
+   引擎在服务端（Go 起并发），这里只负责配置、轮询 status、画结果。 */
+function buildBenchCard(cur) {
+  const card = el('div', 'jsa-card jsa-card-wide jsa-bench');
+  card.appendChild(el('div', 'jsa-card-k', '压测（HTTP）'));
+  card.appendChild(el('div', 'jsa-card-sub',
+    '并发请求本站点的接口或静态文件，测吞吐与延迟。只发 GET、只允许本机发起。'));
+
+  // 用模块级句柄：切站点重渲染时能统一清掉，避免两个卡片同时轮询。
+  const targetsIn = document.createElement('select');
+  targetsIn.className = 'jsa-add-in';
+  const customOpt = document.createElement('option');
+  customOpt.value = ''; customOpt.textContent = '手填路径…'; targetsIn.appendChild(customOpt);
+  const pathIn = document.createElement('input');
+  pathIn.type = 'text'; pathIn.className = 'jsa-add-in';
+  pathIn.value = '/'; pathIn.placeholder = '/app/index 或 /wwwroot/index.html';
+
+  const schemeIn = document.createElement('select');
+  schemeIn.className = 'jsa-add-in';
+  for (const [v, t] of [['http', 'HTTP'], ['https', 'HTTPS']]) {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; schemeIn.appendChild(o);
+  }
+  if (!cur.httpsPort) { schemeIn.disabled = true; schemeIn.title = '该站点未启用 HTTPS'; }
+  const concIn = document.createElement('input');
+  concIn.type = 'number'; concIn.min = '1'; concIn.max = '200'; concIn.value = '10';
+  concIn.className = 'jsa-port';
+  const durIn = document.createElement('input');
+  durIn.type = 'number'; durIn.min = '1'; durIn.max = '120'; durIn.value = '10';
+  durIn.className = 'jsa-port';
+
+  const fTarget = el('label', 'jsa-field jsa-field-stacked');
+  fTarget.appendChild(el('span', 'jsa-field-k', '目标路径'));
+  fTarget.appendChild(targetsIn); fTarget.appendChild(pathIn);
+  const fScheme = el('label', 'jsa-field jsa-field-stacked');
+  fScheme.appendChild(el('span', 'jsa-field-k', '协议')); fScheme.appendChild(schemeIn);
+  const fConc = el('label', 'jsa-field jsa-field-stacked');
+  fConc.appendChild(el('span', 'jsa-field-k', '并发数')); fConc.appendChild(concIn);
+  const fDur = el('label', 'jsa-field jsa-field-stacked');
+  fDur.appendChild(el('span', 'jsa-field-k', '时长（秒）')); fDur.appendChild(durIn);
+  const fields = el('div', 'jsa-fields');
+  fields.appendChild(fTarget); fields.appendChild(fScheme); fields.appendChild(fConc); fields.appendChild(fDur);
+  card.appendChild(fields);
+
+  targetsIn.addEventListener('change', () => {
+    if (targetsIn.value) pathIn.value = targetsIn.value;
+  });
+
+  // 按站点名拉清单填下拉。
+  api('/api/sitebench/targets?site=' + encodeURIComponent(cur.name)).then(td => {
+    if (!td) return;
+    const add = (arr, label) => {
+      if (!arr || !arr.length) return;
+      const g = document.createElement('optgroup'); g.label = label;
+      for (const x of arr) {
+        const o = document.createElement('option'); o.value = x.url;
+        o.textContent = x.url + (x.path ? '  ·  ' + x.path : ''); g.appendChild(o);
+      }
+      targetsIn.appendChild(g);
+    };
+    add(td.scripts, '接口脚本 /app/'); add(td.statics, '静态文件 /wwwroot/');
+  }).catch(() => {});
+
+  const runBtn = el('button', 'btn btn-sm', '开始压测');
+  runBtn.type = 'button';
+  const cancelBtn = el('button', 'btn btn-sm', '停止');
+  cancelBtn.type = 'button'; cancelBtn.disabled = true;
+  const progress = el('div', 'jsa-bench-progress'); progress.style.display = 'none';
+  const result = el('div', 'jsa-bench-result');
+  const ops = el('div', 'jsa-acc-actions');
+  ops.appendChild(runBtn); ops.appendChild(cancelBtn);
+  card.appendChild(ops);
+  card.appendChild(progress);
+  card.appendChild(result);
+
+  const paintResult = (r) => {
+    result.textContent = '';
+    if (!r || r.finished === false) return;
+    const cells = [
+      ['请求数', String(r.total || 0)],
+      ['QPS', String(r.qps || 0)],
+      ['平均', (r.avgMs || 0) + ' ms'],
+      ['P50', (r.p50Ms || 0) + ' ms'],
+      ['P95', (r.p95Ms || 0) + ' ms'],
+      ['P99', (r.p99Ms || 0) + ' ms'],
+      ['最慢', (r.maxMs || 0) + ' ms'],
+      ['吞吐', (r.mbps || 0) + ' MB/s'],
+      ['错误', String(r.errors || 0)],
+    ];
+    const grid = el('div', 'jsa-bench-grid');
+    for (const [k, v] of cells) {
+      const c = el('div', 'jsa-bench-cell');
+      c.appendChild(el('div', 'jsa-bench-k', k));
+      c.appendChild(el('div', 'jsa-bench-v', v));
+      grid.appendChild(c);
+    }
+    result.appendChild(grid);
+    const codes = Object.keys(r.statusCodes || {}).sort().map(k => k + ':' + r.statusCodes[k]).join(' · ');
+    result.appendChild(el('div', 'jsa-note', '状态码 ' + (codes || '—')
+      + ' · ' + (r.url || '') + ' · ' + (r.concurrency || 0) + ' 并发 / ' + (r.durationSec || 0) + ' 秒'
+      + (r.canceled ? ' · 已提前停止' : '')));
+  };
+
+  const poll = async () => {
+    try {
+      const st = await api('/api/sitebench/status');
+      if (!st) return;
+      if (st.running) {
+        progress.style.display = '';
+        progress.textContent = '压测中… ' + (st.percent || 0) + '%（已完成 ' + (st.done || 0) + ' 次请求）';
+        return;
+      }
+      clearInterval(jsaBenchTimer); jsaBenchTimer = 0;
+      progress.style.display = 'none';
+      runBtn.disabled = false; cancelBtn.disabled = true;
+      if (st.result) paintResult(st.result);
+    } catch (e) {
+      clearInterval(jsaBenchTimer); jsaBenchTimer = 0;
+      progress.style.display = 'none'; runBtn.disabled = false; cancelBtn.disabled = true;
+    }
+  };
+
+  runBtn.addEventListener('click', async () => {
+    const path = (pathIn.value || '').trim();
+    if (!path.startsWith('/')) { toast('目标路径要以 / 开头', true); return; }
+    runBtn.disabled = true; cancelBtn.disabled = false;
+    progress.style.display = ''; progress.textContent = '正在启动…';
+    try {
+      const res = await fetch('/api/sitebench/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ site: cur.name, scheme: schemeIn.value, path,
+          concurrency: parseInt(concIn.value, 10) || 10, durationSec: parseInt(durIn.value, 10) || 10 }),
+      });
+      const dd = await res.json().catch(() => ({}));
+      if (dd.error) { toast(dd.error, true); runBtn.disabled = false; cancelBtn.disabled = true; progress.style.display = 'none'; return; }
+      clearInterval(jsaBenchTimer);
+      jsaBenchTimer = setInterval(poll, 500);
+    } catch (e) {
+      toast('启动失败：' + e.message, true);
+      runBtn.disabled = false; cancelBtn.disabled = true; progress.style.display = 'none';
+    }
+  });
+
+  cancelBtn.addEventListener('click', async () => {
+    cancelBtn.disabled = true;
+    try { await fetch('/api/sitebench/cancel', { method: 'POST' }); }
+    catch (e) { /* 取消失败也就等自然结束 */ }
+  });
+
+  return card;
+}
+
 function renderSiteHome(body, d) {
   if (!body) return;
   const cur = jsaSelSite();
@@ -768,6 +922,9 @@ function renderSiteHome(body, d) {
      改完端口刷新），清理只写在 jsaPaint 里就会漏 —— 打开页面后再点一下
      站点，屏幕上就并排出现两个同名站点。放这儿是幂等的，谁调都不会重复。 */
   body.querySelectorAll('.jsa-home').forEach((n) => n.remove());
+  // 重渲染会换掉压测卡片的 DOM，旧卡片的轮询句柄必须一起清掉，否则
+  // 两个 setInterval 同时跑、结果互相覆盖。
+  if (jsaBenchTimer) { clearInterval(jsaBenchTimer); jsaBenchTimer = 0; }
 
   const box = el('div', 'jsa-home');
 
@@ -1112,6 +1269,9 @@ function renderSiteHome(body, d) {
 
   /* 站点信息铺开：入口 / 端口 / 内容目录 / 访问控制 / HTTPS。 */
   box.appendChild(grid);
+
+  // 压测独占一整张通栏卡：字段多、结果表格宽，塞进 grid 会挤成一团。
+  if (cur.running !== false) box.appendChild(buildBenchCard(cur));
 
   // 删除是危险动作：贴着访问控制卡底部用分隔线隔开。
   // 只从配置里移除，web/<name>/ 的脚本不动 —— 顺手删文件是不可逆的。

@@ -8323,6 +8323,41 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   line-height: 1.5;
   color: var(--text-3);
 }
+/* 站点 HTTP 压测卡片：目标下拉 + 并发/时长 + 进度 + 结果九宫格 */
+.jsa-bench-progress {
+  margin-top: 12px;
+  font-size: calc(11px * var(--fs));
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.jsa-bench-result { margin-top: 12px; }
+.jsa-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  overflow: hidden;
+}
+@media (max-width: 720px) {
+  .jsa-bench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.jsa-bench-cell {
+  background: var(--bg-1);
+  padding: 8px 12px;
+}
+.jsa-bench-k {
+  font-size: calc(10px * var(--fs));
+  color: var(--text-3);
+}
+.jsa-bench-v {
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: calc(14px * var(--fs));
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
 .jsa-check {
   display: flex;
   align-items: center;

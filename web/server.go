@@ -39,8 +39,10 @@ type Server struct {
 	// lastRollbackErr 记录配置回滚失败（正常情况下永远是空）。
 	lastRollbackErr string
 
-	// bench 是基准测试的运行器，同一时刻只跑一个。
+	// bench 是数据库基准的运行器，同一时刻只跑一个。
 	bench benchRunner
+	// siteBench 是 HTTP 站点压测的运行器，与数据库基准互不干扰。
+	siteBench siteBenchRunner
 }
 
 // New 创建服务器。
@@ -161,6 +163,12 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/bench/status", s.handleBenchStatus)
 	mux.HandleFunc("/api/bench/cancel", s.handleBenchCancel)
 	mux.HandleFunc("/api/bench/history", s.handleBenchHistory)
+
+	// 站点 HTTP 压测：并发打 /app/* 或 /wwwroot/*，异步跑、轮询进度（只允许本机）。
+	mux.HandleFunc("/api/sitebench/targets", s.handleSiteBenchTargets)
+	mux.HandleFunc("/api/sitebench/start", s.handleSiteBenchStart)
+	mux.HandleFunc("/api/sitebench/status", s.handleSiteBenchStatus)
+	mux.HandleFunc("/api/sitebench/cancel", s.handleSiteBenchCancel)
 
 	// 登录相关：本机访问根本走不到这里（withAuth 直接放行），远程才用得上。
 	mux.HandleFunc("/login", s.handleLogin)

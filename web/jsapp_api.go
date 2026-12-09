@@ -617,41 +617,57 @@ func (s *Server) buildVars(r *http.Request, file, content string) (map[string]js
 // 只认这两种一眼看得出的赋值。`q = db.from(tblName)` 这种表名是变量的情况不推 ——
 // 猜错了补全会给别的表的列，比不补更糟。
 //
-// 走别名库的（`const q = db.old.from("emp")`）值写成 "old:emp"：补全时按这个键
+// 两表写成 "a+b"：补全按 + 拆开，lambda 的第 1/2 个参数各对一张表。
+// 走别名库的（`const q = db.old.from("emp")`）值再加 "old:" 前缀：补全时按这个键
 // 去 LinkSchemas[old][emp] 拿列，和默认库的同名表区分开。
 func chainTables(content string) map[string]string {
 	re := regexp.MustCompile(`(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:` +
 		`db\s*\.\s*table\s*\.\s*([A-Za-z_]\w*)` +
-		`|db\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*\)` +
+		`|db\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*(?:,\s*"([A-Za-z_]\w*)"\s*)?\)` +
 		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*table\s*\.\s*([A-Za-z_]\w*)` +
-		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*\)` +
+		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*(?:,\s*"([A-Za-z_]\w*)"\s*)?\)` +
 		`)`)
 	out := map[string]string{}
 	for _, m := range re.FindAllStringSubmatch(content, -1) {
-		var alias, table string
+		var alias string
+		var tables []string
 		switch {
 		case m[2] != "":
-			table = m[2]
+			tables = []string{m[2]}
 		case m[3] != "":
-			table = m[3]
-		case m[5] != "":
-			alias, table = m[4], m[5]
-		case m[7] != "":
-			alias, table = m[6], m[7]
+			tables = appendTable(tables, m[3], m[4])
+		case m[6] != "":
+			alias = m[5]
+			tables = appendTable(tables, m[6], "")
+		case m[8] != "":
+			alias = m[7]
+			tables = appendTable(tables, m[8], m[9])
 		}
-		if table == "" {
+		if len(tables) == 0 {
 			continue
 		}
+		key := strings.Join(tables, "+")
 		if alias != "" {
-			out[m[1]] = alias + ":" + table
-		} else {
-			out[m[1]] = table
+			key = alias + ":" + key
 		}
+		out[m[1]] = key
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
+}
+
+// appendTable 把（第一张表，可选第二张表）拼进列表。
+func appendTable(tables []string, first, second string) []string {
+	if first == "" {
+		return tables
+	}
+	tables = append(tables, first)
+	if second != "" {
+		tables = append(tables, second)
+	}
+	return tables
 }
 
 // buildLinkHints 给"别名库"准备补全数据：表名，以及文件里用到的那些别名的列。

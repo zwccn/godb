@@ -76,6 +76,39 @@
     return (m && m[table]) || null;
   }
 
+  // chainKeys 把 chains 里的值拆成"每个 lambda 参数对应的 schema 键"。
+  // 值的形状：`表` / `别名:表` / `表1+表2` / `别名:表1+表2`。
+  // 两表必须拆开：第一个参数对第一张表，第二个对第二张，混着给会补出别人的列。
+  function chainKeys(key) {
+    if (!key) return [];
+    const s = String(key);
+    const at = s.indexOf(':');
+    const alias = at < 0 ? '' : s.slice(0, at);
+    const rest = at < 0 ? s : s.slice(at + 1);
+    return rest.split('+').map((t) => (alias ? alias + ':' + t : t));
+  }
+
+  // CHAIN_METHODS 是链式构造器上会接 lambda 的方法（也带上终端方法，
+  // 这样 `q.where(...).one()` 之后也能认出这条链是哪张表）。
+  const CHAIN_METHODS = 'where|orWhere|select|orderBy|leftJoin|page|all|one|count|exists';
+  const CHAIN_CALL_RE = new RegExp('([A-Za-z_$][\\w$]*)\\.(?:' + CHAIN_METHODS + ')\\s*\\(', 'g');
+
+  // lastChainCall 找出 text 里最后一个「变量.方法(」——变量必须是 chains 里登记过的。
+  // 为什么不匹配整段参数：`where((e) => e.` 的参数里本身就有括号，用 `[^()]*`
+  // 收尾会把最常见的写法整条漏掉。这里只认调用点，参数怎么嵌套都不影响。
+  function lastChainCall(text) {
+    const re = CHAIN_CALL_RE;
+    re.lastIndex = 0;
+    let m;
+    let last = null;
+    while ((m = re.exec(text))) {
+      if (state.chains[m[1]]) {
+        last = { idx: m.index, key: state.chains[m[1]], after: text.slice(m.index + m[0].length) };
+      }
+    }
+    return last;
+  }
+
   // shapeOf 返回"这个变量装的是哪张表的哪些列"。
   //
   // 来源有两个：用户写的 @type 注解，或者后端从 SQL 里看出来的形状。
@@ -167,57 +200,49 @@
   }
 
   // lambdaTableOf 回答"这个名字是哪个 lambda 的参数、它绑到哪张表"。
-  // 依据只有两条，都在源码里：最近的 db.from("…")，和它后面最近的箭头函数参数表。
+  // 候选来源有三个，全部来自源码：变量链（chains）、`db.table.X`、`db.from(...)`。
+  // 取**离光标最近**的那个 —— 一个文件里有多条链/多张表时，只按"前面最近的
+  // db.from"猜会把别人的表认成自己的，补出来的列看着对、其实是错的。
   function lambdaTableOf(cm, cur, owner) {
     if (!owner) return null;
     const text = cm.getRange({ line: Math.max(0, cur.line - 20), ch: 0 }, cur);
 
-    // 先看链式根是不是变量：`const q = db.table.emp; q.where((e) => e.`
-    // 这种情况下光标附近没有 db.table/db.from，只能靠后端给的"变量 → 表"。
-    // chains 的值可能是 "emp"（默认库）或 "old:emp"（别名库），都走 schemaFor。
-    const chainRoot = /([A-Za-z_$][\w$]*)\.(?:where|orWhere|select|orderBy|leftJoin|page|all|one|count|exists)\s*\([^()]*$/.exec(text);
-    if (chainRoot && state.chains[chainRoot[1]]) {
-      const hitKey = state.chains[chainRoot[1]];
-      const segStart = chainRoot.index + chainRoot[0].length;
-      const cols0 = schemaFor(hitKey);
-      if (cols0 && cols0.length) {
-        const params0 = arrowParams(text.slice(segStart));
-        if (params0 && params0.indexOf(owner) >= 0) {
-          return { table: String(hitKey).split(':').pop(), columns: cols0 };
-        }
-      }
-    }
+    const cands = [];
+    // 1) 变量链：`const q = db.table.emp; q.where((e) => e.`
+    //    变量 → 表的映射由后端给（chains），这里只看光标所在的那个方法调用。
+    const call = lastChainCall(text);
+    if (call) cands.push({ idx: call.idx, keys: chainKeys(call.key), after: call.after });
 
-    // 表的来源有两种，取**离光标更近**的那个：
-    //   db.table.employees.where((e) => e.…)      ← 表名就在源码里，最可靠
-    //   db.from("employees").where((e) => e.…)    ← 退而求其次
-    // 带别名时（db.old.table.x / db.old.from("x")）按别名库取列。
-    let best = null;
+    // 2) `db.table.employees.where((e) => e.` —— 表名就在源码里，最可靠
     const reTbl = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?table\s*\.\s*([A-Za-z_$][\w$]*)/g;
     let m;
     while ((m = reTbl.exec(text))) {
-      best = { idx: m.index, alias: m[1] || '', tables: [m[2]] };
+      const key = m[1] ? m[1] + ':' + m[2] : m[2];
+      cands.push({ idx: m.index, keys: [key], after: text.slice(m.index + m[0].length) });
     }
+
+    // 3) `db.from("employees").where((e) => e.` —— 退而求其次；两表时两个键
     const reFrom = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(/g;
     let f;
-    let lastFrom = null;
-    while ((f = reFrom.exec(text))) lastFrom = f;
-    if (lastFrom) {
-      const fm = /from\s*\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(text.slice(lastFrom.index));
-      if (fm) {
-        const cand = { idx: lastFrom.index, alias: lastFrom[1] || '', tables: [fm[1], fm[2]].filter(Boolean) };
-        if (!best || cand.idx > best.idx) best = cand;
-      }
+    while ((f = reFrom.exec(text))) {
+      const fm = /from\s*\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(text.slice(f.index));
+      if (!fm) continue;
+      const tables = [fm[1], fm[2]].filter(Boolean);
+      const keys = tables.map((t) => (f[1] ? f[1] + ':' + t : t));
+      cands.push({ idx: f.index, keys: keys, after: text.slice(f.index + f[0].length) });
     }
+
+    let best = null;
+    cands.forEach((c) => { if (!best || c.idx >= best.idx) best = c; });
     if (!best) return null;
-    const params = arrowParams(text.slice(best.idx));
+    const params = arrowParams(best.after);
     if (!params) return null;
     const idx = params.indexOf(owner);
     if (idx < 0) return null;
-    const table = best.tables[idx] || best.tables[0];
-    const cols = schemaFor(best.alias ? best.alias + ':' + table : table);
+    const key = best.keys[idx] || best.keys[0];
+    const cols = schemaFor(key);
     if (!cols || !cols.length) return null;
-    return { table: table, columns: cols };
+    return { table: String(key).split(':').pop(), columns: cols };
   }
 
   function lambdaColumns(cm, cur, owner) {
@@ -227,19 +252,28 @@
   }
 
   // tableColumnsIn 从一段源码里认出"这条链查的是哪张表"，返回那一行的列补全项。
-  // 判据和 lambda 参数一样，两条，取离得最近的：
-  //   1. db.table.X / db.from("X")（表名写在源码里，最可靠）；
-  //   2. chains：const q = db.table.emp; q.one() —— 变量 → 表。
+  // 和 lambda 参数同一套判据，取离光标最近的：变量链（chains）> db.table.X > db.from("X")。
   // 两表 join 不猜（toList() 返回 [{表: 行}]，字段是哪张表要看键名）。
   function tableColumnsIn(text) {
     let best = null;
+    // 变量链优先的写法：`const q = db.from("emp"); ... q.where(...).one()`。
+    // 只按"有没有 db.from"认，会把同一个文件里另一条链的表算成自己的。
+    const call = lastChainCall(text);
+    if (call) best = { idx: call.idx, key: chainKeys(call.key)[0] };
+
     const reTbl = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?table\s*\.\s*([A-Za-z_$][\w$]*)/g;
     let m;
-    while ((m = reTbl.exec(text))) best = { idx: m.index, alias: m[1] || '', table: m[2] };
+    while ((m = reTbl.exec(text))) {
+      if (!best || m.index > best.idx) {
+        best = { idx: m.index, key: m[1] ? m[1] + ':' + m[2] : m[2] };
+      }
+    }
     const reFrom = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(\s*"([^"]+)"/g;
     let f;
     while ((f = reFrom.exec(text))) {
-      if (!best || f.index > best.idx) best = { idx: f.index, alias: f[1] || '', table: f[2] };
+      if (!best || f.index > best.idx) {
+        best = { idx: f.index, key: f[1] ? f[1] + ':' + f[2] : f[2] };
+      }
     }
     // 链写在变量上，这段里没有 db.table/db.from —— 靠变量 → 表认回来。
     if (!best) {
@@ -248,10 +282,10 @@
       while ((m = reVar.exec(text))) lastVar = m;
       const key = lastVar && state.chains[lastVar[1]];
       if (!key) return null;
-      const cols = schemaFor(key);
+      const cols = schemaFor(chainKeys(key)[0]);
       return cols && cols.length ? cols.map(colItem) : null;
     }
-    const cols = schemaFor(best.alias ? best.alias + ':' + best.table : best.table);
+    const cols = schemaFor(best.key);
     if (!cols || !cols.length) return null;
     return cols.map(colItem);
   }
@@ -535,21 +569,30 @@
       const items = state.tables.map((t) => makeItem(t, '表', 'value'));
       return build(items, word, from, cur);
     }
-    // `db.table.articles.` → 链式构造器的方法。
+    // `db.table.articles.` / `db.db2.table.articles.` → 链式构造器的方法。
     // 表名这一层鼠标能补出来，但再点一下就断在通用 owner 逻辑里了
     // （owner=articles 会被当普通变量，查不到成员 → 返回 null）。
-    // 这里认的是"db.table. + 表名 + 点"这一段，给出后端下发的方法表；
-    // 表名必须在本库表里，避免把 `foo.bar.baz.` 也当成链式查询。
-    const tblDot = /db\s*\.\s*table\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
-    if (tblDot && state.tables.indexOf(tblDot[1]) >= 0 && state.queryMembers.length) {
-      const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
-      return build(items, word, from, cur);
+    // 这里认的是"db[.别名].table. + 表名 + 点"这一段，给出后端下发的方法表；
+    // 表名必须在对应库的表里：默认库用 state.tables，别名用 tablesOf(别名)，
+    // 避免把 `foo.bar.baz.` 也当成链式查询。
+    const tblDot = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?table\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    if (tblDot && state.queryMembers.length) {
+      const alias = tblDot[1] || '', table = tblDot[2];
+      const inDb = alias ? (state.links[alias] && tablesOf(alias).indexOf(table) >= 0)
+                         : state.tables.indexOf(table) >= 0;
+      if (inDb) {
+        const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
+        return build(items, word, from, cur);
+      }
     }
-    // `db.from("articles").` → 同一份方法表（两种写法能力一样）。
-    const fromDot = /db\s*\.\s*from\s*\(\s*"[^"]+"\s*\)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
+    // `db.from("articles").` / `db.db2.from("articles").` → 同一份方法表。
+    const fromDot = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(\s*"[^"]+"\s*\)\s*\.\s*(?:[A-Za-z_$][\w$]*)?$/.exec(before);
     if (fromDot && state.queryMembers.length) {
-      const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
-      return build(items, word, from, cur);
+      const alias = fromDot[1] || '';
+      if (!alias || state.links[alias]) {
+        const items = state.queryMembers.map((m) => makeItem(m.name, m.sig || '', 'fn'));
+        return build(items, word, from, cur);
+      }
     }
     // `db.table.articles.one().` / `db.from("x").one().` → one() 返回这一行，
     // 补这一行的列。前面的 elem（`rows[0].`）只认带注解的变量，接不住链式。

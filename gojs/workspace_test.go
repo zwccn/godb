@@ -205,7 +205,7 @@ func TestWriteDTS(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(path)
-	if string(b) != DTS {
+	if string(b) != FullDTS(nil) {
 		t.Error("带标记的旧声明应被刷新成当前版本")
 	}
 }

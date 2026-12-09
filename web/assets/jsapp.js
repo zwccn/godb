@@ -2108,6 +2108,14 @@ async function jswSave(path, silent) {
   tab.view = data;
   tab.size = data.size || tab.size;
   tab.mtime = data.mtime || tab.mtime;
+  // 保存后把新的补全数据推给编辑器。
+  // linkSchemas 只给"文件内容里真的出现过 db.<别名>"的库下发，所以第一次写
+  // `db.db2.table.x` 时，打开文件那一刻还没有这个库的列；保存后这里补一次，
+  // 否则得关掉标签重开，`(x) => x.` 才能补出列名。
+  if (jsw.active === tab.path && window.GojsHint) {
+    window.GojsHint.configure(tab.view.hint);
+    window.GojsHint.setFile(tab.view);
+  }
   jswMarkError(tab, 0);
   jswRenderTabs();
   jswRenderTree();

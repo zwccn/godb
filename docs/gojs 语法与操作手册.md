@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.18，2026-12-04）** —— 手册里写的 API 全部可运行，M0~M6 已完成。
+> **状态：已实现（v1.19，2026-12-09）** —— 手册里写的 API 全部可运行，M0~M6 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 > 每次改了什么见文末「附录 A · 改动记录」。
@@ -681,6 +681,10 @@ db.from("employees")
 | `e.name.endsWith("张")` | `name like '%张'` |
 | `[1, 2].includes(e.id)` | `id in (1, 2)` |
 
+> 参数里的 `%`、`_`、`\` 都是**字面量**，不是通配符：`e.name.includes("50%")` 查的是
+> "名字里含 `50%`"，不会被当成"以 50 开头"。要自己写通配符请用对象条件的
+> `{name: {like: "50%"}}`（§4.3.1）。
+
 **投影**：`select` 也收箭头函数，返回对象就是"要哪些列、叫什么名"：
 
 ```js
@@ -750,6 +754,10 @@ db.from("employees")
 | 两表参数超过两个 | `where 的条件接收一个参数（第一张表）或两个（两张表）：…；现在写了 3 个` |
 | 两表没 leftJoin 就 where | `两表查询要先写 leftJoin(...) 再写 where：别名和 on 条件都在那一步定` |
 | 两表 update/delete | `两表查询不能 update：条件跨两张表时改哪一张都是猜的；用 db.exec 写明确的 SQL` |
+| 值的类型和列对不上 | `active 是 boolean 列，条件值却写成了数字 1；布尔请写 true / false`（文本列比数字会提示加引号，日期列提示写成字符串） |
+| 和 null 比大小 | `条件和 null 比大小没有意义（SQL 里一行都不会命中）；判空请写 === null / !== null` |
+| 两表参数名是 SQL 关键字 | `leftJoin 的参数名 "left" 是 SQL 关键字 —— 参数名会直接当表别名用，请换一个（比如 l / r）` |
+| 两表参数重名 | `leftJoin 的两个参数不能同名（都叫 e）；它们是两张表各自的别名` |
 
 **一个完整接口**（`web/api/employees-lambda.js`）：
 
@@ -1208,14 +1216,21 @@ const raw = db.query("select * from orders where paid = ?", true);
 | 写法 | 类型 |
 |---|---|
 | `db.from("表")` / `db.table.表` / `t.from("表")` | ✅ 精确（当前库的 `GojsSchema`） |
+| `db.from("表1", "表2")` / `t.from("表1", "表2")` | ✅ 两个参数各带各的行类型 |
 | `.where((o) => …)` 的 lambda 参数 | ✅ 精确 |
 | `.page()` | ✅ `GojsPage<行类型>` |
 | `.all()` / `.one()` | ✅ 行数组 / 行或 `null` |
 | `.select((o) => ({ … }))` 投影 | ⚠️ 退化为 `GojsRow`（键是你自己起的，d.ts 不猜） |
 | `leftJoin(...).toList()` | ⚠️ 退化为 `GojsJoined`（按表名分组，键不可知） |
+| `leftJoin(...).page()` / `.select(...)` | ⚠️ 可调用；`page()` 的 rows 是 `GojsRow[]`，`select` 之后 `toList()` 不再适用 |
 | `db.query("…")` | ⚠️ `GojsRow`，要自己 `@type` |
 | `db.别名.xxx` | ⚠️ `any`：类型层面不知道那个库有哪些表，**只有编辑器运行时补全** |
 | `db.use("别的库")` | ⚠️ 按**当前库**的 `GojsSchema` 校验 —— 两个库表结构不同时会误报/漏报 |
+
+> 列名的写法有一条要知道：**运行时**忽略大小写和下划线（`e.deptId` 就是 `dept_id`），
+> 但 `d.ts` 里只有库里的真实列名。所以在 VS Code 里 `e.deptId` 会被 `checkJs` 标红 ——
+> 这是故意的：同一个 `GojsSchema` 也用来标 `db.query` 的结果，而结果行的键是真实列名，
+> 给驼峰别名会让 `row.deptId` 看起来能用、跑起来是 `undefined`。写蛇形最稳。
 
 ### 4.9.1 控制台里的「JS 应用」：概览 + 工作区
 
@@ -2007,6 +2022,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.19 | 2026-12-09 | §4.3.2 补三条强类型口径：`includes/startsWith/endsWith` 的参数按字面量转义（`%` `_` 不再当通配符）、条件的值类型和列类型对不上时翻译期就报（`boolean` 比数字、文本比数字、日期比数字）、`>`/`<` 和 `null` 比直接报错；两表 `leftJoin` 的参数名挡 SQL 关键字与重名；投影的输出列名不合法时自动加引号；§4.9 类型覆盖表补两表 `t.from` / join `page()` / join `select()`，并说明"驼峰列名在 VS Code 里会被标红"的原因 |
 | v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举；补别名上的完整链式示例（where/orderBy/limit/select/page/leftJoin/tx）与「支持/不支持」对照；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」与「强类型链式」（含类型覆盖到哪层的对照表）；`GojsTx.from` 补泛型 |
 | v1.17 | 2026-12-03 | §4.9.1 重写：控制台 JS 应用拆成「概览（宽屏仪表盘）」与「工作区（树 + 多标签 + 问题/输出/试运行）」，补文件增删改与回收站 |
 | v1.16 | 2026-12-02 | 新增 §4.13 多站点（每站点独立端口与脚本树、配置字段、控制台里管、cookie 按站点分名）；§4.5 改写：脚本与静态改为「每站点一套」 |

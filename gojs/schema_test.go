@@ -51,7 +51,7 @@ func TestSchemaFieldQuoting(t *testing.T) {
 		{"$x", "$x"},
 		{"user name", `"user name"`},
 		{"2fa", `"2fa"`},
-		{"select", "select"}, // 属性名合法，不必引号（它不是 JS 关键字）
+		{"select", "select"},   // 属性名合法，不必引号（它不是 JS 关键字）
 		{"delete", `"delete"`}, // 属性名合法，但 gojs 里是关键字，加引号更清楚
 		{`quo"te`, `"quo\"te"`},
 	}
@@ -141,8 +141,17 @@ func TestSchemaCommentEscaping(t *testing.T) {
 
 // FullDTS 没表时必须与 DTS 完全一致：测试与"离线文档"都指望这一条
 func TestFullDTSNoTables(t *testing.T) {
-	if FullDTS(nil) != DTS {
-		t.Error("没有表时 FullDTS 应返回 DTS 本身")
+	out := FullDTS(nil)
+	if !strings.HasPrefix(out, DTS) {
+		t.Error("没有表时 FullDTS 应当以 DTS 开头（宿主 API 不能少）")
+	}
+	// 没有表时也必须有 GojsSchema：from / table / type / as 都引用它，
+	// 少这一条声明整份 d.ts 会报"找不到 GojsSchema"，所有类型提示一起失效。
+	if !strings.Contains(out, "interface GojsSchema") {
+		t.Error("没有表时也应当有空的 GojsSchema 兜底声明")
+	}
+	if strings.Count(out, "interface GojsSchema") != 1 {
+		t.Error("GojsSchema 只能声明一次（重名会覆盖）")
 	}
 	if !strings.Contains(FullDTS([]TableDecl{{Name: "x"}}), "interface GojsSchema") {
 		t.Error("有表时应当追加表结构段")

@@ -163,6 +163,8 @@ interface GojsTx {
     delete(table: string, cond: object): number;
     /** 链式查询，和 db.from 一样，只是跑在这个事务里；表名给得出来就带行类型 */
     from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
+    from<A extends keyof GojsSchema, B extends keyof GojsSchema>(a: A, b: B): GojsJoinQuery<GojsSchema[A], GojsSchema[B]>;
+    from(table: string, second: string): GojsJoinQuery;
     from(table: string): GojsQuery;
     /** 提交。没有进行中的事务会报错。 */
     commit(): void;
@@ -295,6 +297,11 @@ interface GojsJoinQuery<A = GojsRow, B = GojsRow> {
     where(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
     orWhere(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
     orderBy(col: string | ((a: A, b: B) => any) | ((a: A) => any), dir?: "asc" | "desc"): GojsJoinQuery<A, B>;
+    /**
+     * 投影：键是输出列名，值必须是某一张表的一列。
+     * 投影之后 all() 是平铺结果（列名就是你起的键），toList() 不再适用。
+     */
+    select(fn: (a: A, b: B) => object): GojsJoinQuery<GojsRow, GojsRow>;
     limit(n: number): GojsJoinQuery<A, B>;
     offset(n: number): GojsJoinQuery<A, B>;
     /** 平铺结果：列名是「别名__列」（t__id） */
@@ -302,6 +309,8 @@ interface GojsJoinQuery<A = GojsRow, B = GojsRow> {
     one(): GojsRow | null;
     count(): number;
     exists(): boolean;
+    /** 一页：rows 是平铺结果（列名「别名__列」），total/pages 同单表分页 */
+    page(page?: number, size?: number): GojsPage<GojsRow>;
     /** 按表名分组：[{ topic: {...}, category: {...}|null }] */
     toList(): GojsJoined[];
     sql(): string;
@@ -467,14 +476,23 @@ declare function String(v: any): string;
 
 // FullDTS 拼出完整的声明文件：宿主 API（静态）+ 表结构（按库生成）。
 //
-// 没有表结构时返回的就是 DTS 本身 —— 这样"离线看文档"和"测试里的期望值"
-// 都只有一处来源。
+// 库为空时也要给一个**空的 GojsSchema**：from / table / type / as 都引用了它，
+// 没有这个名字，整份文件在编辑器里会报"找不到 GojsSchema"，所有类型提示一起失效。
+// 空库和"有库"必须二选一 —— 同名 interface 会让结构自检判定为重名覆盖。
 func FullDTS(tables []TableDecl) string {
 	if len(tables) == 0 {
-		return DTS
+		return DTS + "\n" + emptySchemaSection
 	}
 	return DTS + "\n" + SchemaSection(tables)
 }
+
+// emptySchemaSection 是"当前库还没有表"时的表结构段。
+const emptySchemaSection = `// ---- 表结构（当前库还没有表）----
+//
+// 空声明也要留着：from / table / type / as 都引用 GojsSchema，
+// 少了它整份声明文件会报"找不到 GojsSchema"。
+interface GojsSchema {}
+`
 
 // WriteDTS 把声明文件写进 web/（不含表结构）。
 //

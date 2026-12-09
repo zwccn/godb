@@ -4209,11 +4209,15 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
   flex: 1 1 auto;
   min-height: 0;      /* 没有它，内容超长时这个 flex 子项会撑破容器、滚不动 */
   overflow-y: auto;
+  /* 弹性列：让 set-inner 至少占满滚动区，短内容分组的卡片才有高度可撑 */
+  display: flex;
+  flex-direction: column;
 }
 .set-page .set-inner {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
   padding: 10px 20px 26px;
 }
 
@@ -4227,8 +4231,6 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
   align-items: center;
   gap: 10px;
   width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
   padding: 11px 20px;
 }
 .set-page .set-foot-in .modal-hint { flex: 0 1 auto; }
@@ -4238,6 +4240,7 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
 /* 窄屏：标题里那句「配置文件在哪」不是当场必须看的，先让位给「设置」二字；
    正文与底栏的左右留白也收窄，否则 390px 上内容只剩 300 出头。 */
 @media (max-width: 720px) {
+  .set-page { --set-gut: 12px; } /* 正文 padding 收到 12，对齐线跟着收 */
   .set-page .mon-title .mon-updated { display: none; }
   .set-page .set-inner { padding: 8px 12px 20px; }
   .set-page .set-foot-in { padding: 10px 12px; }
@@ -4245,11 +4248,12 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
 }
 
 /* 五组横排：连接 / 安全 / 性能 / 外观 / 数据。窄屏横向滚动，不换行、不折成两排。
-   左右留白跟正文同一条线：正文是 max-width 860 居中，tab 条如果只留 12px
-   就会贴着面板左边缘 —— 1440 上差 300px，看起来像两套排版拼在一起。
-   分隔线仍然通栏（padding 而不是缩容器），所以用 max() 算这条「对齐线」：
-   窗口宽到装得下 860 时留 (100% - 860)/2 + 20，装不下时退回 12。 */
-.set-page { --set-gut: max(12px, calc((100% - 860px) / 2 + 20px)); }
+   整屏铺满：正文/底栏/标题/tab 全部贴主区左右各 20px，不再限宽居中。
+   短内容分组（连接/安全/外观）的卡片纵向撑到内容区底部，宽屏上不再是一片空。
+   注意输入框仍有 max-width 上限（下面），卡片再宽也不会把一个 "8080" 拉成半米。 */
+.set-page {
+  --set-gut: 20px;
+}
 .set-page .mon-head { padding-left: var(--set-gut); padding-right: var(--set-gut); }
 .set-tabs {
   flex: 0 0 auto;
@@ -4280,8 +4284,133 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
 .set-tab:hover { color: var(--text-2); }
 .set-tab.on { color: var(--text); border-bottom-color: var(--accent); }
 .set-tab:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+/* tab 图标 + 文字：图标跟字号走，选中时跟着变主色 */
+.set-tab-ico {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--text-3);
+}
+.set-tab-ico svg { width: calc(14px * var(--fs)); height: calc(14px * var(--fs)); display: block; }
+.set-tab:hover .set-tab-ico { color: var(--text-2); }
+.set-tab.on .set-tab-ico { color: var(--accent); }
 
 .set-pane.hidden { display: none; }
+
+/* ---- 设置卡片：把扁平的表单按 set-sec 分段包成卡片 ----
+   固定两列：内容区放宽到 1240 后，auto-fit 会塞进 3 列，连接页只有 2 张卡
+   就空出第 3 列、卡片反而更窄。固定 2 列让 2 张卡各占约 600px 铺满，
+   卡片多的分组（性能页 7 张）排 2 列 4 行也整齐。窄屏在下面 900px 断点落成一列。
+   整页导语（set-lead）和自带边框的复合块（危险/CA/站点/统计）跨满整行。 */
+.set-pane {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 12px;
+}
+/* 短内容分组（连接/安全/外观）：导语固定自然高，卡片行吃掉整页剩余高度。
+   minmax(min-content,1fr) 保证内容多时不会被压扁，只会正常滚动。 */
+.set-pane.set-pane-fill {
+  flex: 1 1 auto;
+  grid-template-rows: auto minmax(min-content, 1fr);
+}
+.set-pane.set-pane-fill > .set-card {
+  display: flex;
+  flex-direction: column;
+}
+.set-pane.set-pane-fill > .set-card > .set-card-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center; /* 表单组在卡片里垂直居中，上下留白均匀，不像堆在顶上 */
+}
+.set-pane > .set-lead { grid-column: 1 / -1; margin: 0 0 2px; }
+/* 导语 / 警告：跨满整行，不占卡片的一格 */
+.set-pane > .set-pane-wide { grid-column: 1 / -1; }
+.set-pane > .set-warn { margin: 0 0 2px; }
+
+.set-card {
+  min-width: 0;
+  background: var(--bg-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.set-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-3);
+}
+.set-card-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-soft-text);
+}
+.set-card-ico svg {
+  width: calc(15px * var(--fs));
+  height: calc(15px * var(--fs));
+  display: block;
+}
+.set-card-title {
+  color: var(--text);
+  font-size: calc(12.5px * var(--fs));
+  font-weight: 600;
+  letter-spacing: .2px;
+}
+.set-card-body { padding: 12px 13px 4px; }
+/* 卡片里的表单行/提示去掉原来的左侧大缩进 —— 卡片自己有 padding 了 */
+.set-card-body .set-row { margin-bottom: 10px; }
+.set-card-body .set-hint,
+.set-card-body .set-note { margin-left: 0; }
+/* 卡片变宽后输入框跟着撑开，别让内容缩在卡片左半边。
+   文本/密码框充分撑（用户名、密码这类有实际内容）；数字框只小幅撑、设上限，
+   否则一个 "8080" 占满几百像素反而怪。单位文字（当前…/秒/MB）仍紧跟其后。 */
+.set-card-body .set-row input[type="text"] {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: 460px;
+}
+/* 密码框被 .pw-wrap 包着（里面可能还有「已设置」徽章和「清除」按钮），
+   得先让 wrapper 撑满，里面的 input 才能跟着撑，否则密码框会停在原始宽度。 */
+.set-card-body .set-row .pw-wrap { flex: 1 1 auto; max-width: 460px; }
+.set-card-body .set-row .pw-wrap input[type="password"] {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.set-card-body .set-row input[type="number"] {
+  flex: 0 1 auto;
+  width: 130px;
+}
+.set-card-solo { grid-column: 1 / -1; }
+.set-card-solo > .set-sites,
+.set-card-solo > .set-stats { margin: 0; }
+/* set-danger / set-ca-card 自带完整边框，单独跨行输出（不套卡），保留其虚线/底色 */
+/* 图标化的导语：卡片化后 set-lead 不再是"跟着表格"的小字，稍微放大一点点 */
+.set-pane > .set-lead { font-size: calc(12px * var(--fs)); }
+
+/* 设置页主标题图标：和一级导航同一套 currentColor 描边 */
+.set-page .mon-title .set-title-ico {
+  display: inline-flex;
+  align-self: center;
+  color: var(--accent);
+}
+.set-page .mon-title .set-title-ico svg {
+  width: calc(17px * var(--fs));
+  height: calc(17px * var(--fs));
+  display: block;
+}
+
+/* 两列各需要约 420px 才放得下「标签 + 输入框 + 当前地址」，窄了单位文字会被裁。
+   面板正文≈视口-196(侧栏)-40(卡片padding)，1200 视口时约 964，两列各 476 够用；
+   再窄就落单列。原来 900 的断点在 980 视口下两列挤到 366px，把 IP 地址裁了。 */
+@media (max-width: 1150px) {
+  .set-pane { grid-template-columns: 1fr; }
+}
 
 /* 组首那句话：解释这一组是什么，不当正文读 */
 .set-lead {

@@ -2440,8 +2440,8 @@ class CDP {
 
     /* 站点页签已经从这里搬走：站点是 JS 应用这个子系统的组成部分，
        新增 / 端口 / 库白名单 / 删除都在 JS 应用页里（那里的断言在 jsa 段）。 */
-    /* 正文是 max-width 860 居中，tab 条和标题如果只留 12px 就会贴着面板最左边 ——
-       1440 上差 300px，看起来像两套排版拼在一起。四条左边界必须落在同一条线上。 */
+    /* 正文/底栏/标题/tab 统一贴主区左右各 20px（--set-gut），四条左边界
+       必须落在同一条线上；以后改铺满方式也要保持这里同步。 */
     const setLine = await cdp.eval(`(() => {
       const padL = e => parseFloat(getComputedStyle(e).paddingLeft) || 0;
       const body = document.getElementById('settingsBody');

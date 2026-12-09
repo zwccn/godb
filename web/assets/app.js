@@ -7647,13 +7647,38 @@ function checkInput(id, checked) {
 /* ---- 设置：五个分组 ----
    分组只解决「找得到」，保存仍然是一次整体提交。切组不重新渲染 DOM，
    否则在「连接」里改了一半再去看「性能」，回来改动就丢了。 */
+// 图标：和一级导航同一套（内联 SVG + currentColor stroke，不写死颜色）。
+// tab 用 drop/icon，卡片标题按标题文字匹配语义图标。
+const SET_ICONS = {
+  plug: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5V8zM12 16v5"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6z"/><path d="M9.5 12l1.8 1.8 3.5-3.6"/></svg>',
+  gauge: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 14l4-4"/><circle cx="12" cy="14" r="1.4"/></svg>',
+  palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.3 0 2-1 2-2s-.7-1.7-1.5-2.3c-.6-.5-.3-1.7.7-1.7H16a4 4 0 0 0 4-4c0-4.4-3.6-8-8-8z"/><circle cx="7.5" cy="11" r=".7"/><circle cx="10" cy="7.5" r=".7"/><circle cx="15" cy="8" r=".7"/></svg>',
+  db: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="3"/><path d="M4.5 5v14c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5"/><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>',
+  dot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/></svg>',
+};
 const SET_PANES = [
-  { id: 'conn', name: '连接', render: renderConnPane },
-  { id: 'sec', name: '安全', render: renderSecPane },
-  { id: 'perf', name: '性能', render: renderPerfPane },
-  { id: 'look', name: '外观', render: renderLookPane },
-  { id: 'data', name: '数据', render: renderDataPane },
+  { id: 'conn', name: '连接', icon: 'plug', card0: '账户', render: renderConnPane },
+  { id: 'sec', name: '安全', icon: 'shield', card0: '访问控制', render: renderSecPane },
+  { id: 'perf', name: '性能', icon: 'gauge', card0: '', render: renderPerfPane },
+  { id: 'look', name: '外观', icon: 'palette', card0: '界面偏好', render: renderLookPane },
+  { id: 'data', name: '数据', icon: 'db', card0: '', render: renderDataPane },
 ];
+
+// 卡片标题 → 语义图标。按关键字匹配，没匹配到用一个小圆点，保证每张卡都有图标。
+function setCardIcon(title) {
+  const t = title || '';
+  if (/危险/.test(t)) return SET_ICONS.warn;
+  if (/端口|账号|账户|连接/.test(t)) return SET_ICONS.plug;
+  if (/密码|安全|远程|访问/.test(t)) return SET_ICONS.shield;
+  if (/计时/.test(t)) return SET_ICONS.clock;
+  if (/并发|内存|落盘|性能|脚本|出网|跨域/.test(t)) return SET_ICONS.gauge;
+  if (/备份|当前状态|数据/.test(t)) return SET_ICONS.db;
+  if (/主题|外观|字号|皮肤/.test(t)) return SET_ICONS.palette;
+  return SET_ICONS.dot;
+}
 
 const settingsTabs = document.getElementById('settingsTabs');
 const settingsDirty = document.getElementById('settingsDirty');
@@ -7667,9 +7692,102 @@ function buildSettingsTabs() {
     b.type = 'button';
     b.dataset.pane = p.id;
     b.setAttribute('role', 'tab');
-    b.textContent = p.name;
+    const ico = el('span', 'set-tab-ico');
+    ico.innerHTML = SET_ICONS[p.icon] || SET_ICONS.dot;
+    b.appendChild(ico);
+    b.appendChild(el('span', 'set-tab-label', p.name));
     b.addEventListener('click', () => setSettingsPane(p.id));
     settingsTabs.appendChild(b);
+  }
+}
+
+/* ---- 设置页卡片化（后处理）----
+   各 render 函数产出扁平的 set-lead / set-sec / set-row / set-hint 序列，事件绑定靠
+   节点引用和 id。这里在渲染完成后把「set-sec + 紧跟的一组节点」包成一张张卡片，
+   只移动节点、不改内部结构 —— 事件监听器和 id 引用都跟着节点走，不会丢。
+   set-lead 留在卡片外当整页导语；set-danger / set-ca-card / set-sites / set-stats
+   这类自带边框的复合块单独成卡，不再套一层。 */
+function decorateSettingsPanes() {
+  for (const p of SET_PANES) {
+    const pane = settingsBody.querySelector('.set-pane[data-pane="' + p.id + '"]');
+    if (!pane || pane.dataset.decorated) continue;
+
+    const nodes = Array.from(pane.children);
+    const out = document.createDocumentFragment();
+    let sec = null; // 当前的 set-sec 节点（卡片标题来源）
+    let card = null; // 当前卡片容器
+    let used = 0;
+
+    const closeCard = () => {
+      if (card && card.childElementCount) out.appendChild(card);
+      card = null;
+      sec = null;
+    };
+    const openCard = (titleNode, fallbackTitle) => {
+      card = el('div', 'set-card');
+      const head = el('div', 'set-card-head');
+      const ico = el('span', 'set-card-ico');
+      const title = titleNode ? titleNode.textContent : (fallbackTitle || '');
+      ico.innerHTML = setCardIcon(title);
+      head.appendChild(ico);
+      head.appendChild(el('span', 'set-card-title', title));
+      card.appendChild(head);
+      const body = el('div', 'set-card-body');
+      card.appendChild(body);
+    };
+
+    for (const n of nodes) {
+      if (n.classList.contains('set-lead') || n.classList.contains('set-warn')) {
+        closeCard();
+        n.classList.add('set-pane-wide'); // 导语/警告跨满整行，不塞进卡片
+        out.appendChild(n);
+        used++;
+        continue;
+      }
+      if (n.classList.contains('set-sec')) {
+        closeCard();
+        openCard(n);
+        used++;
+        continue;
+      }
+      // 自带完整边框/背景的复合块：直接跨列输出，不套卡、也不塞进别人的 body，
+      // 否则会和它自己的虚线/底色叠成双框（危险操作框的 dashed 断言就靠这个）。
+      if (n.classList.contains('set-danger') || n.classList.contains('set-ca-card')) {
+        closeCard();
+        n.classList.add('set-pane-wide');
+        out.appendChild(n);
+        used++;
+        continue;
+      }
+      // 没有外框的复合块（站点列表 / 统计）：套一张跨列的卡
+      if (n.classList.contains('set-sites') || n.classList.contains('set-stats')) {
+        closeCard();
+        const solo = el('div', 'set-card set-card-solo');
+        solo.appendChild(n);
+        out.appendChild(solo);
+        used++;
+        continue;
+      }
+      if (!card) openCard(null, p.card0); // 第一个 set-sec 之前的散项（如连接页的账户字段）
+      card.querySelector('.set-card-body').appendChild(n);
+      used++;
+    }
+    closeCard();
+    // used === nodes.length 说明确实搬完了（每个节点都归属到某处）
+    if (used === nodes.length) {
+      pane.replaceChildren(out);
+      pane.dataset.decorated = '1';
+      // 短内容分组（连接/外观）：只有一两张普通卡、没有跨行大块，
+      // 让它们纵向撑满内容区，宽屏上不再「上方一小条、下面全空」。
+      // 有 warn/CA/站点/统计这类跨行块的分组不撑，否则要把它们挤到滚动区外。
+      const cards = pane.querySelectorAll('.set-card');
+      // set-lead 也会被标成 set-pane-wide（跨行但很矮），不算「大块」，否则连接/外观页永远不撑高
+      const wide = pane.querySelector('.set-pane-wide:not(.set-lead), .set-stats, .set-sites');
+      if (cards.length && cards.length <= 2 && !wide) {
+        pane.classList.add('set-pane-fill');
+        if (cards.length === 1) cards[0].classList.add('set-card-solo'); // 单卡跨满，不留半列空
+      }
+    }
   }
 }
 
@@ -8291,6 +8409,7 @@ function renderPerfPane(box, d, rt) {
   /* 出网（fetch）：默认关。开了之后脚本能"往外伸手"，所以内网要白名单。
      白名单写错等于没写，所以下面这行小字必须说清三种写法。 */
   const fe = js.fetch || {};
+  box.appendChild(el('div', 'set-sec', '出网 fetch'));
   box.appendChild(setRow('允许出网 fetch', checkInput('setJSFetch', !!fe.enabled),
     '默认只放行公网地址'));
   const hosts = (fe.allowHosts || []).join('\n');
@@ -8311,6 +8430,7 @@ function renderPerfPane(box, d, rt) {
   /* 跨域：别的端口/域名上的页面要调这里，就需要这几个头。
      默认关 —— 开了等于任何网站都能用访客浏览器打你的接口。 */
   const co = js.cors || {};
+  box.appendChild(el('div', 'set-sec', '跨域 CORS'));
   box.appendChild(setRow('允许跨域 CORS', checkInput('setJSCors', !!co.enabled),
     '给 /app/* 与 /wwwroot/* 加 CORS 头'));
   const coTa = document.createElement('textarea');
@@ -8526,6 +8646,8 @@ function renderSettings() {
     p.render(box, d, rt);
     settingsBody.appendChild(box);
   }
+  // 渲染完成后统一卡片化：把 set-sec 分段包成卡片。只移动节点，不改事件绑定。
+  decorateSettingsPanes();
 
   // 记住初值：底部「N 处未保存」和关窗确认都靠它
   for (const n of settingsBody.querySelectorAll('input')) {

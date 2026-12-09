@@ -79,12 +79,15 @@ type RateStats struct {
 	Series []RatePoint `json:"series,omitempty"`
 }
 
-// sessionCount 返回当前会话数。加锁读：d.sessions 由执行线程增删。
-func (d *DB) sessionCount() int {
+// SessionCount 返回当前会话数。加锁读：d.sessions 由执行线程增删。
+// 导出是为了让上层（Web 脚本的惰性会话）能验证"纯文本不建会话 / 匿名用完即弃"。
+func (d *DB) SessionCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.sessions)
 }
+
+func (d *DB) sessionCount() int { return d.SessionCount() }
 
 // tickRates 采一个吞吐点，由 procSampler 的秒级 tick 调用。
 //

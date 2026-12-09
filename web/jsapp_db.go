@@ -7,7 +7,6 @@ import (
 	"godb/db"
 	"godb/exec"
 	"godb/gojs"
-	"godb/txn"
 )
 
 // buildDBObject 造脚本能用的 db 对象，外加一个"收尾"函数。
@@ -21,11 +20,11 @@ import (
 //
 // 收尾函数必须由调用方在脚本执行完（无论成功失败）时调用一次：它把所有
 // 句柄上忘了关的事务回滚掉。漏掉这一步，表锁会被带进下一个请求。
-func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp,
-	links map[string]string, lookup func(name string) (*db.DB, *txn.Session, error),
+func (s *Server) buildDBObject(d *db.DB, group *sessionGroup, in *gojs.Interp,
+	links map[string]string, lookup func(name string) (*db.DB, *lazySession, error),
 	dbNames []string) (*gojs.Object, func() (bool, error)) {
 
-	root := s.newDBLink(d.Name, d, sess, in)
+	root := s.newDBLink(d.Name, d, group.member(d), in)
 	handles := []*dbLink{root}
 	obj := root.obj
 
@@ -97,7 +96,7 @@ func (s *Server) buildDBObject(d *db.DB, sess *txn.Session, in *gojs.Interp,
 type dbLink struct {
 	name   string
 	d      *db.DB
-	sess   *txn.Session
+	holder *lazySession
 	tx     *dbTx
 	obj    *gojs.Object
 	finish func() (bool, error)
@@ -126,7 +125,7 @@ func dbFailObject(cause error) *gojs.Object {
 //
 // 对象版存在的理由很实在：字段一多，手写 `insert into t (a,b,c) values (?,?,?)`
 // 很容易把列名和值的顺序写错，而数据库**不会报错**，只会把值写进错的列。
-func (s *Server) newDBLink(name string, d *db.DB, sess *txn.Session, in *gojs.Interp) *dbLink {
+func (s *Server) newDBLink(name string, d *db.DB, holder *lazySession, in *gojs.Interp) *dbLink {
 	obj := gojs.NewObject()
 	tx := &dbTx{}
 
@@ -136,7 +135,8 @@ func (s *Server) newDBLink(name string, d *db.DB, sess *txn.Session, in *gojs.In
 
 	// run 执行一条 SQL，返回最后一个结果集（没有结果集时返回 nil）。
 	run := func(sqlText string) (*exec.Result, error) {
-		out, err := d.Exec(sess, sqlText)
+		// 会话在这里才真正建 —— 纯文本脚本不会走到这一步。
+		out, err := d.Exec(holder.get(), sqlText)
 		if err != nil {
 			// 事务里失败一条，整个事务就作废了（PG 语义）：
 			// 之后再发什么都只会得到 "current transaction is aborted"。
@@ -401,8 +401,9 @@ func (s *Server) newDBLink(name string, d *db.DB, sess *txn.Session, in *gojs.In
 
 	// finish 在脚本结束时收尾：还有没关的事务就回滚。
 	//
-	// 必须做这件事，因为会话（godb_sid）会被同一浏览器的下一个请求复用 ——
-	// 留着不开不关的事务，等于把表锁带进下一个请求，症状是"后来所有请求都卡住"。
+	// 脚本内的事务必须在同一脚本里闭合（这里的 db.begin()/tx.commit()）。
+	// 即使脚本会话是一次性的（请求结束即弃），也要显式回滚 —— 否则会话对象
+	// 被丢弃时还持着表锁，别的会话会一直卡在等锁上。症状是"后来所有请求都卡住"。
 	finish := func() (rolledBack bool, err error) {
 		if !tx.open {
 			return false, nil
@@ -413,7 +414,7 @@ func (s *Server) newDBLink(name string, d *db.DB, sess *txn.Session, in *gojs.In
 		return true, err
 	}
 
-	return &dbLink{name: name, d: d, sess: sess, tx: tx, obj: obj, finish: finish}
+	return &dbLink{name: name, d: d, holder: holder, tx: tx, obj: obj, finish: finish}
 }
 
 // dbMethodNames 是事务句柄要复用的方法名。

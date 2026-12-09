@@ -10,7 +10,6 @@ import (
 	"godb/config"
 	"godb/db"
 	"godb/site"
-	"godb/txn"
 )
 
 // ---- 站点（见 docs/godb 多站点设计.md）----
@@ -191,14 +190,14 @@ func (s *Server) siteDBLinks(r *http.Request) map[string]string {
 	return dbc.Links
 }
 
-// dbLinkResolver 按库名取"库 + 会话"，给 db.<别名> / db.use() 用。
+// dbLinkResolver 按库名取"库 + 惰性会话"，给 db.<别名> / db.use() 用。
 //
 // 会话 id 沿用当前请求的那个（同一个浏览器在各库各有一份会话上下文），
 // 所以这里不再下发新 cookie；不写 cookie 也避免了给每个别名都种一遍。
-func (s *Server) dbLinkResolver(r *http.Request, sess *txn.Session) func(string) (*db.DB, *txn.Session, error) {
-	sid := sess.ID
+// 用 group.member 而非 d.Session —— 别名句柄只有脚本真的 query 时才建会话。
+func (s *Server) dbLinkResolver(r *http.Request, group *sessionGroup) func(string) (*db.DB, *lazySession, error) {
 	siteName := s.siteNameFor(r)
-	return func(name string) (*db.DB, *txn.Session, error) {
+	return func(name string) (*db.DB, *lazySession, error) {
 		name = strings.ToLower(strings.TrimSpace(name))
 		if name == "" {
 			return nil, nil, fmt.Errorf("库名为空")
@@ -213,7 +212,7 @@ func (s *Server) dbLinkResolver(r *http.Request, sess *txn.Session) func(string)
 		if err != nil {
 			return nil, nil, fmt.Errorf("打不开库 %q：%v", name, err)
 		}
-		return d, d.Session(sid), nil
+		return d, group.member(d), nil
 	}
 }
 

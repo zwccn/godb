@@ -178,7 +178,10 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 		http.Error(w, "403 "+dbErr.Error(), http.StatusForbidden)
 		return
 	}
-	sess := s.sessionOf(w, r, d)
+	// 会话惰性建：脚本只有在真正调用 db.*（会用 run → d.Exec）时才建会话。
+	// 只输出文本的脚本不建会话，压测时不会在 d.sessions 里堆对象。
+	group := s.newSessionGroup(w, r)
+	defer group.cleanup()
 
 	// 客户端断开（关页面、点停止、网络断）时：让 SQL 停下来（会话级取消，
 	// 否则表级 2PL 会把整张表堵住），同时让脚本在下一个检查点退出。
@@ -187,7 +190,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	go func() {
 		select {
 		case <-r.Context().Done():
-			sess.Cancel()
+			group.cancel()
 		case <-stop:
 		}
 	}()
@@ -223,7 +226,7 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	resp := newJSResponse()
 	in.Globals().Set("Request", buildRequest(r, body, params, files, s.siteRoot(r)))
 	in.Globals().Set("Response", buildResponse(resp, r, s))
-	dbObj, finishTx := s.buildDBObject(d, sess, in, s.siteDBLinks(r), s.dbLinkResolver(r, sess), s.siteDBChoices(r))
+	dbObj, finishTx := s.buildDBObject(d, group, in, s.siteDBLinks(r), s.dbLinkResolver(r, group), s.siteDBChoices(r))
 	in.Globals().Set("db", dbObj)
 	// type() / as()：类型当值。as 失败返回 null，按约定不抛错，
 	// 但要留一条日志 —— 否则"为什么这里是 null"会变成最难查的问题。

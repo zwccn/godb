@@ -182,6 +182,8 @@ try {
              真需要格式化的场合不多），占着工具栏最显眼的位置不划算。右键项上印着
              Shift+Ctrl+F，帮助里也写了，入口没丢。 -->
         <div class="editor-actions">
+          <button id="txKeep" class="btn btn-ghost btn-sm btn-toggle" aria-pressed="false"
+                  title="已关闭：每条 SQL 独立执行，未提交的事务在请求结束自动回滚。点开启后可跨多次执行保持事务。">保持事务</button>
           <button id="btnExplain" class="btn btn-ghost btn-sm" title="加 EXPLAIN 前缀执行">执行计划</button>
           <button id="btnProbe" class="btn btn-ghost btn-sm btn-probe"
                   title="执行探测：真跑一遍，报出每一步输出多少行、读了多少行、跑了几轮、花了多少时间">执行探测</button>

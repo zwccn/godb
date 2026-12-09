@@ -33,8 +33,8 @@ import (
 )
 
 const (
-	// authCookie 是登录状态 cookie 名。和 godb_sid（会话/事务）不是一回事：
-	// 那个是数据库会话 id，这个是「这个人有没有通过登录」。
+	// authCookie 是登录状态 cookie 名。和 X-Godb-Session（数据库会话）不是一回事：
+	// 后者是前端生成、放在请求头里的事务上下文，这个是「这个人有没有通过登录」。
 	authCookie = "godb_auth"
 
 	// authTTL 是登录有效期。本机工具，30 天足够长；改密码会立刻全失效。

@@ -24,8 +24,9 @@ import urllib.request
 BASE = 'http://127.0.0.1:8080'
 DB = 'zz_demo'
 
-# 必须带上会话 cookie（godb_sid）：否则每个请求都是**新会话**，一条 BEGIN 会留在
-# 无人认领的会话里，一直持有表锁 —— 上一次就被这个坑挂住过（载入示例数据时 3s 锁超时）。
+# 每条 SQL 都自带 ROLLBACK 收尾（见 run()），不依赖跨请求会话：服务端现在默认
+# 每次请求一次性会话、用完即弃，未提交事务在请求结束自动回滚。godb_db 选库
+# cookie 仍然需要（脚本要在指定库上跑），它走下面的 cookie jar。
 JAR = http.cookiejar.CookieJar()
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(JAR))
 

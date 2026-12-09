@@ -156,13 +156,12 @@ func (s *Server) handleMonitorKill(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少会话 ID"})
 		return
 	}
-	// "self" = 当前浏览器自己的会话。会话 id 存在 HttpOnly 的 godb_sid 里，
-	// 前端本来就看不到，也不该为了「停止」按钮把它暴露出去 —— 这里读 cookie 换算。
+	// "self" = 前端本次运行用的会话 id。前端所有 /api 请求都带 X-Godb-Session
+	// 头（见 web/session_api.go），这里直接换算。id 是前端自己生成的随机值，
+	// 前端本来就看得见 —— 不再需要 godb_sid 这种 HttpOnly cookie。
 	if id == "self" {
-		if c, err := r.Cookie(s.cookieName(r, "godb_sid")); err == nil {
-			id = c.Value
-		}
-		if id == "" || id == "self" {
+		id = headerSessionID(r)
+		if id == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "还没有会话可以停止"})
 			return
 		}

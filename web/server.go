@@ -18,7 +18,6 @@ import (
 	"godb/netsrv"
 	"godb/sql"
 	"godb/storage"
-	"godb/txn"
 )
 
 // Server 提供 HTTP API 与内嵌前端。
@@ -43,6 +42,10 @@ type Server struct {
 	bench benchRunner
 	// siteBench 是 HTTP 站点压测的运行器，与数据库基准互不干扰。
 	siteBench siteBenchRunner
+
+	// held 登记控制台显式"保持事务"的会话（前端 header 带 X-Godb-Keep: 1）。
+	// 默认请求一律一次性会话，用完即弃；只有这里是跨请求复用的例外。
+	held heldRegistry
 }
 
 // New 创建服务器。
@@ -71,6 +74,8 @@ type queryResp struct {
 	ElapsedNs   int64          `json:"elapsedNs"`
 	ClockGranNs int64          `json:"clockGranNs"`
 	Statements  int            `json:"statements"`
+	// Notice 是一次性会话上未提交事务被自动回滚时的提示，不是错误。
+	Notice string `json:"notice,omitempty"`
 }
 
 type schemaResp struct {
@@ -123,6 +128,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/models", s.handleModels)
 	mux.HandleFunc("/api/models/", s.handleModel)
 	mux.HandleFunc("/api/tx", s.handleTx)
+	// 释放"保持事务"会话：前端关掉开关时调用（只删 header 指定的那个会话）。
+	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/reset", s.handleReset)
 	mux.HandleFunc("/api/sample", s.handleSample)
 	mux.HandleFunc("/api/locks", s.handleLocks)
@@ -250,10 +257,11 @@ func newID() string {
 // cookieName 给基础名加上站点后缀（主站点保持原样）。
 //
 // 为什么必须这么做：浏览器的 cookie **不区分端口** —— localhost:8080 和
-// localhost:8081 共用同一份。两个站点都用 godb_sid / godb_db 的话，
-// "在 A 站点切了库，B 站点跟着变"，会话（事务上下文）也会串。
+// localhost:8081 共用同一份。两个站点都用 godb_db 的话，
+// "在 A 站点切了库，B 站点跟着变"。会话不走 cookie（见 session_api.go），
+// 是前端生成的 X-Godb-Session 头，天然不跨站点携带。
 //
-// 主站点保留原名有两个理由：老 cookie 继续有效，现有测试与文档不用跟着改。
+// 主站点保留原名：老 cookie（godb_db）继续有效，现有测试与文档不用跟着改。
 func (s *Server) cookieName(r *http.Request, base string) string {
 	site := s.currentSite(r)
 	if site == "" || strings.EqualFold(site, s.mainSiteName()) {
@@ -292,34 +300,9 @@ func (s *Server) currentDB(r *http.Request) *db.DB {
 	return d
 }
 
-func (s *Server) session(w http.ResponseWriter, r *http.Request) *txn.Session {
-	return s.sessionOf(w, r, s.currentDB(r))
-}
-
-// sessionOf 在指定库上取会话。会话表是每库独立的，所以同一个浏览器
-// 在两个库里各有一个事务上下文，切库不会串。
-func (s *Server) sessionOf(w http.ResponseWriter, r *http.Request, d *db.DB) *txn.Session {
-	sidName := s.cookieName(r, "godb_sid")
-	id := ""
-	if c, err := r.Cookie(sidName); err == nil {
-		id = c.Value
-	}
-	if id == "" {
-		id = newID()
-		// 预检（OPTIONS）不下发会话 cookie：那一次请求只是浏览器探路，
-		// 给它塞 cookie 既没用，又会让"跨域预检为什么会种 cookie"变成一个问题。
-		if r.Method != http.MethodOptions {
-			http.SetCookie(w, &http.Cookie{
-				Name:     sidName,
-				Value:    id,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-			})
-		}
-	}
-	return d.Session(id)
-}
+// 会话策略见 session_api.go：默认每次请求一次性会话，用完即弃；
+// 只有控制台显式打开「保持事务」（X-Godb-Keep: 1）时才跨请求复用。
+// godb_sid cookie 已移除 —— 会话 id 走前端生成的 X-Godb-Session 头。
 
 // handleDBs 是库列表与库管理接口。
 //
@@ -443,7 +426,11 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.currentDB(r)
-	sess := s.sessionOf(w, r, d)
+	// 一次性会话：请求结束即弃；只有控制台显式开「保持事务」才跨请求复用。
+	// defer 兜底：下面的提前 return 分支也不会把会话留在表里。
+	sc := s.apiSession(r, d)
+	defer sc.finish()
+	sess := sc.sess
 	if strings.TrimSpace(req.SQL) == "" {
 		writeJSON(w, http.StatusOK, queryResp{Results: []*exec.Result{}, Tx: d.TxState(sess)})
 		return
@@ -483,6 +470,10 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		resp.Error = classifyError(err, len(results))
 	}
+	// finish 要在读 TxState 之前：一次性会话若还开着事务，这里强制回滚，
+	// 回给前端的 tx 状态才和实际一致（不是"看起来还在事务里"）。
+	resp.Notice = sc.finish()
+	resp.Tx = d.TxState(sess)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -522,7 +513,9 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 	// 不该要求用户重启才看到新表（内容没变时只读一次文件，不写）。
 	s.RefreshDTS()
 	d := s.currentDB(r)
-	sess := s.sessionOf(w, r, d)
+	sc := s.apiSession(r, d)
+	defer sc.finish()
+	sess := sc.sess
 	writeJSON(w, http.StatusOK, schemaResp{Tables: d.Tables(), Tx: d.TxState(sess), ClockGranNs: d.ClockGranNs})
 }
 
@@ -551,17 +544,51 @@ func (s *Server) handleTx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.currentDB(r)
-	sess := s.sessionOf(w, r, d)
+	sc := s.apiSession(r, d)
+	defer sc.finish()
+	sess := sc.sess
 	start := hrtime.Now()
 	results, err := d.Exec(sess, stmt)
-	resp := queryResp{Results: results, ElapsedNs: hrtime.Since(start), Tx: d.TxState(sess), ClockGranNs: d.ClockGranNs}
+	resp := queryResp{Results: results, ElapsedNs: hrtime.Since(start), ClockGranNs: d.ClockGranNs}
 	if resp.Results == nil {
 		resp.Results = []*exec.Result{}
 	}
 	if err != nil {
 		resp.Error = classifyError(err, len(results))
 	}
+	// 和 handleQuery 同样的顺序：先 finish（默认模式会把未提交的 BEGIN
+	// 回滚并给出提示），再读 tx 状态，前端看到的状态才是真实的。
+	resp.Notice = sc.finish()
+	resp.Tx = d.TxState(sess)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleSession 释放控制台的"保持事务"会话（POST {action:"release"}）。
+// 前端关掉开关时调用 —— 不调也没关系（空闲 5 分钟会被回收），但主动释放
+// 能让事务锁立刻还回去。只接受 header 指定的会话 id，不让客户端传 id 去删别人。
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无法解析请求体"})
+		return
+	}
+	if !strings.EqualFold(req.Action, "release") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未知操作：" + req.Action})
+		return
+	}
+	sid := headerSessionID(r)
+	if sid == "" {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "released": false})
+		return
+	}
+	s.held.release(sid)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "released": true})
 }
 
 func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
@@ -570,7 +597,9 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.currentDB(r)
-	sess := s.sessionOf(w, r, d)
+	sc := s.apiSession(r, d)
+	defer sc.finish()
+	sess := sc.sess
 	if sess.InTx() {
 		sess.ForceRollback()
 	}
@@ -587,7 +616,9 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.currentDB(r)
-	sess := s.sessionOf(w, r, d)
+	sc := s.apiSession(r, d)
+	defer sc.finish()
+	sess := sc.sess
 	if sess.InTx() {
 		sess.ForceRollback()
 	}

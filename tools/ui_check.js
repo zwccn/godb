@@ -625,6 +625,8 @@ class CDP {
     check('覆盖索引或索引扫描', /Index/.test(t5b), t5b.slice(0, 100));
 
     // 0.4) 顶栏状态：空闲不占位（药丸隐藏），事务中露出来且圆点提示跟着变
+    // 事务要跨请求保持，先打开「保持事务」开关（默认每条 SQL 独立、未提交自动回滚）。
+    await cdp.eval(`document.getElementById('txKeep').click()`);
     await runSql(`BEGIN; UPDATE employees SET salary = salary WHERE id = 1;`);
     const txOn = await cdp.eval(`(() => {
       const p = document.getElementById('txPill');
@@ -641,6 +643,7 @@ class CDP {
     })()`);
     check('回滚后：药丸隐藏 + 圆点提示回到「空闲」',
       txOff.pillHidden && /空闲/.test(txOff.tip), txOff.tip);
+    await cdp.eval(`document.getElementById('txKeep').click()`); // 关掉保持事务，恢复默认
 
     // 0.4c) 监控面板：慢SQL/慢事务是紧凑表格，点行出详情（含扫描行数）
     // 先跑一条语句：面板读的是「当前库」的环形缓冲，刚切过库 / 刚清过表时它是空的，
@@ -4121,7 +4124,7 @@ class CDP {
       ctx.prevented && ctx.open && ctx.items.length === 8 && ctx.seps === 3 && ctx.inView,
       ctx.items.join(' · '));
 
-    // 工具栏右端只剩执行计划 / 执行探测。历史、清空、美化都在右键里。
+    // 工具栏右端只剩保持事务 / 执行计划 / 执行探测。历史、清空、美化都在右键里。
     const toolbar = await cdp.eval(`({
       history: !!document.getElementById('btnHistory'),
       clear: !!document.getElementById('btnClear'),
@@ -4129,10 +4132,10 @@ class CDP {
       probe: (document.getElementById('btnProbe') || {}).textContent,
       actions: [...document.querySelectorAll('.editor-actions button')].map(b => b.textContent.trim()),
     })`);
-    check('工具栏右端只留「执行计划 / 执行探测」，历史清空美化都收进右键',
+    check('工具栏右端只留「保持事务 / 执行计划 / 执行探测」，历史清空美化都收进右键',
       !toolbar.history && !toolbar.clear && !toolbar.format &&
         toolbar.probe === '执行探测' &&
-        toolbar.actions.join('/') === '执行计划/执行探测',
+        toolbar.actions.join('/') === '保持事务/执行计划/执行探测',
       toolbar.actions.join(' / '));
 
     // 右键里的「清空」要真的清空。以前工具栏那颗改的是隐藏的 textarea，

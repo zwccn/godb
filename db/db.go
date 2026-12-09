@@ -515,6 +515,29 @@ func (d *DB) Session(id string) *txn.Session {
 	return s
 }
 
+// DropSession 丢弃一个会话：从会话表移除，并清掉它的监控活动记录。
+//
+// 给"匿名请求用完即弃"用（Web 脚本的无 cookie 请求）。这类会话每次请求都是
+// 新 id，如果不删，d.sessions 会随请求数无限增长 —— 全项目以前没有任何
+// 删除路径，sweepSessions 只回滚带事务的会话，从不移除对象本身。
+//
+// 调用方要保证此刻没有别的 goroutine 正在用这个会话（匿名 id 只有本请求知道，
+// 请求结束时满足）。会话若还持有事务则强制回滚，避免把表锁留在库里；TryLock
+// 拿不到（理论上不该发生）时只标记取消，不阻塞调用方。
+func (d *DB) DropSession(id string) {
+	d.mu.Lock()
+	s, ok := d.sessions[id]
+	if ok {
+		delete(d.sessions, id)
+	}
+	d.mu.Unlock()
+	if ok && s.TryLock() {
+		s.ForceRollback()
+		s.Unlock()
+	}
+	d.act.dropOne(id)
+}
+
 // Exec 执行一段 SQL（可含多条语句），返回每条语句的结果。
 // 出错时返回已成功语句的结果 + 错误。
 //

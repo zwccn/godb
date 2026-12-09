@@ -289,7 +289,12 @@ func TestConfigSaveKeepsSitesWhenOmitted(t *testing.T) {
 	}
 }
 
-// cookie 按站点分名：浏览器的 cookie 不区分端口，两个站点共用 godb_sid 会串会话。
+// 会话 cookie 已移除：会话 id 走前端生成的 X-Godb-Session 头（见 session_api.go），
+// 浏览器不会自动带上，脚本/第三方没法借浏览器身份触发跨请求事务。
+// 这里验证脚本请求不再下发任何 godb_sid cookie。
+//
+// 选库 cookie（godb_db）仍按站点分名 —— 浏览器 cookie 不区分端口，两个站点
+// 共用 godb_db 会串库；cookieName 的分名逻辑单独断言。
 func TestSiteCookieNames(t *testing.T) {
 	s, _ := siteServer(t)
 
@@ -304,14 +309,25 @@ func TestSiteCookieNames(t *testing.T) {
 		}
 		return false
 	}
-	if !hasCookie(mainRR, "godb_sid") {
-		t.Errorf("主站点应当用原名 godb_sid：%v", mainRR.Header().Values("Set-Cookie"))
+	if hasCookie(mainRR, "godb_sid") || hasCookie(blogRR, "godb_sid") ||
+		hasCookie(blogRR, "godb_sid_blog") {
+		t.Errorf("脚本请求不该再下发 godb_sid：main=%v blog=%v",
+			mainRR.Header().Values("Set-Cookie"), blogRR.Header().Values("Set-Cookie"))
 	}
-	if !hasCookie(blogRR, "godb_sid_blog") {
-		t.Errorf("blog 站点应当用 godb_sid_blog：%v", blogRR.Header().Values("Set-Cookie"))
+
+	// godb_db（选库）仍按站点分名：用 withSite 给请求打标，再查 cookieName。
+	cookieOf := func(siteName string) string {
+		var got string
+		withSite(siteName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = s.cookieName(r, "godb_db")
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+		return got
 	}
-	if hasCookie(blogRR, "godb_sid") {
-		t.Error("blog 站点不该再用共用的 godb_sid")
+	if got := cookieOf("default"); got != "godb_db" {
+		t.Errorf("主站点 godb_db 应保留原名，得到 %q", got)
+	}
+	if got := cookieOf("blog"); got != "godb_db_blog" {
+		t.Errorf("blog 站点应为 godb_db_blog，得到 %q", got)
 	}
 }
 

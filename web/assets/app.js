@@ -579,8 +579,33 @@ window.addEventListener('resize', () => {
 
 /* ---------------- 请求 ---------------- */
 
+// 会话 id：默认每次请求服务端即弃，本地只需要一个稳定的 id 让「停止」能定位
+// 当前正在跑的那条 SQL。页面加载时生成一次，存在 sessionStorage（关标签页就没了）。
+// 只有打开「保持事务」开关时，服务端才会跨请求复用这个 id 对应的会话。
+const SESSION_KEY = 'godb.sessionId';
+function clientSessionId() {
+  let id = null;
+  try { id = sessionStorage.getItem(SESSION_KEY); } catch (e) {}
+  if (!id) {
+    const b = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+    id = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    try { sessionStorage.setItem(SESSION_KEY, id); } catch (e) {}
+  }
+  return id;
+}
+const sessionId = clientSessionId();
+
+// 保持事务开关：默认关。打开后所有 api() 请求带 X-Godb-Keep: 1，
+// 服务端才跨请求复用会话，BEGIN 才能留到下一条 SQL。
+let txKeepEnabled = false;
+
 async function api(path, body, signal) {
-  const opts = { method: body === undefined ? 'GET' : 'POST', headers: {} };
+  const opts = { method: body === undefined ? 'GET' : 'POST', headers: {
+    'X-Godb-Session': sessionId,
+  } };
+  if (txKeepEnabled) opts.headers['X-Godb-Keep'] = '1';
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -593,6 +618,27 @@ async function api(path, body, signal) {
   } catch (e) {
     throw new Error('服务端返回了非 JSON 响应：' + text.slice(0, 200));
   }
+}
+
+// 切换"保持事务"。关掉时主动通知服务端释放会话（锁立刻还回去）。
+async function setTxKeep(on) {
+  if (txKeepEnabled === on) return;
+  if (!on) {
+    try { await api('/api/session', { action: 'release' }); } catch (e) {}
+  }
+  txKeepEnabled = on;
+  const btn = document.getElementById('txKeep');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on
+      ? '已开启：BEGIN 后的事务会跨多次执行保持，直到 COMMIT / ROLLBACK 或关闭开关'
+      : '已关闭：每条 SQL 独立执行，未提交的事务在请求结束自动回滚';
+  }
+}
+
+// 默认模式（无保持）下服务端自动回滚的提示：用 toast 告诉用户，不当成 SQL 错误。
+function showNotice(data) {
+  if (data && data.notice) toast(data.notice);
 }
 
 /* ---------------- 弹窗的关闭规则 ---------------- */
@@ -896,6 +942,7 @@ async function run(prefix) {
     // 探测有自己的视图：一份「每步花了多少」的账，而不是 EXPLAIN 的文本表格
     data.probeView = probe;
     renderResults(data);
+    showNotice(data);
     // 报错文本里带 (line N, column M) 就标到编辑器上；没带也不硬猜
     if (data.error) markSqlError(data.error, selBase);
     else clearSqlError();
@@ -6247,11 +6294,15 @@ function updateTx(tx) {
 async function txAction(action) {
   const data = await api('/api/tx', { action });
   renderResults(data);
+  showNotice(data);
   updateTx(data.tx);
   await loadSchema();
 }
 
 /* ---------------- 事件绑定 ---------------- */
+
+// 保持事务开关：默认关，每次请求独立；开启后才允许 BEGIN 跨执行保持。
+document.getElementById('txKeep').addEventListener('click', () => setTxKeep(!txKeepEnabled));
 
 document.getElementById('btnRun').addEventListener('click', () => {
   if (busy) { stopRun(); return; }

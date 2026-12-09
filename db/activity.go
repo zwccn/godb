@@ -346,6 +346,14 @@ func (r *recorder) drop(olderThan time.Duration) {
 	}
 }
 
+// dropOne 删掉一个会话的活动记录。匿名请求用完即弃时调用 —— 否则监控面板
+// 会看到一堆已经不存在的会话挂在那里（d.sessions 删了，但 acts 没删）。
+func (r *recorder) dropOne(id string) {
+	r.mu.Lock()
+	delete(r.acts, id)
+	r.mu.Unlock()
+}
+
 // snapshotActs 复制一份当前活动（调用方不再持锁后使用）。
 func (r *recorder) snapshotActs() map[string]Activity {
 	r.mu.RLock()

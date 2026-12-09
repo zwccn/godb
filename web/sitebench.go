@@ -307,17 +307,24 @@ func (s *Server) runSiteBench(st *siteBenchState) {
 }
 
 // finishSiteBenchResult 把样本汇总成结果；tr 只用来 CloseIdleConnections。
+//
+// 并发要点：status handler 会并发序列化 st.result（含 StatusCodes 这张 map）。
+// 所以这里全部写进局部 res，算完后在锁内一次性整体替换 st.result —— 绝不能
+// 边算边改 st.result.StatusCodes，否则 JSON 编码遍历 map 时会撞上写入，触发
+// 无法 recover 的 "concurrent map iteration and map write"，整个进程闪退。
 func finishSiteBenchResult(st *siteBenchState, samples []siteBenchSample, elapsed time.Duration, tr *http.Transport) {
 	tr.CloseIdleConnections()
-	res := st.result
-	res.ElapsedMs = elapsed.Milliseconds()
-	res.DurationSec = st.cfg.DurationSec
-	res.Concurrency = st.cfg.Concurrency
-	res.Path = st.cfg.Path
-	res.Scheme = st.cfg.Scheme
-	res.Site = st.cfg.Site
-	res.URL = st.baseURL + st.cfg.Path
-	res.StatusCodes = map[string]int{}
+	res := &siteBenchResult{
+		StartedAt:   st.result.StartedAt,
+		ElapsedMs:   elapsed.Milliseconds(),
+		DurationSec: st.cfg.DurationSec,
+		Concurrency: st.cfg.Concurrency,
+		Path:        st.cfg.Path,
+		Scheme:      st.cfg.Scheme,
+		Site:        st.cfg.Site,
+		URL:         st.baseURL + st.cfg.Path,
+		StatusCodes: map[string]int{},
+	}
 
 	var totalBytes int64
 	var sumMs float64
@@ -349,7 +356,9 @@ func finishSiteBenchResult(st *siteBenchState, samples []siteBenchSample, elapse
 	}
 	st.mu.Lock()
 	// 用户在到时间前点了取消：结果里标一下，免得把半截数据当完整一轮。
-	st.result.Canceled = st.cancelReq
+	res.Canceled = st.cancelReq
+	// 整体替换：status 要么看到旧结果，要么看到完整新结果，不会读到半成品。
+	st.result = res
 	st.mu.Unlock()
 }
 
@@ -455,12 +464,24 @@ func (s *Server) handleSiteBenchStatus(w http.ResponseWriter, r *http.Request) {
 			pct = 100
 		}
 	}
+	// result 必须深拷贝后在锁外序列化：它含 StatusCodes map，而压测收尾goroutine
+	// 会写这张 map。若直接把 st.result 指针交给 writeJSON（锁已释放），JSON 遍历
+	// map 时就会和写入并发 → fatal error: concurrent map iteration and map write。
+	var result *siteBenchResult
+	if st.result != nil {
+		cp := *st.result
+		cp.StatusCodes = make(map[string]int, len(st.result.StatusCodes))
+		for k, v := range st.result.StatusCodes {
+			cp.StatusCodes[k] = v
+		}
+		result = &cp
+	}
 	resp := map[string]interface{}{
 		"running":   st.running,
 		"percent":   math.Round(pct*10) / 10,
 		"done":      atomic.LoadInt64(&st.done),
 		"elapsedMs": time.Since(st.startedAt).Milliseconds(),
-		"result":    st.result,
+		"result":    result,
 	}
 	if st.err != "" {
 		resp["error"] = st.err

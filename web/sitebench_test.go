@@ -1,10 +1,12 @@
 package web
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -96,6 +98,58 @@ func TestRunSiteBenchStatusCodes(t *testing.T) {
 	if st.result.Total == 0 {
 		t.Error("应有成功收到的响应（即使状态码是 500）")
 	}
+}
+
+// 回归：压测收尾写 result（含 StatusCodes map）与前端轮询 status 的 JSON 序列化
+// 并发。旧实现里 status 把 st.result 指针丢给锁外的 writeJSON，收尾又在无锁状态
+// 下改 StatusCodes，撞上就是 fatal error: concurrent map iteration and map write，
+// 整个进程闪退。修复后收尾写局部副本再整体替换、status 锁内深拷贝，这里并发跑
+// 多轮不应 panic / data race（-race 下也能过）。
+func TestSiteBenchStatusConcurrentFinish(t *testing.T) {
+	st := &siteBenchState{
+		running:   true,
+		startedAt: time.Now(),
+		result:    &siteBenchResult{StartedAt: "test"},
+		cfg: siteBenchCfg{
+			Site: "d", Scheme: "http", Path: "/", Concurrency: 4, DurationSec: 1,
+		},
+		baseURL: "http://127.0.0.1:1",
+	}
+	s := &Server{}
+	s.siteBench.mu.Lock()
+	s.siteBench.cur = st
+	s.siteBench.mu.Unlock()
+
+	const rounds = 400
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		samples := []siteBenchSample{
+			{code: 200, bytes: 5, ms: 1.2},
+			{code: 200, bytes: 5, ms: 2.3},
+			{code: 404, bytes: 3, ms: 0.8},
+			{err: true},
+		}
+		for i := 0; i < rounds; i++ {
+			finishSiteBenchResult(st, samples, time.Duration(i+1)*time.Millisecond, &http.Transport{})
+		}
+	}()
+
+	for i := 0; i < rounds; i++ {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/sitebench/status", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		s.handleSiteBenchStatus(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status 应 200，得到 %d: %s", w.Code, w.Body.String())
+		}
+		var got map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("status 不是合法 JSON: %v", err)
+		}
+	}
+	wg.Wait()
 }
 
 // 路径校验：把各种越界/完整网址挡掉，只放本站相对路径。

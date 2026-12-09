@@ -36,18 +36,20 @@ type qb struct {
 	second string // 第二张表（db.from("a", "b")），空表示单表
 	// 两表时 lambda 参数的别名（t、c）与 on 条件。只有调过 leftJoin 才有 ——
 	// 没别名就没法把 `e.xxx` 翻成 SQL 列，所以两表必须先 leftJoin 再 where。
-	aliases  []string
-	joinCond string
-	joinCols [][]string // 两张表的列（leftJoin 时查一次，后面翻译与拼列都用它）
-	selects  []string
-	frags   []qbFrag
-	orders  []string
-	limitN  int // -1 表示没设
-	offsetN int
+	aliases   []string
+	joinCond  string
+	joinCols  [][]string // 两张表的列（leftJoin 时查一次，后面翻译与拼列都用它）
+	joinTypes [][]string // 两张表的列类型（和 joinCols 平行，条件类型检查用）
+	selects   []string
+	frags     []qbFrag
+	orders    []string
+	limitN    int // -1 表示没设
+	offsetN   int
 
-	// 表结构缓存：select / orderBy / 对象条件都要核对列名。
-	// 一个构造器只查一次（`select * from t limit 0`），克隆时共享结果 ——
-	// 否则 `.where({a:1}).where({b:2})` 会发两次元数据查询。
+	// 表结构缓存：select / orderBy / 对象条件都要核对列名，lambda 还要用类型
+	// 判断"值写得对不对"。一个构造器只查一次（`select * from t limit 0`），
+	// 克隆时共享结果 —— 否则 `.where({a:1}).where({b:2})` 会发两次元数据查询。
+	colInfo []exec.Column
 	cols    []string
 	colsErr error
 	colsGot bool
@@ -74,14 +76,34 @@ func (q *qb) clone() *qb {
 	return &c
 }
 
-// tableCols 取一次表结构并缓存。
-func (q *qb) tableCols() ([]string, error) {
+// tableColInfo 取一次表结构（列名 + 类型）并缓存。
+func (q *qb) tableColInfo() ([]exec.Column, error) {
 	if q.colsGot {
-		return q.cols, q.colsErr
+		return q.colInfo, q.colsErr
 	}
 	q.colsGot = true
-	q.cols, q.colsErr = tableColumns(q.run, q.table)
-	return q.cols, q.colsErr
+	q.colInfo, q.colsErr = tableColumnInfo(q.run, q.table)
+	if q.colsErr == nil {
+		q.cols = colNames(q.colInfo)
+	}
+	return q.colInfo, q.colsErr
+}
+
+// tableCols 取一次表结构并缓存（只要列名的那条路径）。
+func (q *qb) tableCols() ([]string, error) {
+	if _, err := q.tableColInfo(); err != nil {
+		return nil, err
+	}
+	return q.cols, nil
+}
+
+// tableColsAndTypes 一次给出列名与类型（两表 join 用：两张表各要一份）。
+func (q *qb) tableColsAndTypes() ([]string, []string, error) {
+	info, err := q.tableColInfo()
+	if err != nil {
+		return nil, nil, err
+	}
+	return q.cols, colTypes(info), nil
 }
 
 // resolveCol 把一个列名（忽略大小写和下划线）换成库里真实的名字。

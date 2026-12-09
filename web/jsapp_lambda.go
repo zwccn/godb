@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"godb/gojs"
+	"godb/sql"
 )
 
 // ---- lambda 条件（手册 §4.3.2）----
@@ -25,6 +26,19 @@ type lambdaTable struct {
 	name  string   // 库里的真实表名
 	alias string   // lambda 参数名，也是 SQL 别名
 	cols  []string // 真实列名
+	// types 与 cols 平行：库里的类型名（integer / numeric(10,2) / text…）。
+	// 条件里的值类型检查靠它 —— 全在翻译期做，不用多查一次库。
+	types []string
+}
+
+// typeOf 返回某列在库里的类型名（查不到就给空串，表示"不知道"）。
+func (t lambdaTable) typeOf(col string) string {
+	for i, c := range t.cols {
+		if c == col && i < len(t.types) {
+			return t.types[i]
+		}
+	}
+	return ""
 }
 
 // lambdaCtx 是翻译一个条件时的上下文。
@@ -160,13 +174,24 @@ func (c *lambdaCtx) compare(x *gojs.Binary) (string, error) {
 		}
 		return col + isNullSQL(x.Op), nil
 	}
+	// `> null` 之类：SQL 里恒为 unknown（一行都不命中），而 JS 里 `1 > null` 是 true。
+	// 两种语义对不上，与其静默返回空结果，不如说清楚"判空只能 === / !=="。
+	if _, isNull := x.L.(*gojs.NullLit); isNull {
+		return "", c.errAt(x, "条件和 null 比大小没有意义（SQL 里一行都不会命中）；判空请写 === null / !== null")
+	}
+	if _, isNull := x.R.(*gojs.NullLit); isNull {
+		return "", c.errAt(x, "条件和 null 比大小没有意义（SQL 里一行都不会命中）；判空请写 === null / !== null")
+	}
 
-	l, err := c.side(x.L, x)
+	l, lv, lIsCol, err := c.side(x.L, x)
 	if err != nil {
 		return "", err
 	}
-	r, err := c.side(x.R, x)
+	r, rv, rIsCol, err := c.side(x.R, x)
 	if err != nil {
+		return "", err
+	}
+	if err := c.checkCompare(x.L, lIsCol, lv, x.R, rIsCol, rv); err != nil {
 		return "", err
 	}
 	op := map[string]string{"===": "=", "!==": "<>"}[x.Op]
@@ -174,6 +199,78 @@ func (c *lambdaCtx) compare(x *gojs.Binary) (string, error) {
 		op = x.Op
 	}
 	return "(" + l + " " + op + " " + r + ")", nil
+}
+
+// checkCompare 在拼 SQL 之前挡掉"值类型和列类型根本对不上"的写法。
+//
+// 引擎对这些写法只会回一句 `operator does not exist: boolean = integer`，
+// 用户得自己去想是哪个列、该写什么。翻译期知道列类型，就能直接说清楚。
+//
+// 尺度刻意收窄：只挡**引擎一定报错**的组合（布尔列比数字、文本列比数字…）。
+// 数字列比字符串不挡 —— `e.deptId === Request.Query.id` 这种写法很常见，
+// 引擎本来就会把文本按列类型转过去。
+func (c *lambdaCtx) checkCompare(lExpr gojs.Expr, lIsCol bool, lv gojs.Value, rExpr gojs.Expr, rIsCol bool, rv gojs.Value) error {
+	if lIsCol == rIsCol {
+		return nil // 两列比两列、两个值比值：这里没有列类型可用
+	}
+	var colExpr gojs.Expr
+	var val gojs.Value
+	if lIsCol {
+		colExpr, val = lExpr, rv
+	} else {
+		colExpr, val = rExpr, lv
+	}
+	idx, prop, ok := c.columnParts(colExpr)
+	if !ok || idx >= len(c.tables) {
+		return nil
+	}
+	t := c.tables[idx]
+	real, err := resolveColIn(t.name, t.cols, prop)
+	if err != nil {
+		return nil // 列名本身有问题，交给后面的 column() 报得更准
+	}
+	switch pgKind(t.typeOf(real)) {
+	case "bool":
+		if val.Kind() == gojs.KindNumber {
+			return c.errAt(colExpr, "%s 是 boolean 列，条件值却写成了数字 %s；布尔请写 true / false", real, gojs.FormatNumber(val.Float()))
+		}
+	case "num":
+		if val.Kind() == gojs.KindBool {
+			return c.errAt(colExpr, "%s 是数字列，条件值却写成了 true/false；要写 0 / 1 或者具体的数字", real)
+		}
+	case "time":
+		if val.Kind() == gojs.KindNumber || val.Kind() == gojs.KindBool {
+			return c.errAt(colExpr, "%s 是日期时间列，脚本里拿到的是字符串；条件值请写成 \"2026-01-01\" 这种形式", real)
+		}
+	case "text":
+		if val.Kind() == gojs.KindNumber || val.Kind() == gojs.KindBool {
+			return c.errAt(colExpr, "%s 是字符串列，条件值要加引号：比如 %s === \"%s\"", real, prop, val.String())
+		}
+	}
+	return nil
+}
+
+// pgKind 把库里的类型名归成粗类，只用于条件里的类型检查。
+// 认不出来（json / vector / 自定义类型）就返回空串 —— 不知道就别管。
+func pgKind(pgType string) string {
+	t := strings.ToLower(strings.TrimSpace(pgType))
+	if i := strings.IndexByte(t, '('); i > 0 {
+		t = strings.TrimSpace(t[:i])
+	}
+	switch t {
+	case "boolean", "bool":
+		return "bool"
+	case "smallint", "int2", "int", "int4", "integer", "bigint", "int8",
+		"serial", "bigserial", "smallserial", "real", "float4",
+		"double precision", "float8", "float", "numeric", "decimal":
+		return "num"
+	case "date", "timestamp", "timestamptz", "time", "timetz", "interval":
+		return "time"
+	case "text", "varchar", "char", "character", "character varying", "uuid",
+		"bytea", "inet", "cidr", "macaddr", "name", "bpchar":
+		return "text"
+	}
+	return ""
 }
 
 func isNullSQL(op string) string {
@@ -184,19 +281,32 @@ func isNullSQL(op string) string {
 }
 
 // side 翻译比较的一边：是列就按列走，不是列就求值成字面量。
-func (c *lambdaCtx) side(e gojs.Expr, at gojs.Expr) (string, error) {
+//
+// 返回值里的 val 只在不是列时有意义（类型检查要用）；isCol 表示这一边是列。
+// 求值只做一次：`min * 2`、`kw.trim()` 这类表达式可能有副作用（取时间、随机数），
+// 为了检查再算一遍是不行的。
+func (c *lambdaCtx) side(e gojs.Expr, at gojs.Expr) (text string, val gojs.Value, isCol bool, err error) {
 	if c.isColumnExpr(e) {
-		return c.columnOrFail(e)
+		col, err := c.columnOrFail(e)
+		return col, gojs.Null, true, err
 	}
 	// 引用了参数、又不是"参数.列名"：说明在条件里做运算或调方法了。
 	// 这种情况必须报得准 —— 否则会走到"求值失败：e 未定义"，看着像解释器的锅。
 	if c.refsParam(e) {
 		if call, ok := e.(*gojs.Call); ok {
-			return "", c.unsupportedCall(call)
+			return "", gojs.Null, false, c.unsupportedCall(call)
 		}
-		return "", c.errAt(e, "这里要写一列（比如 e.age）或一个值；条件里不做运算，先在 lambda 外面用 const 算好")
+		return "", gojs.Null, false, c.errAt(e, "这里要写一列（比如 e.age）或一个值；条件里不做运算，先在 lambda 外面用 const 算好")
 	}
-	return c.literal(e)
+	v, verr := c.evalLiteral(e)
+	if verr != nil {
+		return "", gojs.Null, false, verr
+	}
+	lit, lerr := sqlLiteral(v)
+	if lerr != nil {
+		return "", gojs.Null, false, c.errAt(e, "%v", lerr)
+	}
+	return lit, v, false, nil
 }
 
 // refsParam 判断表达式里有没有引用 lambda 参数（含 e.a.b 这种链）。
@@ -305,7 +415,10 @@ func (c *lambdaCtx) callCond(x *gojs.Call) (string, error) {
 	if !ok {
 		return "", c.errAt(x, "%s 的参数要是字符串", m.Prop)
 	}
-	pat := string(s)
+	// 先把用户字符串里的 LIKE 通配符转义，再拼模式。
+	// 不转义的话 `includes("50%")` 会变成 '%50%%'——把"含 50%"变成了"以 50 开头"，
+	// 结果是**静默多命中**，比报错难查得多。
+	pat := likeEscape(string(s))
 	switch m.Prop {
 	case "includes":
 		pat = "%" + pat + "%"
@@ -315,6 +428,13 @@ func (c *lambdaCtx) callCond(x *gojs.Call) (string, error) {
 		pat = "%" + pat
 	}
 	return "(" + col + " like " + quoteSQL(pat) + ")", nil
+}
+
+// likeEscape 把字符串里对 LIKE 有特殊含义的三个字符转义（引擎认 \ 作转义符）。
+//
+// 反斜杠必须第一个换，否则会把后面刚加上的转义符再转一次。
+func likeEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 // listLiterals 把数组字面量翻成一串 SQL 字面量（元素允许是闭包变量）。
@@ -335,18 +455,30 @@ func (c *lambdaCtx) listLiterals(arr *gojs.ArrayLit) ([]string, error) {
 // 这里就是「闭包变量支持任意表达式」的落点：`min * 2`、`kw.trim()` 都在这条路上，
 // 因为对它们来说 lambda 参数没参与，整段可以在定义时的作用域里算出来。
 func (c *lambdaCtx) literal(e gojs.Expr) (string, error) {
-	v, err := c.in.EvalIn(c.fn.Env, e)
+	v, err := c.evalLiteral(e)
 	if err != nil {
-		if id, ok := e.(*gojs.Ident); ok {
-			return "", c.errAt(e, "%q 既不是外部变量，也不是「参数.列名」（比如 e.id）—— 列名要带参数前缀", id.Name)
-		}
-		return "", c.errAt(e, "条件里的外部表达式求值失败：%v", err)
+		return "", err
 	}
 	lit, err := sqlLiteral(v)
 	if err != nil {
 		return "", c.errAt(e, "%v", err)
 	}
 	return lit, nil
+}
+
+// evalLiteral 求值"不是列"的表达式；报错要能分出"名字写错了"和"表达式算不出来"。
+//
+// 单独抽出来是因为比较的两边既要 SQL 文本、又要原值（类型检查用），
+// 而求值只能做一次 —— 表达式里可能有 `Date.now()` 这类不能重算的东西。
+func (c *lambdaCtx) evalLiteral(e gojs.Expr) (gojs.Value, error) {
+	v, err := c.in.EvalIn(c.fn.Env, e)
+	if err != nil {
+		if id, ok := e.(*gojs.Ident); ok {
+			return gojs.Null, c.errAt(e, "%q 既不是外部变量，也不是「参数.列名」（比如 e.id）—— 列名要带参数前缀", id.Name)
+		}
+		return gojs.Null, c.errAt(e, "条件里的外部表达式求值失败：%v", err)
+	}
+	return v, nil
 }
 
 // value 求值成一个 gojs 值（给 like 的参数用，要拿原字符串拼通配符）。
@@ -459,9 +591,46 @@ func (c *lambdaCtx) translateProjection() ([]string, error) {
 		if name == "..." {
 			return nil, c.errAt(obj.Vals[i], "select 里不要用展开（...）；要全部列就别调 select")
 		}
-		out = append(out, col+" as "+name)
+		if strings.TrimSpace(name) == "" {
+			return nil, c.errAt(obj.Vals[i], "select 的输出列名不能是空的")
+		}
+		// 键是源码里写的，但会直接拼进 SQL：`{ "my col": e.id }` 不引号就是语法错，
+		// 键里带引号更会破坏语句。这一层统一按标识符规则判，不合法就加双引号。
+		out = append(out, col+" as "+aliasSQL(name))
 	}
 	return out, nil
+}
+
+// aliasSQL 把一个输出列名写成 SQL 里安全的形式：合法且不是保留字就原样，
+// 否则加双引号（引号本身加倍）。输出列名是用户自己起的，不能当代码。
+func aliasSQL(name string) string {
+	if plainIdent(name) && !sql.IsReserved(name) {
+		return name
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// plainIdent 判断是不是一个"不用引号也能当标识符"的名字。
+//
+// 规则和 checkIdent 一致（字母/数字/下划线，不以数字开头）：`$` 虽然 JS 里合法，
+// 但这个库的 SQL 标识符不认它，放行只会换来一条语法错。
+func plainIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r == '_':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // translateOrderBy 处理 `orderBy((e) => e.salary, "desc")`。
@@ -482,11 +651,16 @@ func (q *qb) lambdaCtxFor(args []gojs.Value, method string) (*lambdaCtx, error) 
 	if err != nil {
 		return nil, err
 	}
-	cols, err := q.tableCols()
+	info, err := q.tableColInfo()
 	if err != nil {
 		return nil, err
 	}
-	c.tables = []lambdaTable{{name: q.table, alias: q.table, cols: cols}}
+	c.tables = []lambdaTable{{
+		name:  q.table,
+		alias: q.table,
+		cols:  colNames(info),
+		types: colTypes(info),
+	}}
 	if len(c.params) != 1 {
 		return nil, fmt.Errorf("%s 的条件只接收一个参数（这一行）：(e) => e.id === 1；现在写了 %d 个", method, len(c.params))
 	}

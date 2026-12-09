@@ -274,3 +274,157 @@ Response.Ok({ n: n, name: one.name, who: cols.who, tables: names });
 		t.Errorf("不存在的表应当报错：%d %q", code, body)
 	}
 }
+
+// LIKE 通配符必须转义：用户字符串里的 % 和 _ 是**字面量**，不是模式。
+// 不转义时 includes("50%") 会变成 '%50%%' —— "含 50%" 悄悄变成"以 50 开头"，
+// 结果是多命中，且不会报错（比报错难查）。
+func TestLambdaLikeEscapes(t *testing.T) {
+	s, root := qbServer(t)
+	sess := s.DB.Session("like")
+	if _, err := s.DB.Exec(sess, `insert into emp (name, dept_id, salary, active) values ('50%off', 9, 100, true)`); err != nil {
+		t.Fatalf("插入带通配符的行: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		code string
+		want float64
+	}{
+		{"百分号字面量", `db.from("emp").where((e) => e.name.includes("%")).count()`, 1},
+		{"百分号前缀", `db.from("emp").where((e) => e.name.startsWith("50%")).count()`, 1},
+		{"百分号结尾", `db.from("emp").where((e) => e.name.endsWith("%off")).count()`, 1},
+		{"下划线字面量", `db.from("emp").where((e) => e.name.startsWith("张_")).count()`, 0},
+		{"普通包含不受影响", `db.from("emp").where((e) => e.name.includes("张")).count()`, 1},
+		{"反斜杠字面量", `db.from("emp").where((e) => e.name.includes("\\")).count()`, 0},
+	}
+	for _, c := range cases {
+		n, sqlText := lambdaCount(t, s, root, "le_"+c.name+".js",
+			`Response.Ok({ n: `+c.code+`, sql: "" });`)
+		if n != c.want {
+			t.Errorf("%s 得到 %v，期望 %v（sql=%s）", c.name, n, c.want, sqlText)
+		}
+	}
+}
+
+// 条件里的值类型要和列类型对得上。引擎原来的报错是
+// "operator does not exist: boolean = integer"，翻译期能给得更具体。
+func TestLambdaTypeMismatch(t *testing.T) {
+	s, root := qbServer(t)
+	// 日期列单独建一张表：emp 里没有时间列，不想为了这条测试改公共夹具
+	sess := s.DB.Session("types")
+	if _, err := s.DB.Exec(sess, `create table evt (id integer primary key, at timestamp, note text)`); err != nil {
+		t.Fatalf("建表: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"布尔列比数字", `db.from("emp").where((e) => e.active === 1).count();`, "boolean 列"},
+		{"数字列比布尔", `db.from("emp").where((e) => e.salary === true).count();`, "数字列"},
+		{"文本列比数字", `db.from("emp").where((e) => e.name === 1).count();`, "字符串列"},
+		{"时间列比数字", `db.from("evt").where((e) => e.at > 20260101).count();`, "日期时间列"},
+	}
+	for _, c := range cases {
+		code, body := lambdaErr(t, s, root, "ty_"+c.name+".js", c.code)
+		if code == 200 {
+			t.Errorf("%s：应当报错，实际成功（%s）", c.name, body)
+			continue
+		}
+		if !strings.Contains(body, c.want) {
+			t.Errorf("%s：报错里没有 %q：%s", c.name, c.want, body)
+		}
+	}
+
+	// 数字列比字符串不挡：Request.Query 里拿到的都是字符串，引擎会按列类型转
+	n, _ := lambdaCount(t, s, root, "ty_ok.js", `
+Response.Ok({ n: db.from("emp").where((e) => e.deptId === "1").count(), sql: "" });
+`)
+	if n != 2 {
+		t.Errorf("数字列比字符串应当被放行（2 行），得到 %v", n)
+	}
+}
+
+// 和 null 比大小：SQL 恒 unknown（一行不中），JS 里 `1 > null` 是 true。
+// 语义对不上就得报错，不能静默返回空结果。
+func TestLambdaNullOrdering(t *testing.T) {
+	s, root := qbServer(t)
+	code, body := lambdaErr(t, s, root, "null_gt.js", `db.from("emp").where((e) => e.id > null).count();`)
+	if code == 200 || !strings.Contains(body, "null 比大小") {
+		t.Errorf("id > null 应当报错：%d %s", code, body)
+	}
+}
+
+// 投影的输出列名是用户起的，可能不是合法标识符（`{ "my col": e.id }`）：
+// 直接拼进 SQL 会语法错，必须加引号。
+func TestLambdaProjectionAlias(t *testing.T) {
+	s, root := qbServer(t)
+	got := runJSON(t, s, root, "pa.js", `
+const r = db.from("emp").select((e) => ({ "my col": e.id, order: e.name })).where((e) => e.id === 1).one();
+const keys = Object.keys(r);
+Response.Ok({ keys: keys, id: r["my col"], who: r.order });
+`)
+	keys, _ := got["keys"].([]interface{})
+	if len(keys) != 2 || keys[0] != "my col" || keys[1] != "order" {
+		t.Errorf("输出列名不对：%v", keys)
+	}
+	if got["id"].(float64) != 1 || got["who"] != "张伟" {
+		t.Errorf("投影的值不对：%v", got)
+	}
+
+	// 空键要报错（`as ""` 是语法错，不能等到执行）
+	code, body := lambdaErr(t, s, root, "pa2.js", `db.from("emp").select((e) => ({ "": e.id })).all();`)
+	if code == 200 || !strings.Contains(body, "不能是空") {
+		t.Errorf("空的输出列名应当报错：%d %s", code, body)
+	}
+}
+
+// 两表 join 的参数名会直接当 SQL 别名用：保留字要提前拦，重名也不行。
+func TestLambdaJoinParamNames(t *testing.T) {
+	s, root := qbServer(t)
+	if _, err := s.DB.Exec(s.DB.Session("joinp"), `create table dept (id integer primary key, name text)`); err != nil {
+		t.Fatalf("建表: %v", err)
+	}
+	cases := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"保留字参数名", `db.from("emp", "dept").leftJoin((left, right) => left.deptId === right.id).count();`, "SQL 关键字"},
+		{"参数重名", `db.from("emp", "dept").leftJoin((e, e) => e.deptId === e.id).count();`, "不能同名"},
+	}
+	for _, c := range cases {
+		code, body := lambdaErr(t, s, root, "jp_"+c.name+".js", c.code)
+		if code == 200 {
+			t.Errorf("%s：应当报错，实际成功（%s）", c.name, body)
+			continue
+		}
+		if !strings.Contains(body, c.want) {
+			t.Errorf("%s：报错里没有 %q：%s", c.name, c.want, body)
+		}
+	}
+}
+
+// chainTables 只从源码看"变量装的是哪张表"：两表要写成 a+b，别名库带前缀。
+func TestChainTablesTwoTables(t *testing.T) {
+	src := `
+const q = db.from("employees");
+const j = db.from("employees", "departments");
+const a = db.db2.table.articles;
+const j2 = db.db2.from("articles", "tags");
+const r = db.table.employees;`
+	got := chainTables(src)
+	want := map[string]string{
+		"q":  "employees",
+		"j":  "employees+departments",
+		"a":  "db2:articles",
+		"j2": "db2:articles+tags",
+		"r":  "employees",
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s = %q，期望 %q（全部：%v）", name, got[name], w, got)
+		}
+	}
+}

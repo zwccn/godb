@@ -620,9 +620,13 @@ func sqlLiteral(v gojs.Value) (string, error) {
 
 // ---- 对象式增删改 ----
 
-// tableColumns 取表的列名。用 `select * ... limit 0` 而不是查系统表：
-// 少一条依赖，而且拿到的是**这个库、这个会话**看到的真实列。
-func tableColumns(run func(string) (*exec.Result, error), table string) ([]string, error) {
+// tableColumnInfo 取表的列名与类型（一次 `select * ... limit 0`）。
+//
+// 为什么连类型一起拿：lambda 条件要拿列类型做检查 —— `e.active === 1`
+// 会被引擎拒成 "operator does not exist: boolean = integer"，这里能提前
+// 变成一句人话（见 jsapp_lambda.go 的 checkCompare）。反正同一条 SQL 已经
+// 发了，类型就多带一份，不必再查一次系统表。
+func tableColumnInfo(run func(string) (*exec.Result, error), table string) ([]exec.Column, error) {
 	if err := checkIdent(table); err != nil {
 		return nil, err
 	}
@@ -633,11 +637,42 @@ func tableColumns(run func(string) (*exec.Result, error), table string) ([]strin
 	if res == nil || len(res.Columns) == 0 {
 		return nil, fmt.Errorf("表 %s 没有列（或不存在）", table)
 	}
-	names := make([]string, len(res.Columns))
-	for i, c := range res.Columns {
+	return res.Columns, nil
+}
+
+// tableColumns 取表的列名。用 `select * ... limit 0` 而不是查系统表：
+// 少一条依赖，而且拿到的是**这个库、这个会话**看到的真实列。
+func tableColumns(run func(string) (*exec.Result, error), table string) ([]string, error) {
+	info, err := tableColumnInfo(run, table)
+	if err != nil {
+		return nil, err
+	}
+	return colNames(info), nil
+}
+
+func colNames(cols []exec.Column) []string {
+	names := make([]string, len(cols))
+	for i, c := range cols {
 		names[i] = c.Name
 	}
-	return names, nil
+	return names
+}
+
+func colTypes(cols []exec.Column) []string {
+	ts := make([]string, len(cols))
+	for i, c := range cols {
+		ts[i] = c.Type
+	}
+	return ts
+}
+
+// tableColsAndTypes 一次拿到列名与类型（两表 join 翻译条件时要两份）。
+func tableColsAndTypes(run func(string) (*exec.Result, error), table string) ([]string, []string, error) {
+	info, err := tableColumnInfo(run, table)
+	if err != nil {
+		return nil, nil, err
+	}
+	return colNames(info), colTypes(info), nil
 }
 
 // checkIdent 校验表名/列名。

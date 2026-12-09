@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"godb/gojs"
+	"godb/sql"
 )
 
 // ---- 两表查询：leftJoin + toList（手册 §4.3.2）----
@@ -67,16 +68,20 @@ func (q *qb) leftJoinStep(args []gojs.Value) error {
 		return fmt.Errorf("leftJoin 的条件要写成一个表达式；回调体里不要写语句")
 	}
 
-	colsA, err := q.tableCols()
+	colsA, typesA, err := q.tableColsAndTypes()
 	if err != nil {
 		return err
 	}
-	colsB, err := tableColumns(q.run, q.second)
+	colsB, typesB, err := tableColsAndTypes(q.run, q.second)
 	if err != nil {
+		return err
+	}
+	if err := checkJoinParams(fn.Params); err != nil {
 		return err
 	}
 	q.aliases = []string{fn.Params[0], fn.Params[1]}
 	q.joinCols = [][]string{colsA, colsB}
+	q.joinTypes = [][]string{typesA, typesB}
 
 	c := &lambdaCtx{
 		q:      q,
@@ -84,8 +89,8 @@ func (q *qb) leftJoinStep(args []gojs.Value) error {
 		fn:     fn,
 		params: fn.Params,
 		tables: []lambdaTable{
-			{name: q.table, alias: fn.Params[0], cols: colsA},
-			{name: q.second, alias: fn.Params[1], cols: colsB},
+			{name: q.table, alias: fn.Params[0], cols: colsA, types: typesA},
+			{name: q.second, alias: fn.Params[1], cols: colsB, types: typesB},
 		},
 	}
 	cond, err := c.cond(fn.ExprBody)
@@ -151,6 +156,24 @@ func (q *qb) toListStep() (gojs.Value, error) {
 	return &gojs.Array{Items: out}, nil
 }
 
+// checkJoinParams 检查两个 lambda 参数名能不能直接当 SQL 别名用。
+//
+// 参数名是**原样拼进 SQL** 的（`... from employees left left join ...`），
+// 所以 left / right / on / order 这类保留字会让整条语句语法错，
+// 报出来的是 "syntax error at or near left" —— 用户根本想不到是参数名的问题。
+// 重名同理：`(e, e)` 会让 e.id 归哪张表变成猜的。
+func checkJoinParams(params []string) error {
+	if len(params) == 2 && params[0] == params[1] {
+		return fmt.Errorf("leftJoin 的两个参数不能同名（都叫 %s）；它们是两张表各自的别名", params[0])
+	}
+	for _, p := range params {
+		if sql.IsReserved(p) {
+			return fmt.Errorf("leftJoin 的参数名 %q 是 SQL 关键字 —— 参数名会直接当表别名用，请换一个（比如 l / r）", p)
+		}
+	}
+	return nil
+}
+
 // twoTableCtx 是两表模式下翻译条件用的上下文。
 func (q *qb) twoTableCtx(args []gojs.Value, method string) (*lambdaCtx, error) {
 	if q.joinCond == "" {
@@ -166,8 +189,16 @@ func (q *qb) twoTableCtx(args []gojs.Value, method string) (*lambdaCtx, error) {
 		return nil, fmt.Errorf("%s 的条件接收一个参数（第一张表）或两个（两张表）：(t, c) => t.id = c.id；现在写了 %d 个", method, n)
 	}
 	c.tables = []lambdaTable{
-		{name: q.table, alias: q.aliases[0], cols: q.joinCols[0]},
-		{name: q.second, alias: q.aliases[1], cols: q.joinCols[1]},
+		{name: q.table, alias: q.aliases[0], cols: q.joinCols[0], types: joinTypesAt(q.joinTypes, 0)},
+		{name: q.second, alias: q.aliases[1], cols: q.joinCols[1], types: joinTypesAt(q.joinTypes, 1)},
 	}
 	return c, nil
+}
+
+// joinTypesAt 取第 i 张表的列类型（没取到就是 nil，类型检查会自然跳过）。
+func joinTypesAt(all [][]string, i int) []string {
+	if i < len(all) {
+		return all[i]
+	}
+	return nil
 }

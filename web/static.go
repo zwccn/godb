@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 // errBadPath 表示静态路径里有 ".." / 反斜杠 / NUL 这类越界迹象。
@@ -118,6 +120,90 @@ func (s *Server) dataRoot() string {
 	return ""
 }
 
+// staticPathCache 缓存静态文件的路径安全校验结果。
+//
+// filepath.EvalSymlinks 在 Windows 上极慢（本机实测 root 与 full 各约 400µs），
+// 而每个静态请求都要做两次，成了静态服务的主要开销。校验结果只取决于路径本身，
+// 所以缓存起来：热路径只需一次 os.Stat（~13µs， ServeContent 本来也要）+ map 查找。
+//
+// 失效条件（两条任一满足即重算）：
+//   - 目标文件的 size/modtime 变了（内容被替换）；
+//   - 缓存超过 staticCacheTTL —— 兜底符号链接目标被换成一个 size/mtime 恰好相同的文件。
+//
+// wwwroot 的文件由控制台管理，不是不可信用户能写的；即便如此，TTL 也把
+// "符号链接被掉包后仍放行旧结论" 的窗口压到几秒，安全上可接受。
+type staticPathCache struct {
+	mu    sync.Mutex
+	files map[string]staticPathCheck // key = 解析后的绝对路径 full
+	roots map[string]staticRootCheck // key = absRoot（同一站点所有文件共用）
+}
+
+type staticPathCheck struct {
+	at      time.Time
+	size    int64
+	modTime time.Time
+	safe    bool
+}
+
+type staticRootCheck struct {
+	at   time.Time
+	real string
+	ok   bool
+}
+
+const (
+	staticCacheTTL = 3 * time.Second
+	staticCacheMax = 4096 // 防止长期运行缓存无限增长；超了就整张清掉重建
+)
+
+// check 返回 full 是否通过符号链接逃逸检查（true = 安全，可发文件）。
+// st 必须是 full 的 os.Stat 结果（ServeContent 也要用它）。
+func (c *staticPathCache) check(absRoot, full string, st os.FileInfo) bool {
+	now := time.Now()
+	c.mu.Lock()
+	if c.files == nil {
+		c.files = make(map[string]staticPathCheck, 64)
+	}
+	if c.roots == nil {
+		c.roots = make(map[string]staticRootCheck, 8)
+	}
+	if hit, ok := c.files[full]; ok &&
+		now.Sub(hit.at) < staticCacheTTL &&
+		hit.size == st.Size() && hit.modTime.Equal(st.ModTime()) {
+		c.mu.Unlock()
+		return hit.safe
+	}
+	rootHit, rootCached := c.roots[absRoot]
+	c.mu.Unlock()
+
+	// 站点根：同一站点所有文件共用一次解析，只在过期时重算。
+	realRoot, rootOK := "", false
+	if rootCached && now.Sub(rootHit.at) < staticCacheTTL && rootHit.ok {
+		realRoot, rootOK = rootHit.real, true
+	} else {
+		r, err := filepath.EvalSymlinks(absRoot)
+		realRoot, rootOK = r, err == nil
+		c.mu.Lock()
+		c.roots[absRoot] = staticRootCheck{at: now, real: r, ok: rootOK}
+		c.mu.Unlock()
+	}
+
+	// 文件本身：每次未命中都要解析（路径各不同）。
+	realFull, errFull := filepath.EvalSymlinks(full)
+	// 与原来的判定保持一致：任一侧解析失败都不拦截，只在两侧都成功且逃逸时拦截。
+	safe := !(rootOK && errFull == nil && !within(realRoot, realFull))
+
+	c.mu.Lock()
+	if len(c.files) >= staticCacheMax {
+		c.files = make(map[string]staticPathCheck, 64)
+	}
+	c.files[full] = staticPathCheck{
+		at: now, size: st.Size(), modTime: st.ModTime(), safe: safe,
+	}
+	c.mu.Unlock()
+	return safe
+}
+
 // handleStatic 处理 /wwwroot/*。
 //
 // 路径安全沿用 ResolveScript 的三层思路（原始串检查 → 规范化后仍在根内 →
@@ -180,10 +266,9 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 符号链接逃逸：wwwroot/link.png → /etc/passwd 这种，前面两层拦不住
-	realRoot, errRoot := filepath.EvalSymlinks(absRoot)
-	realFull, errFull := filepath.EvalSymlinks(full)
-	if errRoot == nil && errFull == nil && !within(realRoot, realFull) {
+	// 符号链接逃逸：wwwroot/link.png → /etc/passwd 这种，前面两层拦不住。
+	// 走缓存：EvalSymlinks 在 Windows 上很贵，结果按 size/modtime + TTL 失效。
+	if !s.staticCache.check(absRoot, full, st) {
 		http.Error(w, "403 forbidden: 路径越界", http.StatusForbidden)
 		return
 	}

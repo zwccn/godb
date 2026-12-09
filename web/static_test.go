@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,9 +57,9 @@ func TestStaticServe(t *testing.T) {
 		{"/wwwroot/img/logo.svg", 200, "image/svg+xml", "<svg>"},
 		{"/wwwroot/js/app.js", 200, "text/javascript; charset=utf-8", "console.log"},
 		{"/wwwroot/media/clip.mp4", 200, "video/mp4", "ftyp"},
-		{"/wwwroot/doc/", 200, "text/html; charset=utf-8", "hi"},      // 目录回落 index.html
-		{"/wwwroot/doc", 200, "text/html; charset=utf-8", "hi"},       // 不带斜杠也一样
-		{"/wwwroot/nope.png", 404, "", ""},                            // 不存在
+		{"/wwwroot/doc/", 200, "text/html; charset=utf-8", "hi"}, // 目录回落 index.html
+		{"/wwwroot/doc", 200, "text/html; charset=utf-8", "hi"},  // 不带斜杠也一样
+		{"/wwwroot/nope.png", 404, "", ""},                       // 不存在
 		// 本机访问：目录里没有 index.html 时给一层列表页；公网请求仍走 404
 		{"/wwwroot/css", 200, "text/html; charset=utf-8", "/wwwroot/css/"},
 	}
@@ -264,5 +265,78 @@ func TestResponseFileErrors(t *testing.T) {
 	rr = runApp(t, s, "GET", "/app/gone", "", nil)
 	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "找不到") {
 		t.Errorf("不存在响应 %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// 路径安全校验缓存：安全文件校验通过后写入缓存，重复请求可命中。
+func TestStaticPathCache(t *testing.T) {
+	root := t.TempDir()
+	full := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(full, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var c staticPathCache
+	if !c.check(root, full, st) {
+		t.Fatal("安全文件应通过校验")
+	}
+	c.mu.Lock()
+	_, fileOK := c.files[full]
+	_, rootOK := c.roots[root]
+	c.mu.Unlock()
+	if !fileOK || !rootOK {
+		t.Fatal("文件与根的校验结果都应被缓存")
+	}
+
+	// 篡改缓存结论为 false：若命中缓存，应直接返回缓存里的 false。
+	c.mu.Lock()
+	cacheCheck := c.files[full]
+	cacheCheck.safe = false
+	c.files[full] = cacheCheck
+	c.mu.Unlock()
+	if c.check(root, full, st) {
+		t.Error("缓存命中时应返回缓存里的结论（false）")
+	}
+
+	// modtime 变化 → 缓存失效重算，得出安全结论。
+	c.mu.Lock()
+	stale := c.files[full]
+	stale.modTime = stale.modTime.Add(-time.Hour)
+	c.files[full] = stale
+	c.mu.Unlock()
+	if !c.check(root, full, st) {
+		t.Error("modtime 变化后应重算并得出安全结论")
+	}
+}
+
+// 并发校验同一批路径：缓存必须线程安全（-race 下也能过）。
+func TestStaticPathCacheConcurrent(t *testing.T) {
+	root := t.TempDir()
+	var c staticPathCache
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		name := filepath.Join(root, "f"+string(rune('a'+i))+".txt")
+		if err := os.WriteFile(name, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := os.Stat(name)
+		wg.Add(1)
+		go func(full string, info os.FileInfo) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				c.check(root, full, info)
+			}
+		}(name, st)
+	}
+	wg.Wait()
+	c.mu.Lock()
+	n := len(c.files)
+	c.mu.Unlock()
+	if n == 0 {
+		t.Error("并发校验后缓存应有条目")
 	}
 }

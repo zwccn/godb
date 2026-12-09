@@ -2261,6 +2261,13 @@ function jsaRunUrl(path) {
   return base + '/app/' + path.replace(/\.js$/i, '');
 }
 
+// 站点绝对根，给新窗口结果页的 <base> 用：相对 CSS / 图片才有着落。
+function jsaSiteBase() {
+  const site = jsaSites.find((x) => x.name === jswSite)
+    || jsaSites.find((x) => String(x.port) === String(location.port)) || jsaSites[0] || {};
+  return site.addr ? location.protocol + '//' + site.addr : location.origin;
+}
+
 /* jswShowRunView 在「预览」和「源码」之间切；按钮文案显示的是「切过去」 */
 function jswShowRunView(which, form) {
   const f = form || jswRunForm();
@@ -2353,6 +2360,8 @@ function jswRunForm() {
   outWrap.appendChild(viewBtn);
   box.appendChild(outWrap);
 
+  // 「浏览器」按钮按需出现（jswShowRunView 控制显隐）；新窗口按钮已挪到顶部
+  // 工具栏，见 btnJSFilePop —— 那里和「运行/保存」一排，永远可见。
   viewBtn.addEventListener('click', () => {
     jswShowRunView(viewBtn.dataset.next || 'preview', box);
   });
@@ -2479,6 +2488,77 @@ function prettyRunBody(s) {
   } catch (e) {
     return s;
   }
+}
+
+/* ---- 新窗口呈现运行结果 ----
+   底部面板太矮，看长页面/长 JSON 费劲。「在新窗口打开」把上一次运行的结果
+   送进独立标签页，两种走法：
+     · 有真实 URL（GET 无正文的网页/静态文件）→ 直接开真实地址，CSS/图片/
+       相对链接全正常，刷新也还是那个页面 —— 体验最好。
+     · 其余（POST / 带正文 / JSON / 文本）→ 没有可复现的地址（结果是一次性
+       执行出来的），用 Blob 造一张自包含页面：HTML 用 srcdoc + <base> 指回
+       站点根，非 HTML 用 <pre> 转义显示。顶部带一条状态栏说明来龙去脉。
+   注意 Blob 页是「快照」：刷新不会重跑脚本，要重跑回编辑器点「运行」。 */
+function jswOpenResultWindow() {
+  const r = jsw.runOut;
+  if (!r) { toast('先运行一次，再在新窗口打开结果', true); return; }
+
+  // 情况一：有真实地址，开它 —— 资源与刷新都正常。
+  if (r.url) { window.open(r.url, '_blank'); return; }
+
+  // 情况二：一次性结果，造自包含页面。
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const siteBase = jsaSiteBase();
+  const dt = new Date().toLocaleString('zh-CN', { hour12: false });
+  const statusCls = r.ok ? 'ok' : 'bad';
+  let bodyHtml;
+  if (r.isHtml) {
+    // 注入 <base>，让 srcdoc 里的相对资源（css/img）按站点根解析。
+    const baseTag = '<base href="' + esc(siteBase) + '/">';
+    const html = /<head[^>]*>/i.test(r.body)
+      ? r.body.replace(/<head([^>]*)>/i, (m) => m + baseTag)
+      : baseTag + r.body;
+    bodyHtml = '<iframe class="r-iframe" sandbox="allow-same-origin allow-scripts allow-forms" '
+      + 'srcdoc="' + esc(html) + '"></iframe>';
+  } else {
+    bodyHtml = '<pre class="r-pre">' + esc(r.body || '') + '</pre>';
+  }
+  const doc = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<title>运行结果 · ' + esc(r.path) + '</title><style>'
+    + '*{box-sizing:border-box}html,body{margin:0;height:100%}'
+    + 'body{font:13px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;'
+    + 'background:var(--bg,#fff);color:var(--text,#222)}'
+    + '.r-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;'
+    + 'padding:8px 12px;border-bottom:1px solid var(--border,#ddd);'
+    + 'background:var(--bg-2,#f4f4f4);font-size:12px}'
+    + '.r-bar b{font-weight:600}.r-bar .ok{color:var(--accent,#0a7)}'
+    + '.r-bar .bad{color:var(--danger,#c33)}'
+    + '.r-bar .muted{color:var(--text-3,#888)}'
+    + '.r-bar .grow{flex:1}'
+    + '.r-bar button{border:1px solid var(--border,#ccc);background:var(--bg-1,#fff);'
+    + 'color:var(--text-2,#555);border-radius:4px;padding:3px 10px;cursor:pointer;font-size:12px}'
+    + '.r-bar button:hover{color:var(--text);border-color:var(--text-3,#999)}'
+    + '.r-body{height:calc(100% - 41px)}'
+    + '.r-iframe{display:block;width:100%;height:100%;border:0;background:#fff}'
+    + '.r-pre{margin:0;padding:16px;white-space:pre-wrap;word-break:break-word;'
+    + 'font:13px/1.6 ui-monospace,Consolas,monospace}'
+    + '</style></head><body>'
+    + '<div class="r-bar"><b>' + esc(r.method) + '</b> '
+    + '<span class="muted">' + esc(r.path) + '</span>'
+    + '<span class="' + statusCls + '">' + r.status + '</span>'
+    + '<span class="muted">' + (r.ms < 1 ? '<1' : Math.round(r.ms)) + ' ms</span>'
+    + (r.truncated ? '<span class="bad">响应已截断</span>' : '')
+    + '<span class="grow"></span><span class="muted">' + esc(dt) + '</span>'
+    + '<button type="button" onclick="location.reload()">刷新快照</button></div>'
+    + '<div class="r-body">' + bodyHtml + '</div></body></html>';
+
+  const url = URL.createObjectURL(new Blob([doc], { type: 'text/html;charset=utf-8' }));
+  const w = window.open(url, '_blank');
+  // 页面加载起来之后再回收 Blob URL，太早 revoke 会让新标签拿到空页。
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (!w) toast('新窗口被浏览器拦截了，请允许本站弹出窗口', true);
 }
 
 /* ---- 文件增删改 ---- */
@@ -2670,6 +2750,8 @@ document.getElementById('btnJSFileRun').addEventListener('click', () => {
   jswRun(jsw.active);
 });
 document.getElementById('btnJSFileMaybe').addEventListener('click', jswSaveAll);
+// 顶部「新窗口」：把上次运行结果送进独立标签页（未运行过会给提示）。
+document.getElementById('btnJSFilePop').addEventListener('click', jswOpenResultWindow);
 // 专注按钮去掉了，「专注」这套 CSS 开关还留着（Esc 路径仍能用，也不占地方）
 
 // 专注模式下 Esc 先退专注（捕获阶段抢在 app.js 的全局 Esc 之前）

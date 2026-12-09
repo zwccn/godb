@@ -8545,6 +8545,47 @@ body[data-nav="off"] .mon { left: 0; }
 .sn-group.on { background: transparent; color: var(--accent); }
 .sn-group { color: var(--text); font-weight: 500; margin-top: 8px; }
 .sn-add { color: var(--text-3); }
+
+/* 一级菜单是「模块入口」（数据库管理 / 站点管理 / 设置），不是普通导航项。
+   大系统里必须一眼和二级操作项分开：图标 + 加粗大字号 + 主色文字。
+   不铺底色（二级选中用 --hint-active-bg，一级铺底会和它糊成一片），
+   也不加左侧竖条（和图标挤在一起显脏）——靠图标和字号就够醒目。
+   选中态：文字转亮主色 + 图标点亮，轻量交代「你在这一支里」。 */
+.sn-tree > .sn-item {
+  position: relative;
+  margin-top: 10px;
+  padding: 6px 9px 6px 20px;
+  font-size: calc(13px * var(--fs));
+  font-weight: 600;
+  color: var(--accent-soft-text);
+  background: transparent;
+}
+.sn-tree > .sn-item:first-child { margin-top: 2px; }
+.sn-tree > .sn-item:hover { background: var(--bg-2); color: var(--text); }
+/* 选中：底色透明，文字转亮主色、图标点亮，不占背景免得和二级撞色 */
+.sn-tree > .sn-item.on {
+  background: transparent;
+  color: var(--accent);
+}
+/* 「设置」不是折叠组没有箭头，但和另两项一样留左侧位置，让三个图标对齐 */
+.sn-tree > .sn-item:not(.sn-toggle) { padding-left: 20px; }
+/* 一级图标：内联 SVG，尺寸固定，颜色随文字（currentColor）→ 选中转主色、hover 转亮 */
+.sn-tree > .sn-item .sn-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin-right: 7px;
+  opacity: .9;
+}
+.sn-tree > .sn-item .sn-ico svg { width: 100%; height: 100%; display: block; }
+.sn-tree > .sn-item:hover .sn-ico,
+.sn-tree > .sn-item.on .sn-ico { opacity: 1; }
+/* 有图标的项箭头往右挪，别压在图标上（箭头是 absolute，不占 flex 流） */
+.sn-tree > .sn-item.sn-toggle .sn-ico + .sn-label { flex: 1 1 auto; min-width: 0; }
+
 .sn-sub {
   margin-left: 11px;
   padding-left: 7px;
@@ -8910,6 +8951,8 @@ body[data-nav="off"] .er { left: 0; }
   border-radius: 6px;
   background: #fff;
 }
+/* 结果区右上角浮层按钮：「浏览器」（预览/源码切换）按需出现，靠右上角。
+   「新窗口」按钮已挪到顶部工具栏（btnJSFilePop），不在这里占位。 */
 .jsf-view-btn {
   position: absolute;
   top: 6px;
@@ -9009,12 +9052,12 @@ body[data-nav="off"] .er { left: 0; }
   height: 0;
   margin-top: -4px;
   border: 4px solid transparent;
-  border-top-color: var(--text-3);
+  border-top-color: var(--accent);
   transition: transform .12s ease;
 }
 .sn-group.sn-toggle.sn-collapsed::before {
   border-top-color: transparent;
-  border-left-color: var(--text-3);
+  border-left-color: var(--accent);
   margin-top: -4px;
   margin-left: 1px;
 }

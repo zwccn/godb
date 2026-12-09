@@ -30,10 +30,29 @@
     if (id) { collapsed[id] = want; saveCollapse(); }
   }
 
+  // 一级菜单图标：内联 SVG + currentColor，颜色随文字走（主色），所有主题通用。
+  // 用固定 viewBox 的线性图标，不引字体/图片，避免多一套资源依赖。
+  const ICONS = {
+    db: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="3"/><path d="M4.5 5v14c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5"/><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"/></svg>',
+    site: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  };
+
   function item(label, opts) {
     const d = document.createElement('div');
     d.className = 'sn-item' + (opts.group ? ' sn-group' : '') + (opts.add ? ' sn-add' : '');
-    d.textContent = label;
+    if (opts.icon && ICONS[opts.icon]) {
+      const ico = document.createElement('span');
+      ico.className = 'sn-ico';
+      ico.innerHTML = ICONS[opts.icon];
+      d.appendChild(ico);
+      const txt = document.createElement('span');
+      txt.className = 'sn-label';
+      txt.textContent = label;
+      d.appendChild(txt);
+    } else {
+      d.textContent = label;
+    }
     d.dataset.id = opts.id || '';
     if (opts.title) d.title = opts.title;
     if (opts.run) d.addEventListener('click', opts.run);
@@ -61,7 +80,7 @@
        和「站点管理」并列在顶级反而像另一类东西。
        监控不展开子项 —— 页内已有五个页签，树里再列一遍等于两套导航。 */
     TREE.appendChild(item('数据库管理', {
-      id: 'db', group: true,
+      id: 'db', group: true, icon: 'db',
       title: '概览 · 工作台 · 监控 · 模型图',
     }));
     const dbSub = document.createElement('div');
@@ -78,7 +97,7 @@
 
     /* 站点管理：展开就是站点列表（站点是要频繁切的对象，多一层反而好找） */
     TREE.appendChild(item('站点管理', {
-      id: 'jsapp', group: true,
+      id: 'jsapp', group: true, icon: 'site',
       title: '站点、脚本与编辑',
     }));
     const sub = document.createElement('div');
@@ -97,7 +116,10 @@
        树里再列一遍就是同一份清单出现两次，而且站点一多，树会长得没法看。 */
     TREE.appendChild(sub);
 
-    TREE.appendChild(item('设置', { id: 'settings', run: () => window.openSettings && window.openSettings() }));
+    TREE.appendChild(item('设置', {
+      id: 'settings', icon: 'settings',
+      run: () => window.openSettings && window.openSettings(),
+    }));
 
     // 恢复上次的折叠状态：两组的 sub 现在都挂上了
     for (const head of TREE.querySelectorAll('.sn-group.sn-toggle')) {

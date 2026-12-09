@@ -4249,7 +4249,8 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
 
 /* 五组横排：连接 / 安全 / 性能 / 外观 / 数据。窄屏横向滚动，不换行、不折成两排。
    整屏铺满：正文/底栏/标题/tab 全部贴主区左右各 20px，不再限宽居中。
-   短内容分组（连接/安全/外观）的卡片纵向撑到内容区底部，宽屏上不再是一片空。
+   短内容分组（连接/安全/外观）的卡片按内容自然高度，不纵向撑满整页 ——
+   撑满会把三行表单悬在卡片正中，上下留大片空白。
    注意输入框仍有 max-width 上限（下面），卡片再宽也不会把一个 "8080" 拉成半米。 */
 .set-page {
   --set-gut: 20px;
@@ -4309,21 +4310,24 @@ html:is([data-theme="sky"], [data-theme="taro"], [data-theme="mint"]) .hs-fg {
   align-content: start;
   gap: 12px;
 }
-/* 短内容分组（连接/安全/外观）：导语固定自然高，卡片行吃掉整页剩余高度。
-   minmax(min-content,1fr) 保证内容多时不会被压扁，只会正常滚动。 */
+/* 短内容分组（连接/安全/外观）：卡片按内容自然高度，贴着导语排。
+   之前这里用 flex:1 + minmax(min-content,1fr) + justify-content:center，
+   让三行表单落进一张撑满整页的卡片正中，上下各空两三百像素，纯剩空白。
+   现在卡片只包住内容，剩余空间留给页面底色；内容一多仍然正常滚动，
+   不会被压扁（grid 行的 auto 就是内容高度）。 */
 .set-pane.set-pane-fill {
-  flex: 1 1 auto;
-  grid-template-rows: auto minmax(min-content, 1fr);
+  flex: 0 0 auto;
+  grid-template-rows: auto auto;
 }
 .set-pane.set-pane-fill > .set-card {
   display: flex;
   flex-direction: column;
 }
 .set-pane.set-pane-fill > .set-card > .set-card-body {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  justify-content: center; /* 表单组在卡片里垂直居中，上下留白均匀，不像堆在顶上 */
+  justify-content: flex-start; /* 内容贴着卡片标题，不悬在半空 */
 }
 .set-pane > .set-lead { grid-column: 1 / -1; margin: 0 0 2px; }
 /* 导语 / 警告：跨满整行，不占卡片的一格 */

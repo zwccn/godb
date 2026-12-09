@@ -7778,8 +7778,8 @@ function decorateSettingsPanes() {
       pane.replaceChildren(out);
       pane.dataset.decorated = '1';
       // 短内容分组（连接/外观）：只有一两张普通卡、没有跨行大块，
-      // 让它们纵向撑满内容区，宽屏上不再「上方一小条、下面全空」。
-      // 有 warn/CA/站点/统计这类跨行块的分组不撑，否则要把它们挤到滚动区外。
+      // 打上 set-pane-fill 让导语/卡片各自占一行，卡片按内容高度排布。
+      // 只标记这类分组，是为了不让有 warn/CA/站点/统计的页面套用同一套行规则。
       const cards = pane.querySelectorAll('.set-card');
       // set-lead 也会被标成 set-pane-wide（跨行但很矮），不算「大块」，否则连接/外观页永远不撑高
       const wide = pane.querySelector('.set-pane-wide:not(.set-lead), .set-stats, .set-sites');

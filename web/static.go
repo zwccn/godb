@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"html"
@@ -204,6 +205,64 @@ func (c *staticPathCache) check(absRoot, full string, st os.FileInfo) bool {
 	return safe
 }
 
+// staticBodyCache 缓存**小文件**的内容，命中后省掉 os.Open + 磁盘读。
+//
+// 为什么不缓存大文件：音视频动辄几十 MB，读进内存不划算，而且 ServeContent
+// 对大文件本来就是流式拷贝，读一遍到内存再写出去反而多一次拷贝。
+// 门槛取 64KB —— 网页里的 html/css/js/小图标 基本都在这个范围内。
+//
+// 失效沿用 staticPathCache 同一套：size/modtime 变了就重读，TTL 兜底文件被
+// 就地改写但 size/mtime 恰好没变的极端情况。返回的 []byte 只读、调用方不修改，
+// 可以安全地并发共享（ServeContent 只是从它 Read/Seek）。
+type staticBodyCache struct {
+	mu    sync.Mutex
+	files map[string]staticBodyEntry // key = 绝对路径 full
+}
+
+type staticBodyEntry struct {
+	at      time.Time
+	size    int64
+	modTime time.Time
+	data    []byte
+}
+
+const (
+	staticBodyMax    = 64 << 10 // 64KB
+	staticBodyTTL    = 3 * time.Second
+	staticBodyMaxCnt = 512 // 内容比路径校验占内存多，条目数压小一点
+)
+
+// get 命中返回内容；未命中或已失效返回 nil。st 必须是 full 的 os.Stat 结果。
+func (c *staticBodyCache) get(full string, st os.FileInfo) []byte {
+	c.mu.Lock()
+	e, ok := c.files[full]
+	c.mu.Unlock()
+	if ok && st.Size() <= staticBodyMax &&
+		time.Since(e.at) < staticBodyTTL &&
+		e.size == st.Size() && e.modTime.Equal(st.ModTime()) {
+		return e.data
+	}
+	return nil
+}
+
+// put 缓存一份内容（调用方保证 data 不再修改）。
+func (c *staticBodyCache) put(full string, st os.FileInfo, data []byte) {
+	if st.Size() > staticBodyMax {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.files == nil {
+		c.files = make(map[string]staticBodyEntry, 64)
+	}
+	if len(c.files) >= staticBodyMaxCnt {
+		c.files = make(map[string]staticBodyEntry, 64)
+	}
+	c.files[full] = staticBodyEntry{
+		at: time.Now(), size: st.Size(), modTime: st.ModTime(), data: data,
+	}
+}
+
 // handleStatic 处理 /wwwroot/*。
 //
 // 路径安全沿用 ResolveScript 的三层思路（原始串检查 → 规范化后仍在根内 →
@@ -273,6 +332,19 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Header().Set("Content-Type", contentTypeOf(full))
+	// no-cache 不是"不缓存"，是"用之前先问一句"：配合 ServeContent 的
+	// Last-Modified/If-Modified-Since，改完文件刷新就是新的，没改则只回 304。
+	w.Header().Set("Cache-Control", "no-cache")
+
+	// 小文件命中内存缓存：直接喂 bytes.Reader 给 ServeContent，省掉 os.Open+
+	// 磁盘读。ServeContent 接受 io.ReadSeeker，bytes.Reader 完整支持 Seek，
+	// 所以 Range(206)/HEAD/304 的语义和读文件时一模一样。
+	if data := s.staticBodies.get(full, st); data != nil {
+		http.ServeContent(w, r, filepath.Base(full), st.ModTime(), bytes.NewReader(data))
+		return
+	}
+
 	f, err := os.Open(full)
 	if err != nil {
 		http.NotFound(w, r)
@@ -280,10 +352,19 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	w.Header().Set("Content-Type", contentTypeOf(full))
-	// no-cache 不是"不缓存"，是"用之前先问一句"：配合 ServeContent 的
-	// Last-Modified/If-Modified-Since，改完文件刷新就是新的，没改则只回 304。
-	w.Header().Set("Cache-Control", "no-cache")
+	// 小文件：读进内存缓存，下次命中就不用再开文件。大文件保持原来的
+	// 文件流（ServeContent 对 *os.File 是流式拷贝，不额外占内存）。
+	if st.Size() <= staticBodyMax {
+		data, err := io.ReadAll(f)
+		if err == nil {
+			s.staticBodies.put(full, st, data)
+			http.ServeContent(w, r, filepath.Base(full), st.ModTime(), bytes.NewReader(data))
+			return
+		}
+		// 读失败回退到文件流，别让缓存问题变成 500
+		f.Seek(0, io.SeekStart)
+	}
+
 	// ServeContent 负责 Content-Length、Range（206）、HEAD 和 304
 	http.ServeContent(w, r, filepath.Base(full), st.ModTime(), f)
 }

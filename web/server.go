@@ -34,6 +34,10 @@ type Server struct {
 	// 零值可用（惰性初始化），手搓的 &Server{} 测试实例也能直接跑。
 	staticCache staticPathCache
 
+	// staticBodies 缓存小静态文件的内容（<64KB），命中后连 os.Open 都省掉。
+	// 用 size/modtime + TTL 失效，和 staticCache 同一套判定；零值可用。
+	staticBodies staticBodyCache
+
 	// Config 与 Net 只在「带配置文件启动」时非 nil；
 	// 单元测试里直接 New(d) 即可，设置页会返回 501。
 	Config *config.Store

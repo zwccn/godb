@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -265,6 +266,92 @@ func TestResponseFileErrors(t *testing.T) {
 	rr = runApp(t, s, "GET", "/app/gone", "", nil)
 	if rr.Code != 500 || !strings.Contains(rr.Body.String(), "找不到") {
 		t.Errorf("不存在响应 %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// 小文件内容缓存：命中返回缓存内容，文件改动后失效返回新内容，
+// 且 Range 经过 bytes.Reader 仍正确（这是改用内存发送最关键不能破的语义）。
+func TestStaticBodyCache(t *testing.T) {
+	s, root := staticServer(t)
+	full := filepath.Join(root, "cached.txt")
+	if err := os.WriteFile(full, []byte("hello-cache-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st1, _ := os.Stat(full)
+
+	// 第一次：未命中，读文件并缓存
+	rr := runApp(t, s, "GET", "/wwwroot/cached.txt", "", nil)
+	if rr.Code != 200 || rr.Body.String() != "hello-cache-v1" {
+		t.Fatalf("首次响应 %d %q", rr.Code, rr.Body.String())
+	}
+	if got := s.staticBodies.get(full, st1); string(got) != "hello-cache-v1" {
+		t.Fatalf("首次后应有缓存，实际 %q", got)
+	}
+
+	// 命中：直接篡改缓存里的内容，再请求应返回被篡改的（证明走的是缓存）
+	s.staticBodies.mu.Lock()
+	e := s.staticBodies.files[full]
+	e.data = []byte("from-memory")
+	s.staticBodies.files[full] = e
+	s.staticBodies.mu.Unlock()
+	rr = runApp(t, s, "GET", "/wwwroot/cached.txt", "", nil)
+	if rr.Body.String() != "from-memory" {
+		t.Errorf("命中缓存应返回被篡改内容，实际 %q", rr.Body.String())
+	}
+
+	// 失效：改文件内容（modtime 变化），应重新读盘、返回新内容
+	time.Sleep(5 * time.Millisecond) // 确保 modtime 变化（Windows 精度）
+	if err := os.WriteFile(full, []byte("hello-cache-v2-longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rr = runApp(t, s, "GET", "/wwwroot/cached.txt", "", nil)
+	if rr.Body.String() != "hello-cache-v2-longer" {
+		t.Errorf("文件改动后应失效重读，实际 %q", rr.Body.String())
+	}
+
+	// Range 走 bytes.Reader 仍要正确
+	req := httptest.NewRequest("GET", "/wwwroot/cached.txt", nil)
+	req.Header.Set("Range", "bytes=0-4")
+	rr = httptest.NewRecorder()
+	s.Routes().ServeHTTP(rr, req)
+	if rr.Code != 206 || rr.Body.String() != "hello" {
+		t.Errorf("缓存命中时 Range 应返回 206/hello，实际 %d %q", rr.Code, rr.Body.String())
+	}
+
+	// 大文件不缓存
+	big := filepath.Join(root, "big.bin")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("x"), staticBodyMax+100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runApp(t, s, "GET", "/wwwroot/big.bin", "", nil)
+	bst, _ := os.Stat(big)
+	if got := s.staticBodies.get(big, bst); got != nil {
+		t.Error("超过 64KB 的文件不应被缓存")
+	}
+}
+
+// 内容缓存并发读同一批文件：线程安全（-race 下也能过）。
+func TestStaticBodyCacheConcurrent(t *testing.T) {
+	s, root := staticServer(t)
+	for i := 0; i < 8; i++ {
+		writeFile(t, root, "f"+string(rune('a'+i))+".txt", string(rune('A'+i)))
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				runApp(t, s, "GET", "/wwwroot/f"+string(rune('a'+i))+".txt", "", nil)
+			}
+		}(i)
+	}
+	wg.Wait()
+	s.staticBodies.mu.Lock()
+	n := len(s.staticBodies.files)
+	s.staticBodies.mu.Unlock()
+	if n != 8 {
+		t.Errorf("并发请求后应有 8 条缓存，实际 %d", n)
 	}
 }
 

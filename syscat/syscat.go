@@ -53,7 +53,7 @@ const DatabaseName = DefaultDatabaseName
 const (
 	ServerVersion    = "10.0"
 	ServerVersionNum = "100000"
-	GodbVersion      = "0.4.0"
+	GodbVersion      = "0.5.0"
 )
 
 // ServerVersionLine 是 version() 的返回值。

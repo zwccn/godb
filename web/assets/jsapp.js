@@ -1204,10 +1204,18 @@ function renderSiteHome(body, d) {
   const fIn = document.createElement('input');
   fIn.type = 'checkbox';
   fIn.checked = !!cur.forceHttps;
-  if (!cur.httpsPort) {
-    fIn.disabled = true;
-    fIn.title = '要先填一个 HTTPS 端口，否则没有可跳转的目标';
-  }
+  /* 端口一改就重算禁用状态：从 0 改成有效值时应立刻能勾，不必先保存一轮再回来
+     （否则要点「保存」→ 卡片重绘 → 才能勾选 → 再保存一次）。改成 0 时把勾去掉，
+     免得留一个勾着却用不了的框。 */
+  const syncForceEnable = () => {
+    const p = parseInt(hpIn.value, 10);
+    const ok = !isNaN(p) && p > 0 && p <= 65535;
+    fIn.disabled = !ok;
+    fIn.title = ok ? '' : '要先填一个 HTTPS 端口，否则没有可跳转的目标';
+    if (!ok) fIn.checked = false;
+  };
+  syncForceEnable();
+  hpIn.addEventListener('input', syncForceEnable);
   fLab.appendChild(fIn);
   fLab.appendChild(el('span', '', '强制 HTTPS（HTTP 请求跳转到 HTTPS）'));
   forceRow.appendChild(fLab);

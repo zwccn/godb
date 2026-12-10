@@ -205,6 +205,19 @@ func (s *Server) newDBLink(name string, d *db.DB, holder *lazySession, in *gojs.
 		return gojs.Number(res.Affected), nil
 	}))
 
+	// ensure 把"模型即表"的声明对象同步成真实表结构（见 dbensure.go）。
+	// 默认只预览；{apply:true} 才执行。执行走同一个 run，会话/事务状态一致。
+	// DDL 必须在事务外，这里显式挡一下，避免有人在 begin() 之后调它。
+	obj.Set("ensure", gojs.NewNative("ensure", func(args []gojs.Value) (gojs.Value, error) {
+		if tx.open {
+			return gojs.Null, fmt.Errorf("db.ensure 不能在事务里调用（DDL 不支持事务），请先 commit/rollback")
+		}
+		return s.runEnsure(d, func(sqlText string) error {
+			_, e := run(sqlText)
+			return e
+		}, args)
+	}))
+
 	// try 返回 [结果, 错误]，**不抛异常**。
 	//
 	// 这是 gojs 没有 try/catch 之后唯一的错误处理形态：写操作失败是业务事件

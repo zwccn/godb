@@ -495,6 +495,7 @@ Response.Write("id,name\n1,张三\n");
 | `db.try(sql, ...params)` | `[结果, 错误]` | 不抛错，用返回值判断 |
 | `db.from(table)` | 构造器 | 链式查询，见 §4.3.1；条件也可以写成 lambda，见 §4.3.2（已实现） |
 | `db.table.表名` | 构造器 | 和 `db.from` 等价，只是表名直接当属性（见 §4.3.1） |
+| `db.ensure(model, opts)` | 计划对象 | **模型即表**：把「表名 → 列定义」对象同步成真实表，见 §4.3.3 |
 | `db.name` | 字符串 | 当前连的是哪个库（多库脚本写日志/回显用） |
 | `db.dbs` | 对象 | 库名枚举（`db.dbs.blog` → `"blog"`），见 §4.5 |
 | `db.use(库名)` | db 句柄 | 临时取另一个库的句柄，见 §4.5 |
@@ -854,6 +855,64 @@ Count / Any / First / Select / LeftJoin / ToList` 有（没有 `WhereIf`，用 `
 `GroupBy / Having / 子查询 / Union /
 Include 导航属性 / 仓储 / 分表 / 读写分离` 都没有 —— 那些写 SQL 更清楚。
 增删改继续用 §4.4 的对象式，不另做链式。
+
+### 4.3.3 模型即表：`db.ensure`
+
+不用写 `CREATE TABLE`，直接在脚本里描述"表名 → 列"，让 godb 帮你把库对齐。
+这适合新项目起步、或每次部署要保证表结构存在 —— 幂等，重复执行没有副作用。
+
+```js
+// 一个表就是一个对象：键是列名，值是 {type, primary?, required?}。
+const model = {
+    user: {
+        id:   {type: serial, primary: true},       // serial = 自增主键
+        name: {type: text, required: true},        // required = NOT NULL
+        age:  {type: int}
+    },
+    dept: {
+        id:   {type: serial, primary: true},
+        name: {type: "varchar(64)", required: true} // 带参数的类型写成字符串
+    }
+};
+
+const plan = db.ensure(model);        // 默认「只预览」，不改库
+Response.Json(plan.actions);          // [{kind:"create_table", table:"user", sql:"..."}, ...]
+
+db.ensure(model, {apply: true});      // 确认无误后，真正执行
+```
+
+**先预览、后执行**是默认行为：不传第二参就只返回计划（`plan.applied === false`），
+绝不写库。`plan.actions` 每项有 `kind`（`create_table` / `add_column` / `alter_type` /
+`drop_column` / `drop_table`）、`table`、`column`、`sql`，看清楚再 `apply: true`。
+
+**类型名**贴引擎现有写法，下面是常用的无参类型（可以直接裸写，它们是全局常量）：
+
+| 裸写 | 含义 | 裸写 | 含义 |
+|---|---|---|---|
+| `int` / `integer` | 整数 | `text` | 变长文本 |
+| `bigint` / `smallint` | 大/小整数 | `bool` / `boolean` | 布尔 |
+| `serial` / `bigserial` | 自增整数（必须配 `primary: true`） | `numeric` / `decimal` | 精确小数 |
+| `real` / `double` | 浮点 | `timestamp` / `date` / `time` | 时间 |
+| `uuid` / `json` / `jsonb` / `bytea` | 其他 | | |
+
+带参数的类型（`"varchar(64)"`、`"numeric(10,2)"`）用字符串写。
+
+**同步边界（重要）**，避免一次调用删掉不该删的东西：
+
+| 选项 | 建表 | 加列 | 改类型 | 删列 | 删未声明的表 |
+|---|---|---|---|---|---|
+| 默认 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| `{sync: true}` | ✅ | ✅ | ✅ | ✅（只删声明过的表里多出的列） | ✅（删库里没声明的表） |
+
+默认只管"声明里写出来的东西"：库里没提到的表和列**一律不动**。因为你通常是
+`db.ensure({user:...})` 一次只管一张表，若按整库对齐就会把其余表删光 —— 所以要删必须显式 `sync:true`。
+即使 `sync:true`，删表也会进 `.trash` 备份目录，可恢复。
+
+**主键 / 自增不能改**：引擎不支持用 `ALTER` 修改主键。如果声明里把某列的主键属性和
+库里现状对不上，`plan.blocked` 会给出一条带重建 DDL 的说明，此时**任何变更都不执行**
+（包括本来能执行的加列），免得库停在半更新状态。按提示备份数据、手工重建后再 `ensure`。
+
+`db.ensure` 不能在事务里调用（DDL 不支持事务）：先 `commit`/`rollback` 再执行。
 
 ### 4.4 对象式增删改
 
@@ -2129,6 +2188,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.25 | 2026-12-10 | §4.3.3 新增「模型即表」`db.ensure(model, opts)`：在脚本里写「表名 → 列定义」对象（`{type, primary, required}`）自动建表/加列/改类型，默认只预览不写库、`{apply:true}` 执行；`{sync:true}` 才删多余的列/表（删表进 `.trash`）。主键/自增变更不自动做，给重建 SQL 且整体拒绝执行。注入类型常量让 `{type: text}` 可裸写；d.ts 加 `GojsEnsureModel`/`GojsEnsurePlan` 与类型常量、补全表同步，含单测与端到端验证 |
 | v1.24 | 2026-12-10 | §4.13 新增「一个端口 + Host 分流」：多个站点共用一个端口时，主站点端口按 Host 头把请求转给目标站点，没匹配/IP 直连回落主站点；复用 `hosts` 字段（一字段两用：证书 SAN + 分流），同一域名不许配给两个站点；只在主站点端口分流，副站点端口不变。配套：设置页「域名 / Host 分流」输入框、`Request.FilesOf` 前的上传多文件支持见 v1.23 |
 | v1.23 | 2026-12-10 | §4.1 / §4.1.1 新增 `Request.FilesOf(name)`：同名字段传多个文件时返回全部文件数组（顺序即上传顺序，没有是 `[]`）；`File(name)` / `Files[name]` 仍取第一个，老脚本零改动。d.ts、补全表同步 |
 | v1.22 | 2026-12-10 | §4.3.2 放开三表以上 JOIN：写法对齐 FreeSql——`from` 列全部表、N−1 次 `leftJoin((a,b,c)=>…)` 每次给一个 on；`toList()` 按真实表名分组、右表整行空给 `null`；最多 8 张表。两表写法完全兼容。构造器 `qb` 由「table+second」泛化为表数组、on 条件与别名/列/类型都按表存；lambda 上下文扩到全参。§4.9 类型覆盖补三表 `GojsJoinQuery3`（toList 按三表名字面量分组）与四表以上宽松 `GojsJoinQueryN`；d.ts 的 `from` 加三表重载、`GojsDB`/`GojsTx` 同步；补全的 lambda 参数表与 `db.from("a","b","c")` 表名提取扩到 N 个，后端 `chainTables` 同步 |

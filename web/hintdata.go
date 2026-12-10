@@ -73,6 +73,7 @@ var jsHintGlobals = []hintGlobal{
 			{Name: "query", Sig: "(sql, ...params)"},
 			{Name: "one", Sig: "(sql, ...params)"},
 			{Name: "exec", Sig: "(sql, ...params)"},
+			{Name: "ensure", Sig: "(model, {apply,sync}) · 模型即表"},
 			{Name: "try", Sig: "(sql, ...params)"},
 			{Name: "insert", Sig: "(table, row)"},
 			{Name: "insertMany", Sig: "(table, rows)"},

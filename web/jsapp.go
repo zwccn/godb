@@ -235,6 +235,12 @@ func (s *Server) runScript(w http.ResponseWriter, r *http.Request, webRoot, scri
 	})
 	in.Globals().Set("type", typeFn)
 	in.Globals().Set("as", asFn)
+	// 类型常量：让 db.ensure 里能写 {type: text} 而非非得 {type: "text"}。
+	// 值是字符串本身，parseEnsureModels 只认字符串，两条路汇到一处。
+	// 只注入引擎认得的类型名；带参数的（varchar(64)）仍写字符串。
+	for _, tn := range ensureTypeConstants {
+		in.Globals().Set(tn, gojs.String(tn))
+	}
 	in.SetFetch(s.fetchPolicy())
 
 	// console 输出进服务端日志，带脚本名和行号 —— 不回给客户端，

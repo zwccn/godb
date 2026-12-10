@@ -197,7 +197,49 @@ interface GojsTx<S = GojsSchema> {
  * 库句柄。S 是「表名 → 行类型」映射：默认 GojsSchema（当前库），
  * 换库时 use("别的库") / db.<别名> 会给出那个库的 S，行类型跟着变。
  */
+/**
+ * db.ensure 的"模型即表"声明：表名 → 列定义。
+ * type 用下面的类型常量（text/int/...）或字符串（带参数的 "varchar(64)"）；
+ * primary 标主键（隐含非空），required 标非空。
+ */
+interface GojsEnsureModel {
+    [table: string]: {
+        [column: string]: {
+            type: GojsEnsureType | string;
+            primary?: boolean;
+            required?: boolean;
+        };
+    };
+}
+/** db.ensure 返回的执行计划：先预览、确认后 apply */
+interface GojsEnsurePlan {
+    /** 当前库名 */
+    database: string;
+    /** 是否已执行（apply:true） */
+    applied: boolean;
+    /** 动作条数 */
+    count: number;
+    /** 变更动作；每项含 kind(table/add_column/alter_type/drop_column/drop_table)、table、column、sql */
+    actions: Array<{ kind: string; table: string; column: string; sql: string; message: string }>;
+    /** 需要手工处理的阻断项（如主键变更），含重建 SQL */
+    blocked: Array<{ kind: string; table: string; column: string; sql: string; message: string }>;
+}
+
 interface GojsDB<S = GojsSchema> {
+    /**
+     * 模型即表：把"表名 → 列定义"的对象同步成真实表结构。
+     *
+     *     const model = {
+     *       user: { id: {type: int, primary: true}, name: {type: text, required: true} }
+     *     };
+     *     db.ensure(model);                        // 只预览，返回计划
+     *     db.ensure(model, {apply: true});         // 执行建表/加列/改类型
+     *     db.ensure(model, {apply: true, sync: true}); // 额外删多余的列和表（谨慎）
+     *
+     * 默认只建表/加列/改类型，不动没声明的列和表；主键变更会在 blocked 里
+     * 给出手工重建 SQL，不会自动执行。不能在事务里调用。
+     */
+    ensure(model: GojsEnsureModel, opts?: { apply?: boolean; sync?: boolean }): GojsEnsurePlan;
     /**
      * SQL 结果的类型推不出来（SQL 是字符串字面量，编辑器不会解析）：
      * 要列补全就显式给行类型 —— db.query<GojsSchema["employees"]>("...")。
@@ -546,6 +588,30 @@ declare function as(t: GojsType, v: any): any;
 
 declare const Request: GojsRequest;
 declare const Response: GojsResponse;
+/** db.ensure 的类型常量（无参数类型）；带参数的写字符串，如 "varchar(64)" */
+type GojsEnsureType = "int" | "integer" | "bigint" | "smallint" | "serial" | "bigserial" | "text" | "bool" | "boolean" | "real" | "double" | "numeric" | "decimal" | "timestamp" | "date" | "time" | "uuid" | "json" | "jsonb" | "bytea";
+/** 这些常量在运行时是值为自身名字的字符串，供 {type: text} 这种裸写 */
+declare const int: "int";
+declare const integer: "integer";
+declare const bigint: "bigint";
+declare const smallint: "smallint";
+declare const serial: "serial";
+declare const bigserial: "bigserial";
+declare const text: "text";
+declare const bool: "bool";
+declare const boolean: "boolean";
+declare const real: "real";
+declare const double: "double";
+declare const numeric: "numeric";
+declare const decimal: "decimal";
+declare const timestamp: "timestamp";
+declare const date: "date";
+declare const time: "time";
+declare const uuid: "uuid";
+declare const json: "json";
+declare const jsonb: "jsonb";
+declare const bytea: "bytea";
+
 /**
  * 当前库的句柄。db.js 里登记过的别名也能直接点出来：
  *

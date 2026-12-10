@@ -638,10 +638,20 @@ func (s *Store) RowCount(name string) int {
 func (s *Store) PageCount(name string) (data, idx int) {
 	key := cleanName(name)
 	s.loadMu.RLock()
-	defer s.loadMu.RUnlock()
-	if s.loaded[key] {
-		if td := s.Data[key]; td != nil && td.pages != nil {
-			return int(td.pages.pageCount()), td.IndexPages()
+	td := s.Data[key]
+	loaded := s.loaded[key]
+	s.loadMu.RUnlock()
+	if loaded && td != nil {
+		// 页文件会被首次挂载 / DDL / VACUUM FULL 整体换掉，读 pages 跟 pageMu 走。
+		// 这里不持有 loadMu（先放掉再拿 pageMu），避免 loadMu → pageMu 的嵌套。
+		td.pageMu.RLock()
+		has := td.pages != nil
+		if has {
+			data, idx = int(td.pages.pageCount()), td.IndexPages()
+		}
+		td.pageMu.RUnlock()
+		if has {
+			return data, idx
 		}
 	}
 	if s.Cat != nil {

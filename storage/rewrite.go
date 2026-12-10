@@ -136,7 +136,8 @@ func (s *Store) rewriteTableLocked(t *catalog.Table) (RewriteReport, error) {
 	td.closePages()
 	restore := func() {
 		// 失败时把表挂回原来的文件（内存里的行还在，重建目录即可）
-		if err := td.attachPages(s.Dir, td.id, t, s.Budget, s.idxGen[cleanName(t.Name)]); err == nil {
+		// 已在 lockPages() 之内，走 Locked 版（再拿一次锁会把自己锁死）。
+		if err := td.attachPagesLocked(s.Dir, td.id, t, s.Budget, s.idxGen[cleanName(t.Name)]); err == nil {
 			_ = td.pages.loadAll(func(int, []byte) error { return nil })
 		}
 	}
@@ -174,8 +175,8 @@ func (s *Store) rewriteTableLocked(t *catalog.Table) (RewriteReport, error) {
 
 	// 把内存里的表挂到新文件上：重开 → 只重建 RID 目录（不解码行）。
 	// 页号可能整页不同，所以 loadAll 必须走一遍；行本身（td.rows）不用动 ——
-	// RID 没变，内容也没变。
-	err = td.attachPages(s.Dir, td.id, t, s.Budget, s.idxGen[cleanName(t.Name)])
+	// RID 没变，内容也没变。这里仍在 lockPages() 之内，走 Locked 版。
+	err = td.attachPagesLocked(s.Dir, td.id, t, s.Budget, s.idxGen[cleanName(t.Name)])
 	if err == nil && td.pages != nil {
 		err = td.pages.loadAll(func(int, []byte) error { return nil })
 	}

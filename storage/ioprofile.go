@@ -108,16 +108,16 @@ type CheckpointProfile struct {
 // 索引页只能靠重建回收、大字段只有 VACUUM FULL 才回收。合成一个数字就看不见
 // 「该整理哪一块」了。
 type TableSize struct {
-	Name       string  `json:"name"`
-	Bytes      int64   `json:"bytes"`      // 堆页文件 t<ID>.dat
-	IndexBytes int64   `json:"indexBytes"` // 该表所有索引文件合计
-	LobBytes   int64   `json:"lobBytes"`   // 大字段文件 t<ID>.lob
+	Name       string `json:"name"`
+	Bytes      int64  `json:"bytes"`      // 堆页文件 t<ID>.dat
+	IndexBytes int64  `json:"indexBytes"` // 该表所有索引文件合计
+	LobBytes   int64  `json:"lobBytes"`   // 大字段文件 t<ID>.lob
 	// VecBytes 是该表所有向量列文件（t<ID>.c<列>.vec）合计。
 	// 向量不进堆页，所以这块钱既不体现在 Bytes 里、也不占页池预算 ——
 	// 不单列出来，一张纯向量表会显示成 0 字节。
-	VecBytes int64 `json:"vecBytes"`
-	VecCols  int   `json:"vecCols,omitempty"`
-	Rows     int   `json:"rows"` // 存活行数
+	VecBytes   int64   `json:"vecBytes"`
+	VecCols    int     `json:"vecCols,omitempty"`
+	Rows       int     `json:"rows"` // 存活行数
 	Pages      int     `json:"pages"`
 	IndexPages int     `json:"indexPages"`
 	FreeBytes  int64   `json:"freeBytes"` // 页里还能用的字节（按 64B 档位估算）
@@ -294,12 +294,12 @@ func (s *Store) FsyncProfile() FsyncProfile {
 //
 // 加锁分三段，**不嵌套**（顺序：loadMu → 放掉 → CommitMu → 放掉 → 没有任何锁）：
 //
-//	1. loadMu.RLock：读 s.Data / loaded / tableRows / tableFree / tableVac 这些 map，
-//	   顺手把已加载表的 *TableData 指针抄出来（map 读必须持锁，否则并发写会 panic）。
-//	2. CommitMu.Lock：只读第 1 步抄出来的那些 td 的 Live / pages —— 它们由提交、
-//	   VACUUM、重写在 CommitMu 下改，和 loadMu 不是一个锁。
-//	3. 无锁：os.Stat 各文件、算页数与密度。文件 IO 绝不能放在锁里（这套诊断的
-//	   基本原则），也不需要在锁里 —— 文件大小本来就和内存状态无关。
+//  1. loadMu.RLock：读 s.Data / loaded / tableRows / tableFree / tableVac 这些 map，
+//     顺手把已加载表的 *TableData 指针抄出来（map 读必须持锁，否则并发写会 panic）。
+//  2. CommitMu.Lock：只读第 1 步抄出来的那些 td 的 Live / pages —— 它们由提交、
+//     VACUUM、重写在 CommitMu 下改，和 loadMu 不是一个锁。
+//  3. 无锁：os.Stat 各文件、算页数与密度。文件 IO 绝不能放在锁里（这套诊断的
+//     基本原则），也不需要在锁里 —— 文件大小本来就和内存状态无关。
 //
 // 为什么第 2 步必须存在：以前这里只持 loadMu 就读 td.Live / td.pages.freeBytes()，
 // 而提交路径是「schema 读锁 + CommitMu」下 `td.Live++` 的。两个读锁互不排斥，于是
@@ -352,9 +352,14 @@ func (s *Store) TableSizes() []TableSize {
 				continue
 			}
 			snaps[i].rows = td.Live // 真实行数（槽位数组可能带空槽，不能数长度）
+			// 页文件会被 attachPages / VACUUM FULL 整体换掉。CommitMu 拦得住提交，
+			// 拦不住「首次挂载」（engine.go 的 loadTable 路径），所以还要 pageMu。
+			// 锁序 CommitMu → pageMu 与全局约定一致（SchemaMu → CommitMu → loadMu → pageMu）。
+			td.pageMu.RLock()
 			if td.pages != nil {
 				snaps[i].free = td.pages.freeBytes()
 			}
+			td.pageMu.RUnlock()
 		}
 		s.CommitMu.Unlock()
 	}
@@ -387,8 +392,14 @@ func (s *Store) TableSizes() []TableSize {
 		loadedNow := snaps[i].td != nil
 		ts.Rows = snaps[i].rows
 		ts.FreeBytes = snaps[i].free
-		if loadedNow && snaps[i].td.pages != nil {
-			ts.Pages = int(snaps[i].td.pages.pageCount())
+		if loadedNow {
+			// 这一段是**无锁**区（文件 IO 不能放锁里），所以读 pages 必须自己拿 pageMu ——
+			// 以前这里裸读，正是 attachPages 的竞争对象之一。
+			snaps[i].td.pageMu.RLock()
+			if snaps[i].td.pages != nil {
+				ts.Pages = int(snaps[i].td.pages.pageCount())
+			}
+			snaps[i].td.pageMu.RUnlock()
 		}
 		// 未加载的表按文件大小算页数：meta 里的 pages 只在「这张表被写过」的那轮
 		// 落盘更新，一直干净的表会永远报旧值（VACUUM FULL 换过文件尤其明显）。
@@ -439,9 +450,9 @@ type SpaceProfile struct {
 	WalBytes int64 `json:"walBytes"`
 	Pages    int   `json:"pages"`
 	// VecCols / VecPages 是向量列数与折算页数（按 8KB/页 折算，好和页数放一起看）。
-	VecCols    int `json:"vecCols"`
-	VecPages   int `json:"vecPages"`
-	IndexPages int `json:"indexPages"`
+	VecCols    int   `json:"vecCols"`
+	VecPages   int   `json:"vecPages"`
+	IndexPages int   `json:"indexPages"`
 	FreeBytes  int64 `json:"freeBytes"` // 已知表里可复用的空闲字节
 	// FillPages 是「算得出密度的那些表的页数」：刚升级、还没落过盘的表没记空闲，
 	// 把它们按 0 空闲算进分母会把全库密度虚报高。

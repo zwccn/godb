@@ -52,14 +52,30 @@ func (s *Store) tickAutoVacuum() {
 // tablesNeedingVacuum 挑出「值得整理一张」的表。只看已经在内存里的表：
 // 没加载的表说明一直没人读它，不着急。
 func (s *Store) tablesNeedingVacuum() []string {
+	// 两段：先在 loadMu 下收集表的指针，放开之后再逐表读页。
+	//
+	// 为什么不边遍历边读 td.pages：那样是 loadMu → pageMu 的嵌套，而所有
+	// 「换页文件」的路径（attachPages / VACUUM FULL）都是 pageMu 写锁**先在**、
+	// 它们内部还要用 loadMu —— 一嵌套就有 ABBA 死锁的形状。ioprofile.go 里
+	// 统计页池时也是先放 loadMu 再逐表拿 pageMu，跟这里保持同一种写法。
 	s.loadMu.RLock()
-	defer s.loadMu.RUnlock()
-	var out []string
+	tables := make([]*TableData, 0, len(s.Data))
 	for key, td := range s.Data {
-		if !s.loaded[key] || td == nil || td.pages == nil {
-			continue
+		if s.loaded[key] && td != nil {
+			tables = append(tables, td)
 		}
-		if td.pages.needsVacuum() {
+	}
+	s.loadMu.RUnlock()
+
+	var out []string
+	for _, td := range tables {
+		// td.pages 会被首次挂载 / DDL / VACUUM FULL 整体换掉，读它得跟着 pageMu 走 ——
+		// 以前这里裸读，race 检测器报的正是「attachPages 写 vs 这里读」：
+		// 极窄窗口下后台会拿到半挂载的页表，接着翻开页文件指针，进程直接没了。
+		td.pageMu.RLock()
+		need := td.pages != nil && td.pages.needsVacuum()
+		td.pageMu.RUnlock()
+		if need {
 			out = append(out, td.Name)
 		}
 	}

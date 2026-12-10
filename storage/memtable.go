@@ -105,7 +105,18 @@ func newTableData(name string) *TableData {
 //
 // t 是 catalog 里的表定义：从页里换入行时要靠它对齐列与类型。
 // budget 是**全库共享**的页框预算（nil = 不参与预算，固定小池）。
+// 锁：换页文件要改 td.pages / td.tbl 一组字段，而**别的 goroutine 无时无刻不在读**
+// （rowAt 取行、tablesNeedingVacuum 巡检、IndexProfile 统计）。所以写入必须自持
+// pageMu 写锁；已经拿着锁的调用方（rewrite.go 在 lockPages() 之后换文件）走
+// attachPagesLocked，否则自己把自己锁死。
 func (td *TableData) attachPages(dir string, id int64, t *catalog.Table, budget *memBudget, idxGen map[string]int64) error {
+	td.pageMu.Lock()
+	defer td.pageMu.Unlock()
+	return td.attachPagesLocked(dir, id, t, budget, idxGen)
+}
+
+// attachPagesLocked 是 attachPages 的函数体：**调用方必须已持 pageMu 写锁**。
+func (td *TableData) attachPagesLocked(dir string, id int64, t *catalog.Table, budget *memBudget, idxGen map[string]int64) error {
 	if t != nil {
 		td.tbl = t
 	}
@@ -243,10 +254,13 @@ func (td *TableData) rowAt(slot int) (types.Row, bool) {
 	if slot < len(td.gone) && td.gone[slot] {
 		return nil, false
 	}
+	td.pageMu.RLock()
+	// 这两个字段都在 pageMu 下写（attachPages 换页文件时会一起换掉），
+	// 判空也得在锁里做，否则就是「写 td.pages 的同时读它」。
 	if td.pages == nil || td.tbl == nil {
+		td.pageMu.RUnlock()
 		return nil, false
 	}
-	td.pageMu.RLock()
 	// 顺序扫描时一次性把整页的行解出来：否则每一行都要「取页 → 加锁 → 查表 →
 	// 拷元组」走一遍（20 万行扫描里这一项比读页本身还贵）。
 	if page, seq := td.pages.seqRead(slot); seq {
@@ -257,11 +271,12 @@ func (td *TableData) rowAt(slot int) (types.Row, bool) {
 		}
 	}
 	tuple, ok := td.pages.get(slot)
+	tbl := td.tbl // 抄一份：解码在锁外，用的是统一时刻的表定义
 	td.pageMu.RUnlock()
 	if !ok {
 		return nil, false
 	}
-	row, rep, err := td.pages.decodeRowTuple(tuple, td.tbl)
+	row, rep, err := td.pages.decodeRowTuple(tuple, tbl)
 	if err != nil {
 		return nil, false
 	}

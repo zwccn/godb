@@ -1188,13 +1188,15 @@ function renderSiteHome(body, d) {
   const fSrc = el('label', 'jsa-field jsa-field-stacked');
   fSrc.appendChild(el('span', 'jsa-field-k', '证书来源')); fSrc.appendChild(srcIn);
   const fHost = el('label', 'jsa-field jsa-field-stacked');
-  fHost.appendChild(el('span', 'jsa-field-k', '证书域名 SAN')); fHost.appendChild(hostIn);
+  fHost.appendChild(el('span', 'jsa-field-k', '域名 / Host 分流')); fHost.appendChild(hostIn);
+  hostIn.title = '这个站点的域名，一字段两用：既是 HTTPS 证书 SAN，也是主站点端口按 Host 头分流的依据'
+    + '（例如填 blog.example.com，访问该域名就进这个站点）。多个用逗号隔开；留空则不参与分流。';
   hostIn.classList.add('jsa-field-wide');
   const httpsFields = el('div', 'jsa-fields');
   httpsFields.appendChild(fPort); httpsFields.appendChild(fSrc); httpsFields.appendChild(fHost);
   cHttps.appendChild(httpsFields);
 
-  const saveHttps = el('button', 'btn btn-sm', '保存 HTTPS');
+  const saveHttps = el('button', 'btn btn-sm', '保存域名 / HTTPS');
   saveHttps.type = 'button';
   saveHttps.addEventListener('click', async () => {
     const p = parseInt(hpIn.value, 10);
@@ -1206,7 +1208,7 @@ function renderSiteHome(body, d) {
         + '&hosts=' + encodeURIComponent(hostIn.value.replace(/[，、]/g, ',')));
       const dd = await res.json().catch(() => ({}));
       if (dd.error) { toast(dd.error, true); saveHttps.disabled = false; return; }
-      toast(p ? 'HTTPS 端口已设为 ' + p : 'HTTPS 已关闭');
+      toast('域名与 HTTPS 设置已保存' + (p ? '（HTTPS 端口 ' + p + '）' : '（HTTPS 关闭）'));
       await refresh();
     } catch (e) { toast('保存失败：' + e.message, true); saveHttps.disabled = false; }
   });

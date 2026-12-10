@@ -60,10 +60,17 @@ interface GojsRequest {
     readonly Form: { [name: string]: string };
     /** 取一个 cookie；没有返回 null */
     Cookie(name: string): string | null;
-    /** 上传的文件：字段名 → 文件对象；没有就是空对象 */
+    /** 上传的文件：字段名 → **第一个**文件对象；没有就是空对象。同名字段多个时用 FilesOf */
     readonly Files: { [name: string]: GojsUpload };
-    /** 取一个上传的文件；没有返回 null */
+    /** 取一个字段的第一个上传文件；没有返回 null（多个请用 FilesOf） */
     File(name: string): GojsUpload | null;
+    /**
+     * 取一个字段的**全部**上传文件（同名字段传多个时），按上传顺序；没有返回空数组。
+     *
+     *     const photos = Request.FilesOf("photos");
+     *     photos.forEach((f) => f.save("wwwroot/uploads/" + f.filename));
+     */
+    FilesOf(name: string): GojsUpload[];
 }
 
 /**

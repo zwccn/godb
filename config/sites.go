@@ -178,25 +178,27 @@ func (c *Config) normalizeSites() {
 			if s.CertSource == "" {
 				s.CertSource = "ca"
 			}
-			// hosts 去空白、去重；签发证书时用这份名单做 SAN。
-			hosts := make([]string, 0, len(s.Hosts))
-			seen := map[string]bool{}
-			for _, h := range s.Hosts {
-				h = strings.ToLower(strings.TrimSpace(h))
-				if h == "" || seen[h] {
-					continue
-				}
-				seen[h] = true
-				hosts = append(hosts, h)
-			}
-			s.Hosts = hosts
 		} else {
-			// 关掉 HTTPS 时把这些字段清掉：留着就是"配置里开着、实际不生效"
+			// 关掉 HTTPS 时把纯 HTTPS 字段清掉：留着就是"配置里开着、实际不生效"
 			// 的死配置，下次重新开启还会拿旧证书 surprises 用户。
+			// **Hosts 不清** —— 它现在一字段两用：既是证书 SAN，也是
+			// 主站点端口上按 Host 头分流的依据（不开 HTTPS 也要能分流）。
 			s.HTTPSPort = 0
 			s.CertSource = ""
-			s.Hosts = nil
 		}
+		// hosts 去空白、去重、转小写，和 HTTPS 开关无关（分流也要用）。
+		// 签发证书时这份名单当 SAN，Host 分流时当匹配键，两边口径必须一致。
+		hosts := make([]string, 0, len(s.Hosts))
+		seen := map[string]bool{}
+		for _, h := range s.Hosts {
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h == "" || seen[h] {
+				continue
+			}
+			seen[h] = true
+			hosts = append(hosts, h)
+		}
+		s.Hosts = hosts
 	}
 	if strings.TrimSpace(c.MainSite) == "" {
 		c.MainSite = DefaultSiteName
@@ -227,6 +229,8 @@ func (c *Config) validateSites() error {
 	byPort := map[int]string{}
 	byName := map[string]bool{}
 	byDir := map[string]string{}
+	// host 分流：同一个 Host 配到两个站点就没法判归谁，直接拦住。
+	byHost := map[string]string{}
 	// HTTPS 端口单独占一套：HTTP 和 HTTPS 是两个 listener，端口已经很少，
 	// 撞上之后先绑的那个赢，另一个静默失败最难排查。
 	byHTTPSPort := map[int]string{}
@@ -238,6 +242,17 @@ func (c *Config) validateSites() error {
 			return fmt.Errorf("站点名重复：%s", s.Name)
 		}
 		byName[s.Name] = true
+
+		// hosts 现在一字段两用（证书 SAN + Host 分流），合法性校验不挂在 HTTPS 开关下。
+		for _, h := range s.Hosts {
+			if strings.ContainsAny(h, " \t\r\n/\\") {
+				return fmt.Errorf("站点 %s 的域名 %q 不合法（不能含空白或路径分隔符）", s.Name, h)
+			}
+			if other, dup := byHost[h]; dup {
+				return fmt.Errorf("域名 %s 同时配在站点 %s 和 %s 上：一个 Host 只能归一个站点", h, other, s.Name)
+			}
+			byHost[h] = s.Name
+		}
 
 		if err := checkSiteDir(s.Dir); err != nil {
 			return fmt.Errorf("站点 %s 的内容目录：%w", s.Name, err)
@@ -282,11 +297,6 @@ func (c *Config) validateSites() error {
 			if s.CertSource != "ca" && s.CertSource != "custom" {
 				return fmt.Errorf("站点 %s 的证书来源只能是 ca（系统根证书签发）或 custom（自有证书），当前是 %q",
 					s.Name, s.CertSource)
-			}
-			for _, h := range s.Hosts {
-				if strings.ContainsAny(h, " \t\r\n/\\") {
-					return fmt.Errorf("站点 %s 的证书域名 %q 不合法（不能含空白或路径分隔符）", s.Name, h)
-				}
 			}
 		}
 		// 库配置（dbs/defaultDB）已从 config.json 搬到各站点的 db.js，

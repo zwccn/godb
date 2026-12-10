@@ -240,10 +240,25 @@ func (s *Server) Handler() http.Handler {
 }
 
 // HandlerForSite 返回某个站点该用的 handler（主站点带控制台，其余只有接口与静态）。
+//
+//   - 主站点：额外套一层 Host 分发 —— 多个站点共用一个端口时，按 Host 头把
+//     请求转给目标站点（没匹配/IP 直连仍走主站点控制台）。这是"主站点端口兼作
+//     入口"的落点；副站点端口仍是一端口一站点，不做分发。
+//   - 副站点：siteHandlerFor 的纯 handler，不做分发（避免 Host 命中后再递归）。
 func (s *Server) HandlerForSite(site string) http.Handler {
 	if site == "" {
 		site = s.mainSiteName()
 	}
+	pure := s.siteHandlerFor(site)
+	if !strings.EqualFold(site, s.mainSiteName()) {
+		return pure
+	}
+	// 主站点入口：Host 命中别的站点时转给它；siteHandlerFor 是纯 handler，不会递归。
+	return s.withHostDispatch(pure, s.siteHandlerFor)
+}
+
+// siteHandlerFor 构造某个站点的纯 handler（不含 Host 分发），给分发器转调用方用。
+func (s *Server) siteHandlerFor(site string) http.Handler {
 	var h http.Handler
 	if strings.EqualFold(site, s.mainSiteName()) {
 		h = s.withAuth(s.mainRoutes())

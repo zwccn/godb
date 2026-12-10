@@ -102,10 +102,14 @@ func TestHTTPSNormalize(t *testing.T) {
 		t.Errorf("HTTPS 辅助方法不对：%+v", s)
 	}
 
-	// 关掉 HTTPS 后字段要清干净，不留死配置
+	// 关掉 HTTPS 后，纯 HTTPS 字段要清干净；Hosts 一字段两用（证书 SAN + Host
+	// 分流），关 HTTPS 也要保留，否则不开 HTTPS 的站点就没法按域名分流了。
 	c.Sites[0].HTTPSPort = 0
 	c.Normalize()
-	if c.Sites[0].CertSource != "" || len(c.Sites[0].Hosts) != 0 {
-		t.Errorf("关闭 HTTPS 后残留配置：%+v", c.Sites[0])
+	if c.Sites[0].CertSource != "" {
+		t.Errorf("关闭 HTTPS 后 certSource 应清空：%+v", c.Sites[0])
+	}
+	if len(c.Sites[0].Hosts) != 2 || c.Sites[0].Hosts[0] != "a.com" {
+		t.Errorf("关闭 HTTPS 后 Hosts 应保留（Host 分流要用）：%+v", c.Sites[0].Hosts)
 	}
 }

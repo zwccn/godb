@@ -45,6 +45,22 @@ func multipartBody(field, filename, ctype, content, textName, textValue string) 
 	return strings.Join(parts, "\r\n")
 }
 
+// multipartFiles 拼一个 multipart 请求体：同一个字段名可带多个文件。
+func multipartFiles(field string, files [][2]string) string {
+	parts := []string{}
+	for _, f := range files {
+		parts = append(parts,
+			"--BOUNDARY",
+			`Content-Disposition: form-data; name="`+field+`"; filename="`+f[0]+`"`,
+			"Content-Type: application/octet-stream",
+			"",
+			f[1],
+		)
+	}
+	parts = append(parts, "--BOUNDARY--", "")
+	return strings.Join(parts, "\r\n")
+}
+
 func uploadServer(t *testing.T) (*Server, string, string) {
 	t.Helper()
 	s, root := jsAppServer(t)
@@ -112,6 +128,58 @@ func TestUploadSave(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(gojs.SiteRoot(dataDir, "default"), "wwwroot", "uploads", "a.txt")); err != nil {
 		t.Errorf("公开文件没写出来：%v", err)
+	}
+}
+
+// 同名字段多文件：File/Files 仍返回第一个（老语义），FilesOf 返回全部。
+func TestUploadSameFieldMultiple(t *testing.T) {
+	s, root := jsAppServer(t)
+	dataDir := s.dataRoot()
+	writeScript(t, root, "multi.js", `
+const first = Request.File("photos");
+const all = Request.FilesOf("photos");
+const saved = all.map((f) => f.save("files/" + f.filename));
+Response.Ok({
+    firstName: first.filename,
+    count: all.length,
+    names: all.map((f) => f.field),
+    filenames: all.map((f) => f.filename),
+    sizes: all.map((f) => f.size),
+    saved: saved,
+    filesKeyCount: Object.keys(Request.Files).length,
+    missing: Request.FilesOf("nope").length
+});
+`)
+	body := multipartFiles("photos", [][2]string{{"a.png", "AAA"}, {"b.png", "BBBB"}})
+	rr := runApp(t, s, "POST", "/app/multi", body,
+		map[string]string{"Content-Type": "multipart/form-data; boundary=BOUNDARY"})
+	if rr.Code != 200 {
+		t.Fatalf("多文件上传失败 %d %q", rr.Code, rr.Body.String())
+	}
+	got := decodeJSON(t, rr.Body.String())
+
+	if got["firstName"] != "a.png" {
+		t.Errorf("File() 应仍取第一个 a.png，得到 %v", got["firstName"])
+	}
+	if got["count"].(float64) != 2 {
+		t.Errorf("FilesOf 应有 2 个文件，得到 %v", got["count"])
+	}
+	if got["filesKeyCount"].(float64) != 1 {
+		t.Errorf("Files 仍应只有 1 个字段键，得到 %v", got["filesKeyCount"])
+	}
+	if got["missing"].(float64) != 0 {
+		t.Errorf("不存在的字段应返回空数组，得到 %v", got["missing"])
+	}
+	names, _ := got["filenames"].([]interface{})
+	if len(names) != 2 || names[0] != "a.png" || names[1] != "b.png" {
+		t.Errorf("文件名/顺序不对：%v", names)
+	}
+	// 每个文件都真的写出来了，且各自内容正确
+	for name, want := range map[string]string{"a.png": "AAA", "b.png": "BBBB"} {
+		b, err := os.ReadFile(filepath.Join(gojs.SiteRoot(dataDir, "default"), "files", name))
+		if err != nil || string(b) != want {
+			t.Errorf("文件 %s 内容不对：%q %v", name, string(b), err)
+		}
 	}
 }
 

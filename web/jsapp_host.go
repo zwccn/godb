@@ -126,7 +126,7 @@ func (r *jsResponse) flush(w http.ResponseWriter, req *http.Request) {
 // buildRequest 把 HTTP 请求包成脚本能用的 Request 对象。
 //
 // params 是路径参数（来自 `web/api/users/[id].js` 这种文件名），没有就是 nil。
-func buildRequest(r *http.Request, body []byte, params map[string]string, files map[string]*jsUpload, dataDir string) *gojs.Object {
+func buildRequest(r *http.Request, body []byte, params map[string]string, files map[string][]*jsUpload, dataDir string) *gojs.Object {
 	obj := gojs.NewObject()
 	obj.Set("Method", gojs.String(r.Method))
 	obj.Set("Path", gojs.String(r.URL.Path))
@@ -187,16 +187,20 @@ func buildRequest(r *http.Request, body []byte, params map[string]string, files 
 	}
 	obj.Set("Form", fm)
 
-	// Files：字段名 → 文件；File(name) 取一个，没有就是 null。
+	// Files：字段名 → 第一个文件（老语义）；File(name) 同样取第一个，没有就是 null。
+	// 同名字段传了多个文件时，用 FilesOf(name) 拿全部（返回数组，没有返回空数组）。
 	// 上传的东西不自动公开（见 jsapp_upload.go 的说明），存哪儿由脚本决定。
 	obj.Set("Files", buildFilesObject(files, dataDir))
 	obj.Set("File", gojs.NewNative("File", func(args []gojs.Value) (gojs.Value, error) {
 		name := argText(args, 0)
-		f, ok := files[name]
-		if !ok {
+		f := firstUpload(files, name)
+		if f == nil {
 			return gojs.Null, nil
 		}
 		return uploadObject(f, dataDir), nil
+	}))
+	obj.Set("FilesOf", gojs.NewNative("FilesOf", func(args []gojs.Value) (gojs.Value, error) {
+		return buildFilesOfObject(files, argText(args, 0), dataDir), nil
 	}))
 
 	// Params：路径参数。没有就是空对象（不是 null）—— 脚本里可以无条件写

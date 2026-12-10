@@ -393,8 +393,9 @@ const handlers = { ok, fail };           // 一组函数当"命名空间"
 | `Body` | 字符串 | 原始请求体 |
 | `BodyJSON()` | 函数 | 解析 JSON，失败返回 `null` |
 | `Int(name, def)` | 函数 | 取整数参数（先查 `Query` 再查 `Form`），缺失或非法返回 `def` |
-| `Files` | 对象 | 上传的文件：字段名 → 文件对象，没有就是空对象 |
-| `File(name)` | 函数 | 取一个上传的文件，没有返回 `null` |
+| `Files` | 对象 | 上传的文件：字段名 → **第一个**文件对象，没有就是空对象 |
+| `File(name)` | 函数 | 取一个字段的**第一个**文件，没有返回 `null` |
+| `FilesOf(name)` | 函数 | 取一个字段的**全部**文件（数组，顺序即上传顺序），没有返回 `[]` |
 
 ```js
 const page = Request.Int("page", 1);
@@ -437,7 +438,14 @@ Response.Ok({ name: f.filename, size: f.size, type: f.type, path: priv });
 - 单个文件上限 **16MB**，整包也是 16MB（普通 JSON 请求仍是 4MB）；超了直接 413。
 - `f.type` 是客户端声明的 MIME，**不能当安全依据**；要校验就自己看扩展名/内容。
 - 同名文件直接覆盖；要保留旧的，自己加时间戳前缀。
-- 同名字段只保留第一个文件（要一次传多个，用不同字段名）。
+- **同名字段传多个文件**：`File(name)` / `Files[name]` 仍只给第一个（老脚本不变），
+  `FilesOf(name)` 给全部。HTML 里 `<input type="file" name="photos" multiple>` 就能一次传多个：
+
+  ```js
+  const photos = Request.FilesOf("photos");   // 数组，按上传顺序；没有是 []
+  Response.Ok(photos.map((f) => f.save("wwwroot/uploads/" + f.filename)));
+  ```
+
 - `f.size` 是字节数；文件内容在内存里，请求结束就没了 —— 要留下必须 `save`。
 
 ### 4.2 `Response`
@@ -1768,11 +1776,45 @@ URL 与目录的对应关系：
 | `port` | 该站点的端口。主站点的这个值跟着 `network.httpPort` 走（设置页「连接」里的控制台端口） |
 | `remote` | 是否对外监听（同 `network.httpRemote`，主站点也跟它走） |
 | `enabled` | 默认 `true`；`false` 表示启动时不监听 |
+| `hosts` | 这个站点的域名（多个用数组）。一字段两用：HTTPS 证书 SAN + 主站点端口上的 Host 分流，详见下方 |
 
 老配置里写在 JSON 中的 `dbs` / `defaultDB` 会在启动时自动迁进对应站点的 `db.js`，
 并从 `config.json` 清掉 —— 之后只有 `db.js` 一处生效。
 
 `docs/godb 多站点设计.md` 是这份配置的设计记录（为什么这么切、放弃了什么）。
+
+#### 一个端口 + Host 分流（前面挂 nginx 时）
+
+默认的"每站点一个端口"很直观，但前面挂了 nginx / 网关时，往往只想对外开**一个**端口，
+按域名把请求转给不同站点。这时给站点配上 `hosts`，**只在主站点端口**上按 Host 头分流：
+
+```json
+{
+  "mainSite": "default",
+  "sites": [
+    { "name": "default", "port": 8080, "hosts": ["godb.example.com"] },
+    { "name": "blog", "port": 8081, "hosts": ["blog.example.com"] }
+  ]
+}
+```
+
+nginx 把所有域名都转发到 `127.0.0.1:8080`（`proxy_set_header Host $host` 保留域名），
+godb 自己按 Host 把请求送进对应站点：
+
+| Host 头 | 落在哪 |
+|---|---|
+| `blog.example.com` | `web/blog/`（脚本、静态都按 blog 走） |
+| `godb.example.com` | 主站点（控制台） |
+| 其它域名 / IP 直连 / 没配 hosts | 主站点 |
+
+规则和边界：
+
+- **只看 Host**，不看路径和查询串；Host 里的端口会去掉、大小写不敏感。
+- `hosts` 和 HTTPS 证书域名是**同一份配置**：不开 HTTPS 也能用它分流（关 HTTPS 不会清掉 hosts）。
+- 同一个域名不能配给两个站点，保存配置时会报错。
+- **只在主站点端口分流**；副站点自己的端口（如 `:8081`）仍是一端口一站点，不受 Host 影响。
+- 命中副站点后，那个站点的 `db.js` 白名单、脚本树、cookie 全部按目标站点走 —— 和直接访问
+  它的端口等价。副站点没有控制台，`/api/*` 仍是 404。
 
 #### 控制台里管：设置 → 站点
 
@@ -2087,6 +2129,8 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.24 | 2026-12-10 | §4.13 新增「一个端口 + Host 分流」：多个站点共用一个端口时，主站点端口按 Host 头把请求转给目标站点，没匹配/IP 直连回落主站点；复用 `hosts` 字段（一字段两用：证书 SAN + 分流），同一域名不许配给两个站点；只在主站点端口分流，副站点端口不变。配套：设置页「域名 / Host 分流」输入框、`Request.FilesOf` 前的上传多文件支持见 v1.23 |
+| v1.23 | 2026-12-10 | §4.1 / §4.1.1 新增 `Request.FilesOf(name)`：同名字段传多个文件时返回全部文件数组（顺序即上传顺序，没有是 `[]`）；`File(name)` / `Files[name]` 仍取第一个，老脚本零改动。d.ts、补全表同步 |
 | v1.22 | 2026-12-10 | §4.3.2 放开三表以上 JOIN：写法对齐 FreeSql——`from` 列全部表、N−1 次 `leftJoin((a,b,c)=>…)` 每次给一个 on；`toList()` 按真实表名分组、右表整行空给 `null`；最多 8 张表。两表写法完全兼容。构造器 `qb` 由「table+second」泛化为表数组、on 条件与别名/列/类型都按表存；lambda 上下文扩到全参。§4.9 类型覆盖补三表 `GojsJoinQuery3`（toList 按三表名字面量分组）与四表以上宽松 `GojsJoinQueryN`；d.ts 的 `from` 加三表重载、`GojsDB`/`GojsTx` 同步；补全的 lambda 参数表与 `db.from("a","b","c")` 表名提取扩到 N 个，后端 `chainTables` 同步 |
 | v1.21 | 2026-12-10 | §4.9 强类型补齐四处退化：`select` 投影按对象形状推导、`toList` 按表名分组带两表行类型、`db.别名` 按别名指向的库给行类型、`db.use("库")` 按库名字面量换库类型；`query` / `one` 加泛型参数 `<行类型>` 代替手写 `@type`；d.ts 生成改为按所有库产出 `GojsSchemas` / `GojsDBLinks`（默认库保持 `GojsSchema` 老命名），两处仍推不出并在表里注明：SQL 字符串不解析、join `all()` 的「别名__列」平铺列名 |
 | v1.20 | 2026-12-10 | §4.3.1 新增分组统计：`groupBy`（列名/lambda）、`having`（三种入参）、`sum/avg/min/max(列, 输出名)`、`count("n")` 聚合列（含 `distinct`）；`count()` 双形态与分组防呆；§4.9 类型覆盖表补 `GojsRow[]` 退化说明；d.ts 加 `GojsGroupQuery`，补全与 hint 同步 |

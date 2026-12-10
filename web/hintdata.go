@@ -136,6 +136,7 @@ var jsHintGlobals = []hintGlobal{
 			{Name: "Form", Sig: ""},
 			{Name: "File", Sig: "(name)"},
 			{Name: "Files", Sig: ""},
+			{Name: "FilesOf", Sig: "(name) → 文件[]"},
 		},
 	},
 	{

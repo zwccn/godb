@@ -53,9 +53,13 @@ func bodyLimit(r *http.Request) int64 {
 
 // parseUploads 取出 multipart 里的**文件**部分（文本字段由 formFields 负责）。
 //
+// 返回「字段名 → 该文件名的全部文件」（同名字段一份不丢，顺序即上传顺序）。
+// Request.File(name) / Request.Files[name] 仍取第一个（老脚本零改动），
+// 要全部就用 Request.FilesOf(name)。
+//
 // 第二个返回值表示"有文件超过单个上限"：这种情况必须让请求失败，
 // 而不是悄悄少一个文件 —— 用户会以为传上去了。
-func parseUploads(r *http.Request, body []byte) (map[string]*jsUpload, bool) {
+func parseUploads(r *http.Request, body []byte) (map[string][]*jsUpload, bool) {
 	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "multipart/form-data" {
 		return nil, false
@@ -64,7 +68,7 @@ func parseUploads(r *http.Request, body []byte) (map[string]*jsUpload, bool) {
 	if boundary == "" {
 		return nil, false
 	}
-	out := map[string]*jsUpload{}
+	out := map[string][]*jsUpload{}
 	tooBig := false
 	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 	for {
@@ -86,26 +90,49 @@ func parseUploads(r *http.Request, body []byte) (map[string]*jsUpload, bool) {
 			continue
 		}
 		name := p.FormName()
-		if _, dup := out[name]; dup {
-			continue // 同名字段只留第一个：多文件上传请用不同字段名
-		}
-		out[name] = &jsUpload{
+		out[name] = append(out[name], &jsUpload{
 			field:    name,
 			filename: p.FileName(),
 			ctype:    p.Header.Get("Content-Type"),
 			data:     b,
-		}
+		})
 	}
 	return out, tooBig
 }
 
-// buildFilesObject 生成 Request.Files（字段名 → 文件对象）。
-func buildFilesObject(files map[string]*jsUpload, dataDir string) *gojs.Object {
+// firstUpload 取一个字段的第一个文件；没有就是 nil。
+// Request.File / Request.Files 走它，保持"一个字段一个文件"的老语义。
+func firstUpload(files map[string][]*jsUpload, name string) *jsUpload {
+	list := files[name]
+	if len(list) == 0 {
+		return nil
+	}
+	return list[0]
+}
+
+// buildFilesObject 生成 Request.Files（字段名 → 第一个文件对象）。
+//
+// 同名字段有多个时也只给第一个 —— 这是老 API 的语义，不能因为新增
+// FilesOf 就悄悄改变；需要全部的脚本显式调 Request.FilesOf(name)。
+func buildFilesObject(files map[string][]*jsUpload, dataDir string) *gojs.Object {
 	obj := gojs.NewObject()
-	for name, f := range files {
-		obj.Set(name, uploadObject(f, dataDir))
+	for name, list := range files {
+		if len(list) == 0 {
+			continue
+		}
+		obj.Set(name, uploadObject(list[0], dataDir))
 	}
 	return obj
+}
+
+// buildFilesOfObject 生成某个字段的全部文件数组（Request.FilesOf 的返回值）。
+func buildFilesOfObject(files map[string][]*jsUpload, name, dataDir string) *gojs.Array {
+	list := files[name]
+	items := make([]gojs.Value, 0, len(list))
+	for _, f := range list {
+		items = append(items, uploadObject(f, dataDir))
+	}
+	return &gojs.Array{Items: items}
 }
 
 // uploadObject 把单个文件包成脚本能用的对象。

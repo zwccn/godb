@@ -1494,23 +1494,45 @@ class CDP {
     }
 
     // 整条链：索引叶子 → RID → 堆页（换文件、高亮、关联块三件事必须一起发生）
-    const hasIx = await cdp.eval(`(() => {
-      const t = (spaceData.tables || []).find(x => (x.indexes || []).length);
-      return t ? { table: t.name, ix: t.indexes[0].name } : null;
+    //
+    // 选索引不能只挑「第一个带索引的表」：索引`CREATE INDEX` 之后内容先建在内存池里，
+    // 要等一次 checkpoint（且这张表被判为脏）才写进页文件。刚建的索引在磁盘上可能只有
+    // 「头页 + 一个空叶」，点开没有 RID 行 —— 那不是缺陷，是「索引不写 WAL」的落盘时机。
+    // 所以先问 /api/pages，挑一个磁盘上真有条目的叶子页。
+    const hasIx = await cdp.eval(`(async () => {
+      for (const t of (spaceData.tables || [])) {
+        for (const ix of (t.indexes || [])) {
+          const r = await fetch('/api/pages?table=' + encodeURIComponent(t.name)
+            + '&kind=index&index=' + encodeURIComponent(ix.name));
+          if (!r.ok) continue;
+          const d = await r.json();
+          const p = (d.pages || []).find(x => (x.live || 0) > 0);
+          if (p) return { table: t.name, ix: ix.name, page: String(p.no) };
+        }
+      }
+      return null;
     })()`);
     if (hasIx) {
       await cdp.eval(`enterTable(${JSON.stringify(hasIx.table)}, 'index', ${JSON.stringify(hasIx.ix)})`);
       await waitFor(cdp, `document.querySelectorAll('#pmGrid .pm-c').length > 0`,
         { label: '索引页网格（整链）' });
-      const idxPage = await cdp.eval(`(() => {
-        const c = [...document.querySelectorAll('#pmGrid .pm-c')].find(x => x.classList.contains('idx'));
+      const idxPage = await cdp.eval(`(async () => {
+        const c = [...document.querySelectorAll('#pmGrid .pm-c')]
+          .find(x => x.dataset.no === ${JSON.stringify(hasIx.page)});
         if (!c) return null;
         c.click();
-        return c.dataset.no;
+        for (let i = 0; i < 20; i++) {
+          await new Promise(r => setTimeout(r, 80));
+          if (document.querySelector('#pmSide .pm-row.linkable')) return c.dataset.no;
+        }
+        return null;
       })()`);
-      await waitFor(cdp, `!!document.querySelector('#pmSide .pm-row.linkable')`,
-        { label: '索引页里的可点行' });
-      await cdp.eval(`document.querySelector('#pmSide .pm-row.linkable').click()`);
+      check('索引叶子页里有可点的 RID 行（索引项 → 堆页那一跳）',
+        idxPage !== null, `${hasIx.table} / ${hasIx.ix} 页 ${hasIx.page} → ${idxPage}`);
+      if (idxPage === null) {
+        console.log('      （索引页里没有可点行，跳过后面两跳）');
+      } else {
+        await cdp.eval(`document.querySelector('#pmSide .pm-row.linkable').click()`);
       // 这一跳要换文件 + 读堆页，等「关联块里出现堆页」再收尾
       await waitFor(cdp, `(() => { const t = document.querySelector('#pmSide .pm-link');
         return !!t && /堆页/.test(t.textContent); })()`, { label: '跳到堆页' });
@@ -1528,6 +1550,7 @@ class CDP {
         idxPage !== null && chain.file === '数据页' && /数据页/.test(chain.crumbs) &&
           chain.onCell === 1 && /RID \d+ → 堆页 \d+ 槽 \d+/.test(chain.link),
         `索引页 ${idxPage} → ${chain.file} · 高亮 ${chain.onCell} 格 · ${chain.link.slice(0, 40) || '关联块丢了'}`);
+      }
     } else {
       check('索引叶子点 RID：自动切到「数据页」、只高亮 1 格、关联块还在', true, '这个库里没有索引，跳过');
     }
@@ -3509,24 +3532,9 @@ class CDP {
       siteNavUi ? `站点 ${siteNavUi.sites.join(' / ')}（当前 ${siteNavUi.cur || '全部'}）· 左栏文件 ${siteNavUi.files} 个`
         : '没有左栏');
 
-    /* 右侧站点主页：端口 / 访问范围 / 内容 / SSL 四张卡。SSL 目前只有 PG 协议支持，
-       HTTP 站点还没做 —— 卡片压暗并写明，不做假开关。 */
-    const homeCards = await cdp.eval(`(() => {
-      const box = document.querySelector('.jsa-home');
-      if (!box) return null;
-      return {
-        name: (box.querySelector('.jsa-home-name') || {}).textContent || '',
-        cards: [...box.querySelectorAll('.jsa-card')].map(c => ({
-          k: (c.querySelector('.jsa-card-k') || {}).textContent || '',
-          v: (c.querySelector('.jsa-card-v') || {}).textContent || '',
-          sub: (c.querySelector('.jsa-card-sub') || {}).textContent || '',
-          off: c.classList.contains('off'),
-          link: c.classList.contains('jsa-card-link'),
-        })),
-        hasPortInput: !!box.querySelector('.jsa-port'),
-      };
-    })()`);
-    const cardOf = k => (homeCards && homeCards.cards.find(c => c.k === k)) || {};
+    /* 右侧站点主页：站点信息（端口 / 访问控制 / HTTPS / 访问控制）收在底部折叠里，
+       主体是运行统计与脚本表。HTTPS 卡片里除端口 / 证书来源 / 域名外，还有
+       「强制 HTTPS」勾选框（httppolicy 的开关）。 */
     /* 点左栏另一个站点：右侧换过去，但**页面不跳转** —— 跳走会离开当前控制台，
        看两个站点的端口就得来回切页面。真要去那个站点，用「打开站点」按钮。 */
     const switchSite = await cdp.eval(`(async () => {
@@ -3605,6 +3613,29 @@ class CDP {
         !!sitePage && sitePage.iconEdit && sitePage.cards.includes('端口')
           && sitePage.cards.includes('访问控制'),
         sitePage ? sitePage.cards.join(' · ') : '没有站点页');
+
+      /* 强制 HTTPS：勾选框存在、勾选状态与 /api/sites 的 forceHttps 一致、
+         没填 HTTPS 端口时禁用（后端也会再判一次，前端不该留个假开关）。 */
+      const forceUi = await cdp.eval(`(async () => {
+        const bs = ((await (await fetch('/api/sites')).json()).sites) || [];
+        const rows = [...document.querySelectorAll('#jsaNav .jsa-site')];
+        const on = rows.find(r => r.classList.contains('on')) || rows[0];
+        const name = on ? (on.textContent || '').trim() : '';
+        const cur = bs.find(s => (s.name || '') === name) || bs[0] || {};
+        const lab = [...document.querySelectorAll('.jsa-check')]
+          .find(l => /强制 HTTPS/.test(l.textContent || ''));
+        const inp = lab && lab.querySelector('input[type=checkbox]');
+        return {
+          name, hasHttpsPort: !!cur.httpsPort, force: !!cur.forceHttps,
+          found: !!lab, checked: inp ? inp.checked : null, disabled: inp ? inp.disabled : null,
+        };
+      })()`);
+      check('站点页：强制 HTTPS 勾选框在，勾选状态与配置一致，没端口时禁用',
+        !!forceUi && forceUi.found
+          && forceUi.checked === forceUi.force
+          && forceUi.disabled === !forceUi.hasHttpsPort,
+        forceUi ? `${forceUi.name} httpsPort=${forceUi.hasHttpsPort} 勾=${forceUi.checked} 禁用=${forceUi.disabled} 配置=${forceUi.force}`
+          : '没有勾选框');
     }
 
     /* 顶部「站点」下拉已删：左栏就是站点列表，右栏抬头也有站点名与地址。 */

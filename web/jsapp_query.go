@@ -22,6 +22,10 @@ import (
 // 不可变：每个方法都先 clone 再返回新的构造器。这样 `q.count()` 之后还能用
 // 同一个 q 去 `q.all()`，不会出现「查过一次条件就被改了」这种暗坑。
 
+// maxJoinTables 是一次 from 允许的最大表数（对应 maxJoinTables-1 次 leftJoin）。
+// 教学库里三到四表足够；再多既难读也容易写出爆炸的笛卡尔积，不如直接写 SQL。
+const maxJoinTables = 8
+
 // qbFrag 是一个**已经绑定好参数**的条件片段（值已经变成字面量）。
 type qbFrag struct {
 	sql string
@@ -32,14 +36,17 @@ type qbFrag struct {
 type qb struct {
 	run    func(string) (*exec.Result, error)
 	interp *gojs.Interp // 翻译 lambda 条件时要用它求闭包变量（见 jsapp_lambda.go）
-	table  string
-	second string // 第二张表（db.from("a", "b")），空表示单表
-	// 两表时 lambda 参数的别名（t、c）与 on 条件。只有调过 leftJoin 才有 ——
-	// 没别名就没法把 `e.xxx` 翻成 SQL 列，所以两表必须先 leftJoin 再 where。
+	table  string   // 主表（tables[0]），单表路径与 update/delete/exists 直接用它
+	tables []string // 全部表：db.from("a") / ("a","b") / ("a","b","c")…
+
+	// 多表时 lambda 参数的别名（t、c、x…）与每次 leftJoin 的 on 条件。
+	// 第一次 leftJoin 时按 lambda 参数登记 aliases 并查好每张表的列/类型；
+	// 第 k 次 leftJoin 的条件存进 joinConds[k]，挂到第 k+1 张表的 on 上。
+	// 没别名就没法把 `e.xxx` 翻成 SQL 列，所以多表必须先 leftJoin 再 where。
 	aliases   []string
-	joinCond  string
-	joinCols  [][]string // 两张表的列（leftJoin 时查一次，后面翻译与拼列都用它）
-	joinTypes [][]string // 两张表的列类型（和 joinCols 平行，条件类型检查用）
+	joinConds []string
+	joinCols  [][]string // 每张表的列（leftJoin 时查一次，后面翻译与拼列都用它）
+	joinTypes [][]string // 每张表的列类型（和 joinCols 平行，条件类型检查用）
 	selects   []string
 	frags     []qbFrag
 	// 分组聚合（§4.3.1）：groups 是 group by 的列，having 与 where 同形，
@@ -60,21 +67,27 @@ type qb struct {
 	colsGot bool
 }
 
-// newQuery 造一个指向某张表的构造器。tables 最多两张（两表 = 一次 leftJoin）。
+// newQuery 造一个指向若干张表的构造器。
+// 一张表 = 单表查询；N 张表（N≥2）= 需要 N-1 次 leftJoin 把它们串起来。
 func newQuery(run func(string) (*exec.Result, error), tables []string, in *gojs.Interp) *qb {
-	q := &qb{run: run, interp: in, limitN: -1}
+	q := &qb{run: run, interp: in, limitN: -1, tables: append([]string(nil), tables...)}
 	if len(tables) > 0 {
 		q.table = tables[0]
-	}
-	if len(tables) > 1 {
-		q.second = tables[1]
 	}
 	return q
 }
 
+// multi 是否多表模式（需要别名 + leftJoin 才能翻译列）。
+func (q *qb) multi() bool { return len(q.tables) > 1 }
+
 // clone 复制一份，供链上下一步修改。
 func (q *qb) clone() *qb {
 	c := *q
+	c.tables = append([]string(nil), q.tables...)
+	c.aliases = append([]string(nil), q.aliases...)
+	c.joinConds = append([]string(nil), q.joinConds...)
+	c.joinCols = append([][]string(nil), q.joinCols...)
+	c.joinTypes = append([][]string(nil), q.joinTypes...)
 	c.selects = append([]string(nil), q.selects...)
 	c.frags = append([]qbFrag(nil), q.frags...)
 	c.groups = append([]string(nil), q.groups...)
@@ -557,8 +570,8 @@ func (q *qb) object() *gojs.Object {
 	})
 
 	terminal("update", func(args []gojs.Value) (gojs.Value, error) {
-		if q.second != "" {
-			return gojs.Null, fmt.Errorf("两表查询不能 update：条件跨两张表时改哪一张都是猜的；用 db.exec 写明确的 SQL")
+		if q.multi() {
+			return gojs.Null, fmt.Errorf("多表查询不能 update：条件跨表时改哪一张都是猜的；用 db.exec 写明确的 SQL")
 		}
 		if len(q.frags) == 0 {
 			return gojs.Null, fmt.Errorf("没有条件就不改全表：先用 where(...) 限定，整表更新请写明确的 SQL（db.exec）")
@@ -594,8 +607,8 @@ func (q *qb) object() *gojs.Object {
 	})
 
 	terminal("delete", func(args []gojs.Value) (gojs.Value, error) {
-		if q.second != "" {
-			return gojs.Null, fmt.Errorf("两表查询不能 delete：条件跨两张表时删哪一张都是猜的；用 db.exec 写明确的 SQL")
+		if q.multi() {
+			return gojs.Null, fmt.Errorf("多表查询不能 delete：条件跨表时删哪一张都是猜的；用 db.exec 写明确的 SQL")
 		}
 		if len(q.frags) == 0 {
 			return gojs.Null, fmt.Errorf("没有条件就不删全表：先用 where(...) 限定，整表删除请写明确的 SQL（db.exec）")
@@ -646,7 +659,7 @@ func (q *qb) selectSQL(limit, offset int) string {
 		// 分组时不能 select *：SQL 只允许分组列和聚合列。默认给分组列 +
 		// 聚合列，正好是「每组一行」的直觉结果；要别的列自己 select。
 		cols = strings.Join(append(append([]string{}, q.groups...), q.aggs...), ", ")
-	} else if q.second != "" {
+	} else if q.multi() {
 		cols = q.joinSelects()
 	}
 	var b strings.Builder

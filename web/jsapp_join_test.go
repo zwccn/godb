@@ -107,12 +107,12 @@ func TestJoinErrors(t *testing.T) {
 		code string
 		want string
 	}{
-		{"单表leftJoin", `db.from("jq_topic").leftJoin((a, b) => a.id === b.id).all();`, "只用于两表"},
-		{"没join就toList", `db.from("jq_topic", "jq_cat").toList();`, "先写 leftJoin"},
-		{"没join就where", `db.from("jq_topic", "jq_cat").where((t, c) => t.id === c.id).count();`, "先写 leftJoin"},
-		{"参数个数", `db.from("jq_topic", "jq_cat").leftJoin((t) => t.id === 1).toList();`, "两个参数"},
-		{"两表update", `db.from("jq_topic", "jq_cat").leftJoin((t, c) => t.categoryId === c.id).update({title: "x"});`, "两表查询不能 update"},
-		{"三张表", `db.from("jq_topic", "jq_cat", "jq_topic").all();`, "最多两张表"},
+		{"单表leftJoin", `db.from("jq_topic").leftJoin((a, b) => a.id === b.id).all();`, "用于多表"},
+		{"没join就toList", `db.from("jq_topic", "jq_cat").toList();`, "leftJoin"},
+		{"没join就where", `db.from("jq_topic", "jq_cat").where((t, c) => t.id === c.id).count();`, "leftJoin"},
+		{"参数个数", `db.from("jq_topic", "jq_cat").leftJoin((t) => t.id === 1).toList();`, "2 个参数"},
+		{"两表update", `db.from("jq_topic", "jq_cat").leftJoin((t, c) => t.categoryId === c.id).update({title: "x"});`, "不能 update"},
+		{"join次数过多", `db.from("jq_topic", "jq_cat").leftJoin((t, c) => t.categoryId === c.id).leftJoin((t, c) => t.id === c.id).all();`, "次数够了"},
 		{"列名拼错", `db.from("jq_topic", "jq_cat").leftJoin((t, c) => t.categoryId === c.nam).toList();`, "没有列"},
 	}
 	for _, c := range cases {

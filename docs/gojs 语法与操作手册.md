@@ -548,7 +548,7 @@ db.table.employees.where((e) => e.deptId === 1).orderBy((e) => e.id).page(1, 20)
 
 好处有两个：编辑器在 `db.table.` 后面**直接列表名**（拼错根本打不出来），
 而表名就在源码里，lambda 的列补全也不必再去"往前找最近的 `db.from`"。
-两表查询仍然写 `db.from("topic", "category")` —— 那一步要一次声明两张表。
+多表查询仍然写 `db.from("topic", "category", "type")` —— 那一步要一次声明全部表。
 
 | 方法 | 说明 |
 |---|---|
@@ -623,7 +623,7 @@ db.update("emp", { active: false }, { salary: { gte: 9500 } });
 
 > 已实现（v1.15）。条件写成箭头函数，列名由表结构核对 —— 写错当场报错，
 > 不用等到执行。三种写法（片段 / 对象 / lambda）并存，见下面的对照表。
-> 与 FreeSQL 的取舍、以及"为什么不做 GroupBy/JOIN 三表"见 [实施方案](./gojs%20lambda%20链式查询（实施方案）.md)。
+> 与 FreeSQL 的取舍见 [实施方案](./gojs%20lambda%20链式查询（实施方案）.md)（历史设计稿：其中"不做三表"的边界已在 v1.22 放开，以本手册为准）。
 
 条件可以写成一个箭头函数，参数就是这一行：
 
@@ -723,31 +723,48 @@ const rows = db.from("employees")
 // → select id as id, name as name, dept_id as dept from employees where active = true
 ```
 
-**两表**（只有两张，不做三张以上）：
+**多表**（两表及以上，写法对齐 FreeSql）：`from` 里一次列出所有表，然后写 N−1 次
+`leftJoin`，每次都传**全部参数**、只写一个 on 条件——第 k 次的条件挂到第 k+1 张表上：
 
 ```js
+// 两表：一张新表 → 一次 leftJoin
 const list = db.from("topic", "category")
     .leftJoin((t, c) => t.categoryId === c.id)
     .where((t, c) => c.id !== null)
     .orderBy((t) => t.id, "desc")
     .toList();
+
+// 三表：两张新表 → 两次 leftJoin，每次只用相关的两个参数写 on
+const rows = db.from("emp", "dept", "cert")
+    .leftJoin((e, d, c) => e.deptId === d.id)   // 第 1 次：emp ↔ dept
+    .leftJoin((e, d, c) => e.id === c.empId)    // 第 2 次：emp ↔ cert
+    .toList();
 ```
 
-`toList()` 按表名分组，没匹配到的那张表整组给 `null`：
+一次最多 8 张表（7 次 `leftJoin`）；再多请写 `db.query` 的明确 SQL。
+
+`toList()` 按**真实表名**分组，没匹配到的表整组给 `null`：
 
 ```js
+// 两表
 [
   { topic: { id: 1, title: "问答" }, category: { id: 5, name: "技术" } },
   { topic: { id: 2, title: "闲聊" }, category: null }   // ← 没匹配到
 ]
+// 三表：键是三张表名，右表各自可能为 null
+[
+  { emp: {…}, dept: {…}, cert: { id: 1, … } },
+  { emp: {…}, dept: {…}, cert: null }
+]
 ```
 
-- 别名按**位置**：`from` 的第一张表是第一个参数 `t`，第一个 `leftJoin` 的第二张表是 `c`
-- 两表时列**必须带参数前缀**（`t.id`），因为裸列名归哪张表只能猜 —— 猜错比报错更难查
-- 条件只写一个参数时，它**只绑定第一张表**；要引用第二张表就写两个参数
-- 两张表的默认列名是「别名__列」（`t__id`），`all()` 拿到的是这种平铺结果
+- 别名按**位置**：`from` 的第 1/2/3 张表依次是 lambda 的第 1/2/3 个参数；每次 `leftJoin` 都要用**同一组参数名**（换名会报"要用同一组参数名"）
+- 多表时列**必须带参数前缀**（`e.id`），裸列名归哪张表只能猜 —— 猜错比报错更难查
+- 条件只写一个参数时，它**只绑定第一张表**（如 `orderBy((e) => e.id)`）；要引用别的表就写全部参数
+- 每次 `leftJoin` 只需写"这张新表怎么和已有表连"；复杂的跨表条件请写 `db.query`
+- 默认列名是「别名__列」（`e__id`），`all()` 拿到这种平铺结果
 - `toList()` **不聚合**：一对多会得到多条，不会自动合并成数组
-- 右表"没匹配到"的判定：该表所有列都是 null → 整组给 `null`
+- 表"没匹配到"的判定：该表所有列都是 null → 整组给 `null`
 
 **空值按 SQL 语义**（不模拟 JS 的 falsy）：
 
@@ -779,13 +796,14 @@ db.from("employees")
 | 整行当条件 | `要写具体的一列，比如 e.id；整行不能直接当条件` |
 | 裸列名（漏了 `e.`） | `"id" 既不是外部变量，也不是「参数.列名」（比如 e.id）—— 列名要带参数前缀` |
 | 单表写了两个参数 | `where 的条件只接收一个参数（这一行）：(e) => e.id === 1；现在写了 2 个` |
-| 两表参数超过两个 | `where 的条件接收一个参数（第一张表）或两个（两张表）：…；现在写了 3 个` |
-| 两表没 leftJoin 就 where | `两表查询要先写 leftJoin(...) 再写 where：别名和 on 条件都在那一步定` |
-| 两表 update/delete | `两表查询不能 update：条件跨两张表时改哪一张都是猜的；用 db.exec 写明确的 SQL` |
+| 多表参数个数不对 | `leftJoin 的条件要接收 3 个参数（和 from 的表数一致）：(t, c, x) => …；现在写了 2 个` |
+| 多表没写完 leftJoin | `toList 之前要给每张新表写 leftJoin：3 张表需要 2 次；现在只有 1 次` |
+| 后续 leftJoin 换了参数名 | `leftJoin 的第 2 个参数叫 "d2"，但第一次登记的是 "d"；每次条件都要用同一组参数名 e, d, c` |
+| 多表 update/delete | `多表查询不能 update：条件跨表时改哪一张都是猜的；用 db.exec 写明确的 SQL` |
 | 值的类型和列对不上 | `active 是 boolean 列，条件值却写成了数字 1；布尔请写 true / false`（文本列比数字会提示加引号，日期列提示写成字符串） |
 | 和 null 比大小 | `条件和 null 比大小没有意义（SQL 里一行都不会命中）；判空请写 === null / !== null` |
-| 两表参数名是 SQL 关键字 | `leftJoin 的参数名 "left" 是 SQL 关键字 —— 参数名会直接当表别名用，请换一个（比如 l / r）` |
-| 两表参数重名 | `leftJoin 的两个参数不能同名（都叫 e）；它们是两张表各自的别名` |
+| 参数名是 SQL 关键字 | `leftJoin 的参数名 "left" 是 SQL 关键字 —— 参数名会直接当表别名用，请换一个（比如 t / c / x）` |
+| 参数重名 | `leftJoin 的参数不能同名（都叫 e）；每个参数是一张表各自的别名` |
 
 **一个完整接口**（`web/api/employees-lambda.js`）：
 
@@ -1260,13 +1278,15 @@ db.db1.from("orders").one();        // db.js 里 db1 = from("shop")
 | 写法 | 类型 |
 |---|---|
 | `db.from("表")` / `db.table.表` / `t.from("表")` | ✅ 精确（当前库的 `GojsSchema`） |
-| `db.from("表1", "表2")` / `t.from("表1", "表2")` | ✅ 两个参数各带各的行类型 |
+| `db.from("表1", "表2")` / `t.from("表1", "表2")` | ✅ 两个参数各带各的行类型（`GojsJoinQuery`） |
+| `db.from("表1", "表2", "表3")` | ✅ 三张表各带各的行类型（`GojsJoinQuery3`） |
+| 四表及以上 `db.from("a","b","c","d",…)` | ⚠️ 能跑，lambda 按第一张表补全，`toList()` 退化为 `GojsJoined`（`GojsJoinQueryN`，宽松） |
 | `.where((o) => …)` 的 lambda 参数 | ✅ 精确 |
 | `.groupBy(...).all()` | ⚠️ `GojsRow[]`，键是分组列 + 自己起的聚合输出名（类型推不出） |
 | `.page()` | ✅ `GojsPage<行类型>` |
 | `.all()` / `.one()` | ✅ 行数组 / 行或 `null` |
 | `.select((o) => ({ dept: o.deptId, n: o.name }))` 投影 | ✅ 按投影形状推导：结果行的键就是 `dept` / `n`，拼错标红 |
-| `leftJoin(...).toList()` | ✅ 按两张表的**表名**分组：`{ topics: 行, category: 行 \| null }[]`（右表没匹配是 `null`；两表同名时合成一个键） |
+| `leftJoin(...).toList()` | ✅ 按各表的**表名**分组：两表 `{ topics: 行, category: 行 \| null }[]`、三表 `{ emp: 行, dept: 行\|null, cert: 行\|null }[]`（右表没匹配是 `null`；表重名时合成一个键）；四表以上退化为 `GojsJoined[]` |
 | `leftJoin(...).page()` / `.select(...)` | `page()` 的 rows 是 `GojsRow[]`（平铺列是「别名__列」，别名是运行时 lambda 参数名，推不出）；`select` 投影 ✅ 推导，之后 `toList()` 不再适用 |
 | `db.query("…")` | ⚠️ SQL 是字符串，编辑期不解析；用泛型给行类型：`db.query<GojsSchema["orders"]>("…")`，或继续 `@type` |
 | `db.别名.xxx` | ✅ 按别名指向的库给行类型（声明里按 db.js 的别名生成）；未登记的别名访问不到（运行时也拒绝） |
@@ -2067,6 +2087,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.22 | 2026-12-10 | §4.3.2 放开三表以上 JOIN：写法对齐 FreeSql——`from` 列全部表、N−1 次 `leftJoin((a,b,c)=>…)` 每次给一个 on；`toList()` 按真实表名分组、右表整行空给 `null`；最多 8 张表。两表写法完全兼容。构造器 `qb` 由「table+second」泛化为表数组、on 条件与别名/列/类型都按表存；lambda 上下文扩到全参。§4.9 类型覆盖补三表 `GojsJoinQuery3`（toList 按三表名字面量分组）与四表以上宽松 `GojsJoinQueryN`；d.ts 的 `from` 加三表重载、`GojsDB`/`GojsTx` 同步；补全的 lambda 参数表与 `db.from("a","b","c")` 表名提取扩到 N 个，后端 `chainTables` 同步 |
 | v1.21 | 2026-12-10 | §4.9 强类型补齐四处退化：`select` 投影按对象形状推导、`toList` 按表名分组带两表行类型、`db.别名` 按别名指向的库给行类型、`db.use("库")` 按库名字面量换库类型；`query` / `one` 加泛型参数 `<行类型>` 代替手写 `@type`；d.ts 生成改为按所有库产出 `GojsSchemas` / `GojsDBLinks`（默认库保持 `GojsSchema` 老命名），两处仍推不出并在表里注明：SQL 字符串不解析、join `all()` 的「别名__列」平铺列名 |
 | v1.20 | 2026-12-10 | §4.3.1 新增分组统计：`groupBy`（列名/lambda）、`having`（三种入参）、`sum/avg/min/max(列, 输出名)`、`count("n")` 聚合列（含 `distinct`）；`count()` 双形态与分组防呆；§4.9 类型覆盖表补 `GojsRow[]` 退化说明；d.ts 加 `GojsGroupQuery`，补全与 hint 同步 |
 | v1.19 | 2026-12-09 | §4.3.2 补三条强类型口径：`includes/startsWith/endsWith` 的参数按字面量转义（`%` `_` 不再当通配符）、条件的值类型和列类型对不上时翻译期就报（`boolean` 比数字、文本比数字、日期比数字）、`>`/`<` 和 `null` 比直接报错；两表 `leftJoin` 的参数名挡 SQL 关键字与重名；投影的输出列名不合法时自动加引号；§4.9 类型覆盖表补两表 `t.from` / join `page()` / join `select()`，并说明"驼峰列名在 VS Code 里会被标红"的原因 |

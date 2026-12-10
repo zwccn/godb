@@ -102,6 +102,20 @@ Hint.setFile(baseFile);
     ['id', 'name']);
 }
 
+// 2.2 三表：全参 lambda (a, b, c) =>，第 1/2/3 个参数各对一张表
+{
+  const q3 = 'db.from("employees", "topics", "categories").leftJoin((e, t, c) => ';
+  const c1 = fakeCM(q3 + 'e.', 0, (q3 + 'e.').length);
+  check('三表 lambda 第1参数→employees', (Hint.complete(c1) || { list: [] }).list.map((i) => i.text),
+    ['id', 'name', 'salary']);
+  const c2 = fakeCM(q3 + 't.', 0, (q3 + 't.').length);
+  check('三表 lambda 第2参数→topics', (Hint.complete(c2) || { list: [] }).list.map((i) => i.text),
+    ['id', 'title', 'category_id']);
+  const c3 = fakeCM(q3 + 'c.', 0, (q3 + 'c.').length);
+  check('三表 lambda 第3参数→categories', (Hint.complete(c3) || { list: [] }).list.map((i) => i.text),
+    ['id', 'name']);
+}
+
 // 2.5 db.table.<表名>：表名就在源码里，补全最可靠
 {
   const t = 'db.table.employees.where((e) => e.';

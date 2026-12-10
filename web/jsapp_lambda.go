@@ -642,9 +642,9 @@ func (c *lambdaCtx) translateOrderBy(dir string) (string, error) {
 	return col + " " + dir, nil
 }
 
-// lambdaCtxFor 为当前构造器造上下文：单表一个参数，两表两个参数。
+// lambdaCtxFor 为当前构造器造上下文：单表一个参数，多表全部参数。
 func (q *qb) lambdaCtxFor(args []gojs.Value, method string) (*lambdaCtx, error) {
-	if q.second != "" {
+	if q.multi() {
 		return q.twoTableCtx(args, method)
 	}
 	c, err := q.newLambdaCtx(args, method)

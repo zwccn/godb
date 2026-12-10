@@ -617,31 +617,43 @@ func (s *Server) buildVars(r *http.Request, file, content string) (map[string]js
 // 只认这两种一眼看得出的赋值。`q = db.from(tblName)` 这种表名是变量的情况不推 ——
 // 猜错了补全会给别的表的列，比不补更糟。
 //
-// 两表写成 "a+b"：补全按 + 拆开，lambda 的第 1/2 个参数各对一张表。
+// 多表写成 "a+b+c"：补全按 + 拆开，lambda 的第 N 个参数对第 N 张表。
 // 走别名库的（`const q = db.old.from("emp")`）值再加 "old:" 前缀：补全时按这个键
 // 去 LinkSchemas[old][emp] 拿列，和默认库的同名表区分开。
 func chainTables(content string) map[string]string {
-	re := regexp.MustCompile(`(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:` +
-		`db\s*\.\s*table\s*\.\s*([A-Za-z_]\w*)` +
-		`|db\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*(?:,\s*"([A-Za-z_]\w*)"\s*)?\)` +
-		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*table\s*\.\s*([A-Za-z_]\w*)` +
-		`|db\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*from\s*\(\s*"([A-Za-z_]\w*)"\s*(?:,\s*"([A-Za-z_]\w*)"\s*)?\)` +
-		`)`)
+	// 先找赋值左值 + `db[.alias].table.X` 或 `db[.alias].from(...)` 的开头。
+	head := regexp.MustCompile(`(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?(table\s*\.\s*[A-Za-z_]\w*|from\s*\()`)
+	// 再从 from( 之后取连续的字符串字面量表名（三表以上也认）。
+	quoted := regexp.MustCompile(`"([A-Za-z_]\w*)"`)
 	out := map[string]string{}
-	for _, m := range re.FindAllStringSubmatch(content, -1) {
-		var alias string
+	for _, m := range head.FindAllStringSubmatchIndex(content, -1) {
+		name := content[m[2]:m[3]]
+		alias := ""
+		if m[4] >= 0 {
+			alias = content[m[4]:m[5]] // 可选的别名库前缀（db.old.from）
+		}
+		rest := content[m[6]:m[7]]
 		var tables []string
-		switch {
-		case m[2] != "":
-			tables = []string{m[2]}
-		case m[3] != "":
-			tables = appendTable(tables, m[3], m[4])
-		case m[6] != "":
-			alias = m[5]
-			tables = appendTable(tables, m[6], "")
-		case m[8] != "":
-			alias = m[7]
-			tables = appendTable(tables, m[8], m[9])
+		if strings.HasPrefix(rest, "table") {
+			// `table.emp` —— 直接取那个标识符
+			tn := regexp.MustCompile(`table\s*\.\s*([A-Za-z_]\w*)`).FindStringSubmatch(rest)
+			if len(tn) == 2 {
+				tables = []string{tn[1]}
+			}
+		} else {
+			// `from(` —— 从它后面取连续字面量，遇到非逗号字面量就停
+			inside := content[m[7]:]
+			for _, q := range quoted.FindAllStringSubmatchIndex(inside, -1) {
+				// 允许逗号+空白间隔；第一个字面量前也只允许空白
+				gap := inside[:q[0]]
+				if strings.TrimSpace(gap) != "" && !strings.HasSuffix(strings.TrimSpace(gap), ",") {
+					break
+				}
+				if len(tables) > 0 && !strings.HasSuffix(strings.TrimSpace(gap), ",") {
+					break
+				}
+				tables = append(tables, inside[q[2]:q[3]])
+			}
 		}
 		if len(tables) == 0 {
 			continue
@@ -650,24 +662,12 @@ func chainTables(content string) map[string]string {
 		if alias != "" {
 			key = alias + ":" + key
 		}
-		out[m[1]] = key
+		out[name] = key
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
-}
-
-// appendTable 把（第一张表，可选第二张表）拼进列表。
-func appendTable(tables []string, first, second string) []string {
-	if first == "" {
-		return tables
-	}
-	tables = append(tables, first)
-	if second != "" {
-		tables = append(tables, second)
-	}
-	return tables
 }
 
 // buildLinkHints 给"别名库"准备补全数据：表名，以及文件里用到的那些别名的列。

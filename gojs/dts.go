@@ -175,6 +175,9 @@ interface GojsTx<S = GojsSchema> {
     /** 链式查询，和 db.from 一样，只是跑在这个事务里；表名给得出来就带行类型 */
     from<K extends keyof S>(table: K): GojsQuery<S[K]>;
     from<A extends Extract<keyof S, string>, B extends Extract<keyof S, string>>(a: A, b: B): GojsJoinQuery<S[A], S[B], A, B>;
+    from<A extends Extract<keyof S, string>, B extends Extract<keyof S, string>, C extends Extract<keyof S, string>>(a: A, b: B, c: C): GojsJoinQuery3<S[A], S[B], S[C], A, B, C>;
+    from(table: string, second: string, third: string, ...rest: string[]): GojsJoinQueryN;
+    from(table: string, second: string, third: string): GojsJoinQuery3;
     from(table: string, second: string): GojsJoinQuery;
     from(table: string): GojsQuery;
     /** 提交。没有进行中的事务会报错。 */
@@ -210,12 +213,16 @@ interface GojsDB<S = GojsSchema> {
     delete(table: string, cond: object): number;
     /**
      * 链式查询。表名给得出来，行类型就自动带上（写 e. 就有列名补全）；
-     * 两张表时返回 GojsJoinQuery，配 leftJoin + toList 用，两表行类型各自独立。
+     * 多表时返回 GojsJoinQuery / GojsJoinQuery3 / GojsJoinQueryN，
+     * 配 leftJoin + toList 用，每张表的行类型各自独立（四表以上宽松）。
      */
     from<K extends keyof S>(table: K): GojsQuery<S[K]>;
     from<A extends Extract<keyof S, string>, B extends Extract<keyof S, string>>(a: A, b: B): GojsJoinQuery<S[A], S[B], A, B>;
-    from(table: string): GojsQuery;
+    from<A extends Extract<keyof S, string>, B extends Extract<keyof S, string>, C extends Extract<keyof S, string>>(a: A, b: B, c: C): GojsJoinQuery3<S[A], S[B], S[C], A, B, C>;
+    from(table: string, second: string, third: string, ...rest: string[]): GojsJoinQueryN;
+    from(table: string, second: string, third: string): GojsJoinQuery3;
     from(table: string, second: string): GojsJoinQuery;
+    from(table: string): GojsQuery;
     /**
      * 表名直接当属性，省掉字符串：db.table.articles.where((e) => e.id === 1).one()。
      * 每张表给对应的 GojsQuery<行类型>，写 e. 就有这一列的补全。
@@ -390,6 +397,55 @@ interface GojsJoinQuery<A = GojsRow, B = GojsRow, NA extends string = string, NB
      * 右表没匹配上时是 null；两张表同名时会合并成一个键（取 B）。
      */
     toList(): Array<Record<NA, A> & Record<NB, B | null>>;
+    sql(): string;
+}
+
+/**
+ * 三表构造器（db.from("a", "b", "c") 的返回值）。
+ *
+ * 写法和两表一致：每次 leftJoin 传全部三个参数，只写这一个 on 条件，
+ * 第 k 次挂到第 k+1 张表。A/B/C 是三张表的行类型，NA/NB/NC 是表名字面量，
+ * 只有 from 给了字面量表名时 toList() 才知道按哪三个键分组。
+ */
+interface GojsJoinQuery3<A = GojsRow, B = GojsRow, C = GojsRow,
+    NA extends string = string, NB extends string = string, NC extends string = string> {
+    /** 每次给一个新表的 on 条件；最多两次（三张表需要两次 leftJoin） */
+    leftJoin(on: (a: A, b: B, c: C) => boolean): GojsJoinQuery3<A, B, C, NA, NB, NC>;
+    /** 条件：一个参数（第一张表）或全部三个 */
+    where(cond: ((a: A, b: B, c: C) => boolean) | string | object, ...params: any[]): GojsJoinQuery3<A, B, C, NA, NB, NC>;
+    orWhere(cond: ((a: A, b: B, c: C) => boolean) | string | object, ...params: any[]): GojsJoinQuery3<A, B, C, NA, NB, NC>;
+    orderBy(col: string | ((a: A, b: B, c: C) => any), dir?: "asc" | "desc"): GojsJoinQuery3<A, B, C, NA, NB, NC>;
+    select<R extends object>(fn: (a: A, b: B, c: C) => R): GojsJoinQuery3<R, GojsRow, GojsRow, NA, NB, NC>;
+    limit(n: number): GojsJoinQuery3<A, B, C, NA, NB, NC>;
+    offset(n: number): GojsJoinQuery3<A, B, C, NA, NB, NC>;
+    all(): GojsRow[];
+    one(): GojsRow | null;
+    count(): number;
+    exists(): boolean;
+    page(page?: number, size?: number): GojsPage<GojsRow>;
+    /** 按表名分组：[{ [NA]: A行, [NB]: B行|null, [NC]: C行|null }] */
+    toList(): Array<Record<NA, A> & Record<NB, B | null> & Record<NC, C | null>>;
+    sql(): string;
+}
+
+/**
+ * 四表及以上的宽松构造器：where/select 的 lambda 按第一张表补全，
+ * toList() 退化为 GojsJoined（表数可变，类型上不逐列猜）。能跑，类型少一点。
+ */
+interface GojsJoinQueryN<T = GojsRow> {
+    leftJoin(on: (...rows: any[]) => boolean): GojsJoinQueryN<T>;
+    where(cond: string | object | ((row: T) => boolean) | ((...rows: any[]) => boolean), ...params: any[]): GojsJoinQueryN<T>;
+    orWhere(cond: string | object | ((row: T) => boolean) | ((...rows: any[]) => boolean), ...params: any[]): GojsJoinQueryN<T>;
+    orderBy(col: string | ((row: T) => any) | ((...rows: any[]) => any), dir?: "asc" | "desc"): GojsJoinQueryN<T>;
+    select<R extends object>(fn: (...rows: any[]) => R): GojsJoinQueryN<R>;
+    limit(n: number): GojsJoinQueryN<T>;
+    offset(n: number): GojsJoinQueryN<T>;
+    all(): GojsRow[];
+    one(): GojsRow | null;
+    count(): number;
+    exists(): boolean;
+    page(page?: number, size?: number): GojsPage<GojsRow>;
+    toList(): GojsJoined[];
     sql(): string;
 }
 

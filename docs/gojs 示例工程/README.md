@@ -11,6 +11,7 @@ api/topics.js          列表 + 分页 + 搜索   GET  /app/api/topics
 api/topics-page.js     同上，改用 db.from   GET  /app/api/topics-page
 api/employees-lambda.js  列表（lambda 条件 + 投影）  GET /app/api/employees-lambda
 api/topics-join.js     两表 leftJoin + toList      GET /app/api/topics-join
+api/topics-join3.js    三表 leftJoin + toList      GET /app/api/topics-join3
 api/topics-group.js    分组统计（groupBy/having）  GET /app/api/topics-group
 api/topic.js           详情                 GET  /app/api/topic?id=3
 api/topic-create.js    新增（含事务）       POST /app/api/topic-create
@@ -43,6 +44,7 @@ api/topic-create.js    新增（含事务）       POST /app/api/topic-create
    <data>/web/default/api/topics-page.js
    <data>/web/default/api/employees-lambda.js
    <data>/web/default/api/topics-join.js
+   <data>/web/default/api/topics-join3.js
    <data>/web/default/api/topics-group.js
    <data>/web/default/api/topic.js
    <data>/web/default/api/topic-create.js
@@ -124,6 +126,7 @@ web/api/topics/[id].js        →  /app/api/topics/3   （Request.Params.id === 
 | `.where((e) => e.deptId === dept)` | employees-lambda.js | 条件写成表达式：列名核对、外部变量直接用、编辑器有补全 |
 | `.select((e) => ({ id: e.id }))` | employees-lambda.js | 投影：键就是输出列名，拼错列名立刻报 |
 | `.leftJoin((t, c) => t.categoryId === c.id)` | topics-join.js | 两表；列必须带参数前缀，toList 按表名分组、没匹配给 null |
+| `.leftJoin((t,c,a)=>…).leftJoin((t,c,a)=>…)` | topics-join3.js | 三表；from 列全部表，每次全参 lambda 只写一个 on；toList 按三张表名分组 |
 | `.groupBy("created_at").count("n")` | topics-group.js | 分组统计：默认列是分组列 + 聚合列；having 在分组后过滤 |
 
 ## 别踩的坑

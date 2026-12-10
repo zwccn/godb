@@ -263,10 +263,10 @@ func (s *Server) newDBLink(name string, d *db.DB, holder *lazySession, in *gojs.
 	// 再把参数展开进 db.query，count 那条还要把同一段条件再抄一遍。
 	obj.Set("from", gojs.NewNative("from", func(args []gojs.Value) (gojs.Value, error) {
 		if len(args) == 0 {
-			return gojs.Null, fmt.Errorf("from 需要表名：from(\"employees\")，两表写 from(\"topic\", \"category\")")
+			return gojs.Null, fmt.Errorf("from 需要表名：from(\"employees\")，多表写 from(\"topic\", \"category\", \"type\")")
 		}
-		if len(args) > 2 {
-			return gojs.Null, fmt.Errorf("最多两张表：三表以上请写 SQL（db.query）")
+		if len(args) > maxJoinTables {
+			return gojs.Null, fmt.Errorf("一次最多 %d 张表（%d 次 leftJoin）；再多请用 db.query 写明确的 SQL", maxJoinTables, maxJoinTables-1)
 		}
 		tables := make([]string, 0, len(args))
 		for i := 0; i < len(args); i++ {

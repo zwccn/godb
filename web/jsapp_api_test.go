@@ -532,3 +532,17 @@ const d = 1;
 		t.Errorf("只应当有两条：%v", got)
 	}
 }
+
+// 三表以上：from 里的全部字面量表都按 + 拼接，lambda 第 N 个参数对第 N 张表。
+func TestChainTablesMulti(t *testing.T) {
+	got := chainTables(`
+const q = db.from("employees", "departments", "orders");
+const r = db.old.from("topics", "categories", "types");
+`)
+	if got["q"] != "employees+departments+orders" {
+		t.Errorf("三表应当拼成 a+b+c，实际 %v", got["q"])
+	}
+	if got["r"] != "old:topics+categories+types" {
+		t.Errorf("别名库三表应当带 old: 前缀，实际 %v", got["r"])
+	}
+}

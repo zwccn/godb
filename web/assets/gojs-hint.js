@@ -188,15 +188,23 @@
   // 第二个是第二张表。不做跨变量追踪（不认 `const q = db.from(...)` 之后再 `q.where`），
   // 那种情况补不出来就不补，宁缺勿错。
   // arrowParams 从一段源码里找**最后一个**箭头函数的参数表。
-  // 三种写法都要认：`(e) =>`、`(a, b) =>`、以及单参数省略括号的 `e =>`
+  // 三种写法都要认：`(e) =>`、`(a, b, c) =>`、以及单参数省略括号的 `e =>`
   // （源码里常写成 `select(x=>x.title)`，带括号的正则会整个漏掉）。
-  // 参数按位置对应表：第一个参数 → 第一张表，第二个 → 第二张表。
+  // 参数按位置对应表：第 1 个参数 → 第 1 张表，依次类推（支持三表以上的全参 lambda）。
   function arrowParams(seg) {
-    const re = /(\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*)\s*)?\)|([A-Za-z_$][\w$]*))\s*=>/g;
+    const ident = '[A-Za-z_$][\\w$]*';
+    // 带括号：`(a, b, c) =>`，捕获整串参数名，后面统一拆
+    const reParen = new RegExp('\\(\\s*(' + ident + '(?:\\s*,\\s*' + ident + ')*)\\s*\\)\\s*=>', 'g');
     let m;
     let last = null;
-    while ((m = re.exec(seg))) last = m;
-    return last ? [last[2], last[3], last[4]].filter(Boolean) : null;
+    while ((m = reParen.exec(seg))) last = m;
+    if (last) return last[1].split(',').map((s) => s.trim()).filter(Boolean);
+    // 不带括号的单参数：`e =>`
+    const reBare = new RegExp('(' + ident + ')\\s*=>', 'g');
+    let b;
+    let lastBare = null;
+    while ((b = reBare.exec(seg))) lastBare = b;
+    return lastBare ? [lastBare[1]] : null;
   }
 
   // lambdaTableOf 回答"这个名字是哪个 lambda 的参数、它绑到哪张表"。
@@ -221,14 +229,24 @@
       cands.push({ idx: m.index, keys: [key], after: text.slice(m.index + m[0].length) });
     }
 
-    // 3) `db.from("employees").where((e) => e.` —— 退而求其次；两表时两个键
+    // 3) `db.from("employees").where((e) => e.` —— 退而求其次；多表时按位置取全部表
     const reFrom = /db\s*\.\s*(?:([A-Za-z_$][\w$]*)\s*\.\s*)?from\s*\(/g;
     let f;
     while ((f = reFrom.exec(text))) {
-      const fm = /from\s*\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?\s*\)/.exec(text.slice(f.index));
-      if (!fm) continue;
-      const tables = [fm[1], fm[2]].filter(Boolean);
-      const keys = tables.map((t) => (f[1] ? f[1] + ':' + t : t));
+      // 从 from( 之后把连续的字符串字面量取出来（"a", "b", "c"…，支持三表以上）
+      const inside = text.slice(f.index + f[0].length);
+      const names = [];
+      // 表名后允许：逗号（继续下一个）、右括号（from 结束）、行尾
+      const reItem = /^\s*"([^"]+)"\s*(,|\)|$)/;
+      let rest = inside;
+      let item;
+      while ((item = reItem.exec(rest))) {
+        names.push(item[1]);
+        if (item[2] !== ',') break;
+        rest = rest.slice(item[0].length); // 吃掉 "名字" 和逗号，继续下一个
+      }
+      if (!names.length) continue;
+      const keys = names.map((t) => (f[1] ? f[1] + ':' + t : t));
       cands.push({ idx: f.index, keys: keys, after: text.slice(f.index + f[0].length) });
     }
 

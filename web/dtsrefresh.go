@@ -3,6 +3,7 @@ package web
 import (
 	"log"
 
+	"godb/config"
 	"godb/db"
 	"godb/gojs"
 )
@@ -44,12 +45,53 @@ func (s *Server) RefreshDTS() {
 	if dr == "" {
 		return
 	}
-	changed, err := gojs.WriteDTSWithSchema(gojs.SiteRoot(dr, s.mainSiteName()), DTSTables(s.DB))
+	root := gojs.SiteRoot(dr, s.mainSiteName())
+
+	// 收集所有库的表结构，让 use("库") / db.<别名> 在编辑器里也有行类型。
+	// 单库实例（s.DBs == nil）退回老的单库生成，行为完全不变。
+	if s.DBs == nil {
+		changed, err := gojs.WriteDTSWithSchema(root, DTSTables(s.DB))
+		if err != nil {
+			log.Printf("注意: 刷新 gojs.d.ts 失败（编辑器补全会用旧表结构）: %v", err)
+			return
+		}
+		if changed {
+			log.Printf("已刷新 gojs.d.ts（%d 张表）", len(s.DB.Tables()))
+		}
+		return
+	}
+
+	// 别名来自主站点 db.js：别名 → 库名，反查成 库名 → 别名列表。
+	aliasesOf := map[string][]string{}
+	if dbc, err := config.LoadSiteDB(root); err == nil {
+		for alias, target := range dbc.Links {
+			aliasesOf[target] = append(aliasesOf[target], alias)
+		}
+	}
+
+	schemas := make([]gojs.DBSchema, 0, len(s.DBs.Names()))
+	for _, name := range s.DBs.Names() {
+		d, err := s.DBs.Get(name)
+		if err != nil || d == nil {
+			continue
+		}
+		schemas = append(schemas, gojs.DBSchema{
+			Name:    name,
+			Tables:  DTSTables(d),
+			Aliases: aliasesOf[name],
+		})
+	}
+	defaultName := ""
+	if s.DB != nil {
+		defaultName = s.DB.Name
+	}
+
+	changed, err := gojs.WriteDTSAll(root, schemas, defaultName)
 	if err != nil {
 		log.Printf("注意: 刷新 gojs.d.ts 失败（编辑器补全会用旧表结构）: %v", err)
 		return
 	}
 	if changed {
-		log.Printf("已刷新 gojs.d.ts（%d 张表）", len(s.DB.Tables()))
+		log.Printf("已刷新 gojs.d.ts（%d 个库）", len(schemas))
 	}
 }

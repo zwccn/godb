@@ -33,6 +33,10 @@ interface GojsRow {
     [column: string]: any;
 }
 
+// 注：GojsSchemas（库名 → 行类型映射）与 GojsDBLinks（别名 → 句柄）
+// 由表结构生成段定义，单库/空库也会给空定义 —— use / db.<别名> 引用它们，
+// 少了整份 d.ts 会报"找不到名字"。定义只在生成段出现一次（interface 重名会覆盖）。
+
 interface GojsRequest {
     /** 请求方法："GET" / "POST" … */
     readonly Method: string;
@@ -152,9 +156,16 @@ interface GojsDBError {
  * 句柄上的方法与 db 上的同名方法行为一致，只是都跑在这个事务里。
  * 脚本结束时还没 commit/rollback 的事务会被自动回滚，并且本次请求返回 500。
  */
-interface GojsTx {
-    query(sql: string, ...params: any[]): GojsRow[];
-    one(sql: string, ...params: any[]): GojsRow | null;
+/**
+ * 事务句柄。S 是当前库的「表名 → 行类型」映射（见 GojsSchema）。
+ *
+ * 泛型只是为了在脚本里明确写出别的库时用对行类型；平时 db.begin() 拿到的
+ * 就是默认值 GojsSchema（当前库），写法完全不变。
+ */
+interface GojsTx<S = GojsSchema> {
+    /** SQL 结果的类型推不出来（SQL 是字符串）：需要列补全时显式给行类型 */
+    query<T = GojsRow>(sql: string, ...params: any[]): T[];
+    one<T = GojsRow>(sql: string, ...params: any[]): T | null;
     exec(sql: string, ...params: any[]): number;
     try(sql: string, ...params: any[]): [any, GojsDBError | null];
     insert(table: string, row: object | object[]): number | null;
@@ -162,8 +173,8 @@ interface GojsTx {
     update(table: string, values: object, cond: object): number;
     delete(table: string, cond: object): number;
     /** 链式查询，和 db.from 一样，只是跑在这个事务里；表名给得出来就带行类型 */
-    from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
-    from<A extends keyof GojsSchema, B extends keyof GojsSchema>(a: A, b: B): GojsJoinQuery<GojsSchema[A], GojsSchema[B]>;
+    from<K extends keyof S>(table: K): GojsQuery<S[K]>;
+    from<A extends Extract<keyof S, string>, B extends Extract<keyof S, string>>(a: A, b: B): GojsJoinQuery<S[A], S[B], A, B>;
     from(table: string, second: string): GojsJoinQuery;
     from(table: string): GojsQuery;
     /** 提交。没有进行中的事务会报错。 */
@@ -172,11 +183,19 @@ interface GojsTx {
     rollback(): void;
 }
 
-interface GojsDB {
-    /** 查询，返回对象数组；出错抛异常 */
-    query(sql: string, ...params: any[]): GojsRow[];
-    /** 只要第一行；查不到返回 null */
-    one(sql: string, ...params: any[]): GojsRow | null;
+/**
+ * 库句柄。S 是「表名 → 行类型」映射：默认 GojsSchema（当前库），
+ * 换库时 use("别的库") / db.<别名> 会给出那个库的 S，行类型跟着变。
+ */
+interface GojsDB<S = GojsSchema> {
+    /**
+     * SQL 结果的类型推不出来（SQL 是字符串字面量，编辑器不会解析）：
+     * 要列补全就显式给行类型 —— db.query<GojsSchema["employees"]>("...")。
+     * 链式查询（db.from）不需要，表名就能定行类型，优先用它。
+     */
+    query<T = GojsRow>(sql: string, ...params: any[]): T[];
+    /** 只要第一行；查不到返回 null。类型标注同 query */
+    one<T = GojsRow>(sql: string, ...params: any[]): T | null;
     /** 写操作，返回影响行数 */
     exec(sql: string, ...params: any[]): number;
     /** 不抛错的版本：[结果, 错误] */
@@ -191,19 +210,20 @@ interface GojsDB {
     delete(table: string, cond: object): number;
     /**
      * 链式查询。表名给得出来，行类型就自动带上（写 e. 就有列名补全）；
-     * 两张表时返回 GojsJoinQuery，配 leftJoin + toList 用。
+     * 两张表时返回 GojsJoinQuery，配 leftJoin + toList 用，两表行类型各自独立。
      */
-    from<K extends keyof GojsSchema>(table: K): GojsQuery<GojsSchema[K]>;
-    from<A extends keyof GojsSchema, B extends keyof GojsSchema>(a: A, b: B): GojsJoinQuery<GojsSchema[A], GojsSchema[B]>;
+    from<K extends keyof S>(table: K): GojsQuery<S[K]>;
+    from<A extends Extract<keyof S, string>, B extends Extract<keyof S, string>>(a: A, b: B): GojsJoinQuery<S[A], S[B], A, B>;
     from(table: string): GojsQuery;
+    from(table: string, second: string): GojsJoinQuery;
     /**
      * 表名直接当属性，省掉字符串：db.table.articles.where((e) => e.id === 1).one()。
      * 每张表给对应的 GojsQuery<行类型>，写 e. 就有这一列的补全。
      * 和 from 的区别只在写法，能力完全一样。
      */
-    table: { [K in keyof GojsSchema]: GojsQuery<GojsSchema[K]> };
+    table: { [K in keyof S]: GojsQuery<S[K]> };
     /** 开事务（不支持嵌套）；记得 commit/rollback，忘了会在脚本结束时自动回滚并报错 */
-    begin(): GojsTx;
+    begin(): GojsTx<S>;
     /**
      * 把一段代码包进事务：正常返回就提交，抛错就回滚。
      *
@@ -211,7 +231,7 @@ interface GojsDB {
      *
      * 回调的返回值会原样返回；和 begin() 不能嵌套（同一份事务状态）。
      */
-    tx<T>(fn: (t: GojsTx) => T): T;
+    tx<T>(fn: (t: GojsTx<S>) => T): T;
     /**
      * 当前连的是哪个库（默认库的名字）。
      *
@@ -240,6 +260,11 @@ interface GojsDB {
      * 固定别名写在 db.js 里（db1 = from("shop")），脚本里用 db.db1 即可，
      * 不必每次都写库名字符串。
      */
+    /**
+     * 库名是字面量且在白名单里时，返回那个库的句柄，行类型跟着换库。
+     * 变量库名 / 没生成进声明的库走下面的兜底（仍是当前库的类型，运行时会按名字切换）。
+     */
+    use<K extends keyof GojsSchemas>(name: K): GojsDB<GojsSchemas[K]>;
     use(name: string): GojsDB;
 }
 
@@ -252,8 +277,11 @@ interface GojsDB {
 interface GojsQuery<T = GojsRow> {
     /** 只取这些列（不调就是 *）。只接受列名，表达式请用 db.query */
     select(...cols: (string | string[])[]): GojsQuery<T>;
-    /** 投影：返回对象的键是输出列名，值必须是一列 —— select((e) => ({ id: e.id })) */
-    select(fn: (row: T) => object): GojsQuery<GojsRow>;
+    /**
+     * 投影：对象字面量的键就是输出列名，值必须是某一列 —— select((e) => ({ id: e.id }))。
+     * 泛型把投影形状带回结果行：rows[0]. 会按这里写的键补全，拼错键直接标红。
+     */
+    select<R extends object>(fn: (row: T) => R): GojsQuery<R>;
     /**
      * 条件，三种写法都行：
      *   where("dept_id = ?", 1)      片段 + 参数
@@ -329,32 +357,46 @@ interface GojsGroupQuery<T = GojsRow> {
  * 只支持两张表 + 一次 left join；条件里的列必须带参数前缀（t.id），
  * 因为裸列名归哪张表只能猜。
  */
-interface GojsJoinQuery<A = GojsRow, B = GojsRow> {
+/**
+ * 两表构造器。
+ *
+ * A/B 是两张表的行类型；NA/NB 是两张表的名字（字符串字面量，默认 string 兼容
+ * 老写法），只有 from("a","b") 给了字面量表名时 toList() 才知道按哪两个键分组。
+ */
+interface GojsJoinQuery<A = GojsRow, B = GojsRow, NA extends string = string, NB extends string = string> {
     /** 两张表怎么对上：leftJoin((t, c) => t.categoryId === c.id) */
-    leftJoin(on: ((a: A, b: B) => boolean)): GojsJoinQuery<A, B>;
+    leftJoin(on: ((a: A, b: B) => boolean)): GojsJoinQuery<A, B, NA, NB>;
     /** 条件可以只写一个参数（第一张表），也可以写两个 */
-    where(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
-    orWhere(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B>;
-    orderBy(col: string | ((a: A, b: B) => any) | ((a: A) => any), dir?: "asc" | "desc"): GojsJoinQuery<A, B>;
+    where(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B, NA, NB>;
+    orWhere(cond: ((a: A, b: B) => boolean) | string | object, ...params: any[]): GojsJoinQuery<A, B, NA, NB>;
+    orderBy(col: string | ((a: A, b: B) => any) | ((a: A) => any), dir?: "asc" | "desc"): GojsJoinQuery<A, B, NA, NB>;
     /**
      * 投影：键是输出列名，值必须是某一张表的一列。
      * 投影之后 all() 是平铺结果（列名就是你起的键），toList() 不再适用。
+     * 投影形状会带回结果行：rows[0]. 按这里写的键补全。
      */
-    select(fn: (a: A, b: B) => object): GojsJoinQuery<GojsRow, GojsRow>;
-    limit(n: number): GojsJoinQuery<A, B>;
-    offset(n: number): GojsJoinQuery<A, B>;
-    /** 平铺结果：列名是「别名__列」（t__id） */
+    select<R extends object>(fn: (a: A, b: B) => R): GojsJoinQuery<R, GojsRow, NA, NB>;
+    limit(n: number): GojsJoinQuery<A, B, NA, NB>;
+    offset(n: number): GojsJoinQuery<A, B, NA, NB>;
+    /** 平铺结果：列名是「别名__列」（t__id）。别名是 lambda 参数名，推不出来，仍是 GojsRow */
     all(): GojsRow[];
     one(): GojsRow | null;
     count(): number;
     exists(): boolean;
     /** 一页：rows 是平铺结果（列名「别名__列」），total/pages 同单表分页 */
     page(page?: number, size?: number): GojsPage<GojsRow>;
-    /** 按表名分组：[{ topic: {...}, category: {...}|null }] */
-    toList(): GojsJoined[];
+    /**
+     * 按表名分组：[{ [NA]: A行, [NB]: B行 | null }]。
+     * 右表没匹配上时是 null；两张表同名时会合并成一个键（取 B）。
+     */
+    toList(): Array<Record<NA, A> & Record<NB, B | null>>;
     sql(): string;
 }
 
+/**
+ * 兜底的两表分组结果：表名是变量（不是字面量）时用这个。
+ * from(tableVar, otherVar) 的 toList() 落到它，键名靠运行时，类型上不猜。
+ */
 interface GojsJoined {
     [table: string]: any;
 }
@@ -447,10 +489,14 @@ declare const Response: GojsResponse;
  *     // db.js：db1 = from("shop");
  *     db.db1.from("orders").all();   // db1 固定连 shop 库
  *
- * 别名句柄和 db 是同一类型，但 d.ts 里认不出每个别名指向哪个库的表结构，
- * 所以 db.db1 的类型按 GojsDB 给（列补全仍由编辑器按库下发，不受影响）。
+ * 生成声明时会按站点 db.js 的别名产出 GojsDBLinks（别名 → 对应库的句柄），
+ * 所以 db.db1 的行类型是按 shop 库给的。
+ *
+ * 这里刻意不再用 Record<string, any> 兜底：any 会把具名别名的类型整个吞掉，
+ * 等于别名强类型白做。没登记进 db.js 的属性本来就访问不到（运行时按白名单拒绝），
+ * 编辑器标红和行为是一致的。
  */
-declare const db: GojsDB & Record<string, any>;
+declare const db: GojsDB & GojsDBLinks;
 
 /**
  * 出网请求（同步）。默认关闭，需在设置页开启。
@@ -525,12 +571,24 @@ func FullDTS(tables []TableDecl) string {
 	return DTS + "\n" + SchemaSection(tables)
 }
 
+// FullDTSAll 是多库版本的 FullDTS：一次生成所有库的表结构 + 别名句柄。
+// schemas 为空时退回单库的空兜底声明。
+func FullDTSAll(schemas []DBSchema, defaultName string) string {
+	section := SchemaSectionAll(schemas, defaultName)
+	if section == "" {
+		return DTS + "\n" + emptySchemaSection
+	}
+	return DTS + "\n" + section
+}
+
 // emptySchemaSection 是"当前库还没有表"时的表结构段。
 const emptySchemaSection = `// ---- 表结构（当前库还没有表）----
 //
 // 空声明也要留着：from / table / type / as 都引用 GojsSchema，
 // 少了它整份声明文件会报"找不到 GojsSchema"。
 interface GojsSchema {}
+interface GojsSchemas {}
+interface GojsDBLinks {}
 `
 
 // WriteDTS 把声明文件写进 web/（不含表结构）。
@@ -547,9 +605,19 @@ func WriteDTS(webRoot string) error {
 // 返回值给调用方做日志用：表结构没变就不该反复刷文件（外部编辑器会以为文件被改，
 // 白白触发一次重新索引）。
 func WriteDTSWithSchema(webRoot string, tables []TableDecl) (bool, error) {
-	path := filepath.Join(webRoot, dtsName)
-	want := FullDTS(tables)
+	return writeDTSContent(webRoot, FullDTS(tables))
+}
 
+// WriteDTSAll 是多库版本的写入：按所有库 + 别名刷新声明文件。
+// 返回内容是否真的变了（没变就不写，避免编辑器反复重新索引）。
+func WriteDTSAll(webRoot string, schemas []DBSchema, defaultName string) (bool, error) {
+	return writeDTSContent(webRoot, FullDTSAll(schemas, defaultName))
+}
+
+// writeDTSContent 是两种写入共用的落盘逻辑。
+// 只有带我们标记的文件才覆盖 —— 用户自己写的声明一个字节不动。
+func writeDTSContent(webRoot, want string) (bool, error) {
+	path := filepath.Join(webRoot, dtsName)
 	b, err := os.ReadFile(path)
 	if err == nil && !strings.HasPrefix(string(b), dtsMarker) {
 		return false, nil // 用户的文件，不覆盖

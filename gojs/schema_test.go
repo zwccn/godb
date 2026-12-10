@@ -150,10 +150,80 @@ func TestFullDTSNoTables(t *testing.T) {
 	if !strings.Contains(out, "interface GojsSchema") {
 		t.Error("没有表时也应当有空的 GojsSchema 兜底声明")
 	}
-	if strings.Count(out, "interface GojsSchema") != 1 {
+	// 精确匹配 "interface GojsSchema {"：GojsSchemas（多库映射）也含 GojsSchema 子串，
+	// 不能用模糊计数，否则会把兜底的那个空接口算进来。
+	if strings.Count(out, "interface GojsSchema {") != 1 {
 		t.Error("GojsSchema 只能声明一次（重名会覆盖）")
 	}
 	if !strings.Contains(FullDTS([]TableDecl{{Name: "x"}}), "interface GojsSchema") {
 		t.Error("有表时应当追加表结构段")
+	}
+}
+
+// 多库生成：默认库用老命名，别的库各有自己的映射接口，别名指向对应库。
+// 这是 use("库") / db.<别名> 强类型的基础。
+func TestSchemaSectionAll(t *testing.T) {
+	schemas := []DBSchema{
+		{
+			Name: "godb",
+			Tables: []TableDecl{{
+				Name:    "employees",
+				Columns: []ColumnDecl{{Name: "id", PGType: "integer", NotNull: true}},
+			}},
+		},
+		{
+			Name:    "shop",
+			Aliases: []string{"db1", "sales"},
+			Tables: []TableDecl{{
+				Name:    "employees", // 和默认库同名，不能撞接口名
+				Columns: []ColumnDecl{{Name: "id", PGType: "integer", NotNull: true}},
+			}},
+		},
+	}
+	out := SchemaSectionAll(schemas, "godb")
+	for _, want := range []string{
+		"interface GojsSchema {",
+		"employees: GojsTableEmployees;",            // 默认库保持老命名
+		"interface GojsTableEmployees {",            // 默认库表接口
+		"interface GojsLibShopEmployees {",          // 别的库表接口带库前缀，不撞名
+		"interface GojsLibGodb {",                   // 默认库映射接口
+		"interface GojsLibShop {",                   // shop 库映射接口
+		`"godb": GojsLibGodb;`,                     // use("godb")
+		`"shop": GojsLibShop;`,                     // use("shop")
+		"db1: GojsDB<GojsLibShop>;",                // 别名指向 shop
+		"sales: GojsDB<GojsLibShop>;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("多库声明缺少 %q\n---\n%s", want, out)
+		}
+	}
+
+	// 三个名字各定义一次（interface 重名会覆盖）
+	for _, name := range []string{"GojsSchema", "GojsSchemas", "GojsDBLinks"} {
+		if n := strings.Count(out, "interface "+name+" {"); n != 1 {
+			t.Errorf("interface %s 定义了 %d 次，期望 1 次", name, n)
+		}
+	}
+}
+
+// 别名名/库名是刁钻标识符时也要能放进 interface 键（加引号）。
+func TestSchemaSectionAllQuoting(t *testing.T) {
+	out := SchemaSectionAll([]DBSchema{{
+		Name:    "user log",
+		Aliases: []string{"2fa"},
+		Tables:  []TableDecl{{Name: "t", Columns: []ColumnDecl{{Name: "a", PGType: "text"}}}},
+	}}, "user log")
+	for _, want := range []string{`"user log":`, `"2fa": GojsDB<`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("多库声明里缺 %q（刁钻名字没加引号）\n---\n%s", want, out)
+		}
+	}
+}
+
+// 默认库名传错时不崩：退回第一个库，GojsSchema 仍有内容。
+func TestSchemaSectionAllBadDefault(t *testing.T) {
+	out := SchemaSectionAll([]DBSchema{{Name: "only", Tables: []TableDecl{{Name: "t"}}}}, "不存在")
+	if !strings.Contains(out, "interface GojsSchema {") {
+		t.Error("默认库名传错时 GojsSchema 应当退回第一个库")
 	}
 }

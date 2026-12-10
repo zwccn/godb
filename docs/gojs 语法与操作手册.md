@@ -992,9 +992,9 @@ Response.Ok({ latest, one, page: p, joined: joined.length, updated, local,
 - 事务各归各的库：`db.db1.begin()` 只锁 shop，**不能跨库原子提交**（各库独立 WAL），
   要么各自 commit，要么各自回滚。忘了提交的写入在脚本结束时会被回滚。
 - 每个库一个会话（同一个浏览器的会话 id 一致），互不串。
-- 编辑器里 `db.db1.` 有方法补全，`db.db1.from("` / `db.db1.table.` 按**那个库**的表名补全。
-  但**类型层面**不知道别名库的表结构（`gojs.d.ts` 只按当前库生成），所以
-  `db.db1` 在 TS/JSDoc 里是 `any` —— 补全照旧，类型检查没有。见 §4.9「强类型链式」。
+- 别名在类型层面也是强类型：`gojs.d.ts` 按所有库生成表结构，`db.db1` 直接指向
+  shop 库的句柄，`db.db1.from("orders").one()!.amount` 有列补全与拼错标红。
+  编辑器里 `db.db1.from("` / `db.db1.table.` 同样按**那个库**补全。见 §4.9「类型覆盖」。
 
 **同一个库不要开"一读一写两个连接"**：godb 每个库同时只允许一个写事务（库级写锁），
 表锁又是表级 S/X 严格 2PL —— 写事务持着 X 锁时，另一个连接读同一张表只会等到超时。
@@ -1234,9 +1234,25 @@ const rows = db.from("orders", "order_items")
 // 5) 事务里的链式也带类型（t.from 同样是泛型）
 const n = db.tx((t) => t.from("orders").where((o) => o.paid === true).count());
 
-// 6) 手写 SQL：类型不会自己来，用 JSDoc 标一下
+// 6) 手写 SQL：SQL 是字符串，编辑期不会解析，显式给行类型（二选一）
+const raw = db.query<GojsSchema["orders"]>("select * from orders where paid = ?", true);
 /** @type {GojsSchema["orders"][]} */
-const raw = db.query("select * from orders where paid = ?", true);
+const raw2 = db.query("select * from orders where paid = ?", true);
+
+// 7) 投影：结果行的键就是对象字面量里写的键，拼错标红
+const mini = db.from("orders").select((o) => ({ id: o.id, total: o.amount })).all();
+mini[0].total;
+
+// 8) 两表 toList：按真实表名分组，没匹配上的右表是 null
+const pair = db.from("orders", "order_items")
+    .leftJoin((o, i) => o.id === i.orderId).toList();
+pair[0].orders.id;        // 左表
+pair[0].order_items?.id;  // 右表可能 null
+
+// 9) 换库 / 别名：行类型按目标库给
+const shop = db.use("shop");        // shop 库的表结构
+shop.from("orders").one();
+db.db1.from("orders").one();        // db.js 里 db1 = from("shop")
 ```
 
 类型覆盖到哪一层，这张表说清楚（避免"以为有其实是 any"）：
@@ -1249,12 +1265,12 @@ const raw = db.query("select * from orders where paid = ?", true);
 | `.groupBy(...).all()` | ⚠️ `GojsRow[]`，键是分组列 + 自己起的聚合输出名（类型推不出） |
 | `.page()` | ✅ `GojsPage<行类型>` |
 | `.all()` / `.one()` | ✅ 行数组 / 行或 `null` |
-| `.select((o) => ({ … }))` 投影 | ⚠️ 退化为 `GojsRow`（键是你自己起的，d.ts 不猜） |
-| `leftJoin(...).toList()` | ⚠️ 退化为 `GojsJoined`（按表名分组，键不可知） |
-| `leftJoin(...).page()` / `.select(...)` | ⚠️ 可调用；`page()` 的 rows 是 `GojsRow[]`，`select` 之后 `toList()` 不再适用 |
-| `db.query("…")` | ⚠️ `GojsRow`，要自己 `@type` |
-| `db.别名.xxx` | ⚠️ `any`：类型层面不知道那个库有哪些表，**只有编辑器运行时补全** |
-| `db.use("别的库")` | ⚠️ 按**当前库**的 `GojsSchema` 校验 —— 两个库表结构不同时会误报/漏报 |
+| `.select((o) => ({ dept: o.deptId, n: o.name }))` 投影 | ✅ 按投影形状推导：结果行的键就是 `dept` / `n`，拼错标红 |
+| `leftJoin(...).toList()` | ✅ 按两张表的**表名**分组：`{ topics: 行, category: 行 \| null }[]`（右表没匹配是 `null`；两表同名时合成一个键） |
+| `leftJoin(...).page()` / `.select(...)` | `page()` 的 rows 是 `GojsRow[]`（平铺列是「别名__列」，别名是运行时 lambda 参数名，推不出）；`select` 投影 ✅ 推导，之后 `toList()` 不再适用 |
+| `db.query("…")` | ⚠️ SQL 是字符串，编辑期不解析；用泛型给行类型：`db.query<GojsSchema["orders"]>("…")`，或继续 `@type` |
+| `db.别名.xxx` | ✅ 按别名指向的库给行类型（声明里按 db.js 的别名生成）；未登记的别名访问不到（运行时也拒绝） |
+| `db.use("别的库")` | ✅ 库名是字面量时按那个库给行类型（两库表结构不同不会误报）；变量库名走兜底，仍是当前库类型 |
 
 > 列名的写法有一条要知道：**运行时**忽略大小写和下划线（`e.deptId` 就是 `dept_id`），
 > 但 `d.ts` 里只有库里的真实列名。所以在 VS Code 里 `e.deptId` 会被 `checkJs` 标红 ——
@@ -2051,6 +2067,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.21 | 2026-12-10 | §4.9 强类型补齐四处退化：`select` 投影按对象形状推导、`toList` 按表名分组带两表行类型、`db.别名` 按别名指向的库给行类型、`db.use("库")` 按库名字面量换库类型；`query` / `one` 加泛型参数 `<行类型>` 代替手写 `@type`；d.ts 生成改为按所有库产出 `GojsSchemas` / `GojsDBLinks`（默认库保持 `GojsSchema` 老命名），两处仍推不出并在表里注明：SQL 字符串不解析、join `all()` 的「别名__列」平铺列名 |
 | v1.20 | 2026-12-10 | §4.3.1 新增分组统计：`groupBy`（列名/lambda）、`having`（三种入参）、`sum/avg/min/max(列, 输出名)`、`count("n")` 聚合列（含 `distinct`）；`count()` 双形态与分组防呆；§4.9 类型覆盖表补 `GojsRow[]` 退化说明；d.ts 加 `GojsGroupQuery`，补全与 hint 同步 |
 | v1.19 | 2026-12-09 | §4.3.2 补三条强类型口径：`includes/startsWith/endsWith` 的参数按字面量转义（`%` `_` 不再当通配符）、条件的值类型和列类型对不上时翻译期就报（`boolean` 比数字、文本比数字、日期比数字）、`>`/`<` 和 `null` 比直接报错；两表 `leftJoin` 的参数名挡 SQL 关键字与重名；投影的输出列名不合法时自动加引号；§4.9 类型覆盖表补两表 `t.from` / join `page()` / join `select()`，并说明"驼峰列名在 VS Code 里会被标红"的原因 |
 | v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举；补别名上的完整链式示例（where/orderBy/limit/select/page/leftJoin/tx）与「支持/不支持」对照；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」与「强类型链式」（含类型覆盖到哪层的对照表）；`GojsTx.from` 补泛型 |

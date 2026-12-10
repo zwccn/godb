@@ -211,33 +211,159 @@ func SchemaSection(tables []TableDecl) string {
 	b.WriteString("}\n\n")
 
 	for i, t := range tables {
-		iface := ifaces[i]
-		if c := tsComment(t.Comment); c != "" {
-			b.WriteString("/** " + c + " */\n")
+		writeTableIface(&b, ifaces[i], t)
+	}
+	// 单库生成也要给这两个名字一个定义：静态 DTS 的 use / db.<别名> 引用它们。
+	// 单库实例没有别的库和别名，给空实现即可（use 走字符串兜底重载）。
+	b.WriteString("interface GojsSchemas {}\n\n")
+	b.WriteString("interface GojsDBLinks {}\n")
+	return b.String()
+}
+
+// writeTableIface 生成一张表的 interface（注释 + 字段）。
+// SchemaSection 和多库生成共用，避免两处字段/注释规则漂移。
+func writeTableIface(b *strings.Builder, iface string, t TableDecl) {
+	if c := tsComment(t.Comment); c != "" {
+		b.WriteString("/** " + c + " */\n")
+	}
+	b.WriteString("interface " + iface + " {\n")
+	for _, c := range t.Columns {
+		var tags []string
+		if c.Primary {
+			tags = append(tags, "主键")
 		}
-		b.WriteString("interface " + iface + " {\n")
-		for _, c := range t.Columns {
-			var tags []string
-			if c.Primary {
-				tags = append(tags, "主键")
+		if c.PGType != "" {
+			tags = append(tags, c.PGType)
+		}
+		doc := tsComment(c.Comment)
+		if doc != "" {
+			doc = " " + doc
+		}
+		if len(tags) > 0 {
+			b.WriteString("    /** " + strings.Join(tags, " · ") + doc + " */\n")
+		} else if doc != "" {
+			b.WriteString("    /**" + doc + " */\n")
+		}
+		b.WriteString("    " + tsField(c.Name) + ": " + tsType(c.PGType, c.NotNull) + ";\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+// DBSchema 是生成多库声明时一个库的输入。
+//
+// Name 是库名（进 GojsSchemas 的键，也是 use("...") 的实参）；
+// Aliases 是站点 db.js 里登记、指向这个库的别名（进 GojsDBLinks）。
+type DBSchema struct {
+	Name    string
+	Tables  []TableDecl
+	Aliases []string
+}
+
+// SchemaSectionAll 生成多库的表结构段。
+//
+// 产出三样东西，都靠 interface 合并追加到 DTS 里的空兜底声明：
+//  1. GojsSchema —— 默认库，保持老写法 GojsSchema["表"][] 不变；
+//  2. GojsSchemas —— 库名 → 该库的行类型映射，use("库") 拿到它；
+//  3. GojsDBLinks —— 别名 → GojsDB<该库映射>，db.<别名> 拿到它。
+//
+// 每个库各有自己的表 interface（带库名前缀），跨库同名表不会撞。
+// defaultName 不在 schemas 里时按第一个库处理；schemas 为空时不产出（
+// FullDTS 会用空 schema 兜底）。
+func SchemaSectionAll(schemas []DBSchema, defaultName string) string {
+	if len(schemas) == 0 {
+		return ""
+	}
+
+	// 定位默认库：按名字找，找不到就用第一个，保证 GojsSchema 一定有内容。
+	defIdx := 0
+	for i, sc := range schemas {
+		if strings.EqualFold(sc.Name, defaultName) {
+			defIdx = i
+			break
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("\n// ---- 表结构（按所有库自动生成，改表之后重新打开控制台即可刷新）----\n//\n")
+	b.WriteString("// GojsSchema 是默认库（" + schemas[defIdx].Name + "）的表：老写法 GojsSchema[\"表\"][] 继续可用。\n")
+	b.WriteString("// 别的库用 db.use(\"库名\") / db.<别名>，行类型按各自的库给。\n")
+	b.WriteString("// numeric 与日期时间在脚本里是字符串，照声明写才不会拼错。\n\n")
+
+	// 每个库一套 interface 名：库名做前缀，跨库同名表不撞。
+	// schemaName[i] 是该库的「表 → 行类型」映射接口名。
+	type lib struct {
+		schema string
+		ifaces []string // 这个库每张表的 interface 名
+	}
+	libs := make([]lib, len(schemas))
+	taken := map[string]bool{}
+	for i, sc := range schemas {
+		base := "GojsLib" + identOf(sc.Name)
+		name := base
+		for n := 2; taken[name]; n++ {
+			name = fmt.Sprintf("%s%d", base, n)
+		}
+		taken[name] = true
+		libs[i].schema = name
+		// 默认库的表 interface 用老前缀 GojsTableXxx（兼容既有脚本与测试），
+		// 非默认库才加库名前缀，避免跨库同名表撞名。
+		tablePrefix := name
+		if i == defIdx {
+			tablePrefix = "GojsTable"
+		}
+		libs[i].ifaces = make([]string, len(sc.Tables))
+		seen := map[string]bool{}
+		for j, t := range sc.Tables {
+			tn := tablePrefix + identOf(t.Name)
+			for n := 2; seen[tn]; n++ {
+				tn = fmt.Sprintf("%s%d", tn, n)
 			}
-			if c.PGType != "" {
-				tags = append(tags, c.PGType)
-			}
-			doc := tsComment(c.Comment)
-			if doc != "" {
-				doc = " " + doc
-			}
-			if len(tags) > 0 {
-				b.WriteString("    /** " + strings.Join(tags, " · ") + doc + " */\n")
-			} else if doc != "" {
-				b.WriteString("    /**" + doc + " */\n")
-			}
-			b.WriteString("    " + tsField(c.Name) + ": " + tsType(c.PGType, c.NotNull) + ";\n")
+			seen[tn] = true
+			libs[i].ifaces[j] = tn
+		}
+	}
+
+	// 默认库再给一个 GojsSchema 别名层：interface 不能 extends 映射类型，
+	// 所以这里直接把表键抄一遍；写法和老的单库生成完全一致。
+	b.WriteString("interface GojsSchema {\n")
+	for j, t := range schemas[defIdx].Tables {
+		b.WriteString("    " + tsField(t.Name) + ": " + libs[defIdx].ifaces[j] + ";\n")
+	}
+	b.WriteString("}\n\n")
+
+	// 每个库的表 interface + 「表 → 行」映射接口。
+	for i, sc := range schemas {
+		for j, t := range sc.Tables {
+			writeTableIface(&b, libs[i].ifaces[j], t)
+		}
+		b.WriteString("interface " + libs[i].schema + " {\n")
+		for j, t := range sc.Tables {
+			b.WriteString("    " + tsField(t.Name) + ": " + libs[i].ifaces[j] + ";\n")
 		}
 		b.WriteString("}\n\n")
 	}
+
+	// 追加到 DTS 里的空 GojsSchemas / GojsDBLinks（interface 合并）。
+	b.WriteString("interface GojsSchemas {\n")
+	for i, sc := range schemas {
+		b.WriteString("    " + jsonKey(sc.Name) + ": " + libs[i].schema + ";\n")
+	}
+	b.WriteString("}\n\n")
+
+	b.WriteString("interface GojsDBLinks {\n")
+	for i, sc := range schemas {
+		for _, alias := range sc.Aliases {
+			b.WriteString("    " + tsField(alias) + ": GojsDB<" + libs[i].schema + ">;\n")
+		}
+	}
+	b.WriteString("}\n\n")
 	return b.String()
+}
+
+// jsonKey 把库名变成合法的 interface 键（库名允许字母数字下划线，但保险起见加引号）。
+func jsonKey(name string) string {
+	b, _ := json.Marshal(name)
+	return string(b)
 }
 
 func firstTableName(tables []TableDecl) string {

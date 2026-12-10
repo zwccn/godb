@@ -613,7 +613,23 @@ func (s *Server) siteStatesView() []siteView {
 	return out
 }
 
-// ensureSiteDirs 建好站点目录（脚本 + 静态）。已存在的目录不受影响。
+// EnsureSiteDB 确保站点根目录有一份 db.js：缺失时写默认（不限库），
+// 已有的文件绝不覆盖 —— 用户手改过的配置比任何默认值都权威。
+//
+// 为什么需要它：db.js 之前只在「保存站点配置」时写。旧版本建的站点目录
+// （或从老数据迁过来的目录）没有这个文件，启动时不补，文件列表里就永远
+// 看不到「数据库配置文件」。启动时过一遍，缺失的补上，幂等。
+func EnsureSiteDB(siteRoot string) error {
+	if strings.TrimSpace(siteRoot) == "" {
+		return nil
+	}
+	if _, err := os.Stat(config.SiteDBPath(siteRoot)); err == nil {
+		return nil
+	}
+	return config.SaveSiteDB(siteRoot, config.SiteDBCfg{})
+}
+
+// ensureSiteDirs 建好站点目录（脚本 + 静态 + 库配置文件）。已存在的目录/文件不受影响。
 //
 // 为什么在保存配置时做：配了站点却没建目录，访问 /app/* 一律 404，
 // 而 404 是"脚本不存在"和"站点目录不存在"共用的一句 —— 最难查的一类。
@@ -623,6 +639,9 @@ func (s *Server) ensureSiteDirs(name string) error {
 		return nil
 	}
 	if err := gojs.EnsureSiteWorkspace(root); err != nil {
+		return err
+	}
+	if err := EnsureSiteDB(root); err != nil {
 		return err
 	}
 	return EnsureSiteAt(filepath.Join(root, "wwwroot"))

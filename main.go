@@ -179,6 +179,18 @@ func main() {
 	if err := web.EnsureSiteAt(filepath.Join(siteRoot, "wwwroot")); err != nil {
 		log.Printf("注意: 准备静态目录失败（/wwwroot/* 将不可用）: %v", err)
 	}
+	// 库配置文件 db.js：旧版本建的站点目录（或从老数据迁来的）可能没有这个文件，
+	// 以前只有「保存站点配置」才写，启动后文件列表里就一直看不到它。
+	// 这里对每个站点补一次默认配置（缺失才写，已有的绝不覆盖）。
+	for _, st := range conf.Sites {
+		if err := web.EnsureSiteDB(st.Root(*dir)); err != nil {
+			log.Printf("注意: 准备站点 %s 的 db.js 失败: %v", st.Name, err)
+		}
+	}
+	// 主站点兜底：Sites 里理论上一定有它，缺了也不该让控制台站点没有配置文件。
+	if err := web.EnsureSiteDB(siteRoot); err != nil {
+		log.Printf("注意: 准备主站点 db.js 失败: %v", err)
+	}
 
 	for _, w := range warns {
 		log.Printf("注意: %v", w)

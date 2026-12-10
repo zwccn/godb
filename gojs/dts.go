@@ -263,6 +263,15 @@ interface GojsQuery<T = GojsRow> {
     where(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
     /** 和前面的条件用 OR 连接；连续几个 orWhere 会整组括起来 */
     orWhere(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsQuery<T>;
+    /** 分组：列名或 lambda 指列。之后可用 having / sum / avg / min / max / count(name) */
+    groupBy(col: string | ((row: T) => any)): GojsGroupQuery<T>;
+    /** 分组后的过滤：片段 / 对象 / lambda 都行；聚合条件写片段，如 having("count(*) > ?", 5) */
+    having(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsGroupQuery<T>;
+    /** 聚合列：sum("amount", "total")。列名由表结构核对，输出名自己起 */
+    sum(col: string, as: string): GojsGroupQuery<T>;
+    avg(col: string, as: string): GojsGroupQuery<T>;
+    min(col: string, as: string): GojsGroupQuery<T>;
+    max(col: string, as: string): GojsGroupQuery<T>;
     orderBy(col: (string | ((row: T) => any)), dir?: "asc" | "desc"): GojsQuery<T>;
     limit(n: number): GojsQuery<T>;
     offset(n: number): GojsQuery<T>;
@@ -270,8 +279,10 @@ interface GojsQuery<T = GojsRow> {
     all(): T[];
     /** 只要第一行；查不到返回 null */
     one(): T | null;
-    /** 行数（忽略 order by / limit） */
+    /** 行数（忽略 order by / limit）；带输出名时是聚合列：count("n") */
     count(): number;
+    count(as: string): GojsGroupQuery<T>;
+    count(as: string, distinct: "distinct", col: string): GojsGroupQuery<T>;
     /** 有没有行 */
     exists(): boolean;
     /** 一页：rows + total + pages，两段 SQL 用同一份条件 */
@@ -281,6 +292,34 @@ interface GojsQuery<T = GojsRow> {
     /** 按当前条件删除，返回影响行数（没有条件会报错） */
     delete(): number;
     /** 生成的 SQL（值已绑定，调试用） */
+    sql(): string;
+}
+
+/**
+ * 分组构造器（GojsQuery.groupBy 的返回值）。
+ *
+ * 聚合结果是「每组一行」，列名是分组列 + 自己起的聚合输出名 —— 类型层面
+ * 推不出这些键，所以 all() 返回 GojsRow[]，要用就自己取值：
+ *   const g = db.from("orders").groupBy("dept_id").sum("amount", "total").all();
+ *   g[0].total
+ */
+interface GojsGroupQuery<T = GojsRow> {
+    where(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsGroupQuery<T>;
+    orWhere(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsGroupQuery<T>;
+    /** 分组后的过滤：having("count(*) > ?", 5) / having((e) => e.deptId === 1) */
+    having(cond: string | object | ((row: T) => boolean), ...params: any[]): GojsGroupQuery<T>;
+    sum(col: string, as: string): GojsGroupQuery<T>;
+    avg(col: string, as: string): GojsGroupQuery<T>;
+    min(col: string, as: string): GojsGroupQuery<T>;
+    max(col: string, as: string): GojsGroupQuery<T>;
+    count(as: string): GojsGroupQuery<T>;
+    count(as: string, distinct: "distinct", col: string): GojsGroupQuery<T>;
+    orderBy(col: (string | ((row: T) => any)), dir?: "asc" | "desc"): GojsGroupQuery<T>;
+    limit(n: number): GojsGroupQuery<T>;
+    offset(n: number): GojsGroupQuery<T>;
+    /** 每组一行：键是分组列 + 聚合输出名。要知道组数就取 all().length */
+    all(): GojsRow[];
+    one(): GojsRow | null;
     sql(): string;
 }
 

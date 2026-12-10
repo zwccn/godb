@@ -90,7 +90,7 @@
 
   // CHAIN_METHODS 是链式构造器上会接 lambda 的方法（也带上终端方法，
   // 这样 `q.where(...).one()` 之后也能认出这条链是哪张表）。
-  const CHAIN_METHODS = 'where|orWhere|select|orderBy|leftJoin|page|all|one|count|exists';
+  const CHAIN_METHODS = 'where|orWhere|groupBy|having|sum|avg|min|max|select|orderBy|leftJoin|page|all|one|count|exists';
   const CHAIN_CALL_RE = new RegExp('([A-Za-z_$][\\w$]*)\\.(?:' + CHAIN_METHODS + ')\\s*\\(', 'g');
 
   // lastChainCall 找出 text 里最后一个「变量.方法(」——变量必须是 chains 里登记过的。

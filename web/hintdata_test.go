@@ -88,13 +88,18 @@ func TestHintDataTxMembers(t *testing.T) {
 // `db.table.表名.` 之后就靠这张表补全，多一个名字就等于骗用户去调不存在的方法。
 func TestHintQueryMembersMatchHost(t *testing.T) {
 	src := mustRead(t, "jsapp_query.go")
-	// step("xxx" / terminal("xxx" 都是 obj.Set(name, ...) 的封装。
+	// step("xxx" / terminal("xxx" 都是 obj.Set(name, ...) 的封装；双形态方法
+	// （如 count）直接 obj.Set("count", ...) 注册，也要认。
 	got := map[string]bool{}
-	for _, m := range regexp.MustCompile(`(?:step|terminal)\("(\w+)"`).FindAllStringSubmatch(src, -1) {
-		got[m[1]] = true
+	for _, m := range regexp.MustCompile(`(?:step|terminal)\("(\w+)"|obj\.Set\("(\w+)"`).FindAllStringSubmatch(src, -1) {
+		name := m[1]
+		if name == "" {
+			name = m[2]
+		}
+		got[name] = true
 	}
 	if len(got) == 0 {
-		t.Fatal("没在 jsapp_query.go 里找到 step/terminal 注册的方法")
+		t.Fatal("没在 jsapp_query.go 里找到 step/terminal/obj.Set 注册的方法")
 	}
 	want := map[string]bool{}
 	for _, m := range jsHintQueryMembers {

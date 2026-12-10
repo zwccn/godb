@@ -556,16 +556,44 @@ db.table.employees.where((e) => e.deptId === 1).orderBy((e) => e.id).page(1, 20)
 | `where(片段, ...参数)` | 条件片段，`?` 绑定，规则和 `db.query` 完全一样 |
 | `where({...})` | 对象条件，列名忽略大小写和下划线：`{categoryId: 5}` |
 | `orWhere(...)` | 和前面的条件用 OR 连接。连续几个 `orWhere` 会**整组括起来**，所以后面再接 `where` 时是「(A 或 B) 且 C」，不会变成 `A 或 (B 且 C)` |
+| `groupBy(列)` | 分组，列名或 lambda 指列：`groupBy("dept_id")` / `groupBy((e) => e.deptId)`。可多次调用追加分组列 |
+| `having(片段, ...参数)` | 分组后的过滤，三种入参（片段/对象/lambda）同 `where`；聚合条件写片段：`having("count(*) > ?", 5)` |
+| `sum(列, 输出名)` / `avg` / `min` / `max` | 聚合列，列名由表结构核对，输出名自己起（中文也行）：`sum("salary", "total")` |
+| `count("n")` | 聚合列：每组行数。`count("n", "distinct", "dept_id")` 去重计数。`count()`（无参）仍是分组前的总行数 |
 | `orderBy(列, "asc"/"desc")` | 列名会核对，排序方向只认这两个词 |
 | `limit(n)` / `offset(n)` | 取多少行 / 跳过多少行 |
 | `all()` / `one()` | 结果集 / 第一行（查不到是 `null`） |
-| `count()` / `exists()` | 行数 / 有没有行（都忽略 order by 与 limit） |
+| `count()` / `exists()` | 行数 / 有没有行（都忽略 order by 与 limit）。**分组后用 `count("n")`** |
 | `page(p, size)` | 一页：`{ rows, total, page, size, pages }`，`size` 默认 20、上限 500 |
 | `update({...})` / `delete()` | 用同一套条件改 / 删，**没有条件会直接报错** |
 | `sql()` | 打出生成的 SQL（值已绑定），排查时看它 |
 
 每个方法都返回**新的**构造器，所以 `q.count()` 之后还能用同一个 `q` 去 `q.all()`，
 两者互不影响。
+
+**分组统计**（`groupBy` + 聚合方法）：不调 `select` 时，默认列是「分组列 + 聚合列」，
+正好一组一行。聚合条件的列名核对、输出名规则都和 `select` 一致：
+
+```js
+const rows = db.from("employees")
+    .where("active = ?", true)               // 分组之前过滤行
+    .groupBy((e) => e.deptId)
+    .sum("salary", "total")
+    .count("n")
+    .having("count(*) > ?", 1)               // 分组之后过滤组
+    .orderBy("dept_id")
+    .all();
+// [{ dept_id: 1, total: 17500, n: 2 }, ...]
+```
+
+几个边界要知道：
+
+- `having` 之前必须先 `groupBy`，否则报错（那是给分组用的，不是 `where` 的别名）；
+- 聚合条件（如 `count(*) > 1`）**只能写片段或对象**，lambda 里的 `e.xxx` 是列引用，
+  翻不出聚合；想引用聚合输出名，用 `having("total > ?", 10000)`；
+- 分组后无参 `count()` 会报错，因为它数的是分组前的行数，和分组语义对不上 ——
+  要每组的行数用 `count("n")`；要知道组数就 `all().length`；
+- `page()` / `update()` / `delete()` 不参与分组，分组链上写会报错。
 
 条件对象里的操作符：
 
@@ -1218,6 +1246,7 @@ const raw = db.query("select * from orders where paid = ?", true);
 | `db.from("表")` / `db.table.表` / `t.from("表")` | ✅ 精确（当前库的 `GojsSchema`） |
 | `db.from("表1", "表2")` / `t.from("表1", "表2")` | ✅ 两个参数各带各的行类型 |
 | `.where((o) => …)` 的 lambda 参数 | ✅ 精确 |
+| `.groupBy(...).all()` | ⚠️ `GojsRow[]`，键是分组列 + 自己起的聚合输出名（类型推不出） |
 | `.page()` | ✅ `GojsPage<行类型>` |
 | `.all()` / `.one()` | ✅ 行数组 / 行或 `null` |
 | `.select((o) => ({ … }))` 投影 | ⚠️ 退化为 `GojsRow`（键是你自己起的，d.ts 不猜） |
@@ -2022,6 +2051,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.20 | 2026-12-10 | §4.3.1 新增分组统计：`groupBy`（列名/lambda）、`having`（三种入参）、`sum/avg/min/max(列, 输出名)`、`count("n")` 聚合列（含 `distinct`）；`count()` 双形态与分组防呆；§4.9 类型覆盖表补 `GojsRow[]` 退化说明；d.ts 加 `GojsGroupQuery`，补全与 hint 同步 |
 | v1.19 | 2026-12-09 | §4.3.2 补三条强类型口径：`includes/startsWith/endsWith` 的参数按字面量转义（`%` `_` 不再当通配符）、条件的值类型和列类型对不上时翻译期就报（`boolean` 比数字、文本比数字、日期比数字）、`>`/`<` 和 `null` 比直接报错；两表 `leftJoin` 的参数名挡 SQL 关键字与重名；投影的输出列名不合法时自动加引号；§4.9 类型覆盖表补两表 `t.from` / join `page()` / join `select()`，并说明"驼峰列名在 VS Code 里会被标红"的原因 |
 | v1.18 | 2026-12-04 | §4.5 多库重写：库配置落站点的 `db.js`（`allowDbs`，老 `dbs` 兼容）、`db1 = from("库名")` 别名、`db.use` / `db.name` / `db.dbs` 库名枚举；补别名上的完整链式示例（where/orderBy/limit/select/page/leftJoin/tx）与「支持/不支持」对照；§4.3 方法表补 `name/dbs/use/table/begin`；§4.9 新增「多库时的补全」与「强类型链式」（含类型覆盖到哪层的对照表）；`GojsTx.from` 补泛型 |
 | v1.17 | 2026-12-03 | §4.9.1 重写：控制台 JS 应用拆成「概览（宽屏仪表盘）」与「工作区（树 + 多标签 + 问题/输出/试运行）」，补文件增删改与回收站 |

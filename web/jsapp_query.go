@@ -42,9 +42,14 @@ type qb struct {
 	joinTypes [][]string // 两张表的列类型（和 joinCols 平行，条件类型检查用）
 	selects   []string
 	frags     []qbFrag
-	orders    []string
-	limitN    int // -1 表示没设
-	offsetN   int
+	// 分组聚合（§4.3.1）：groups 是 group by 的列，having 与 where 同形，
+	// aggs 是「聚合表达式 as 输出名」，如 sum(amount) as total。
+	groups  []string
+	having  []qbFrag
+	aggs    []string
+	orders  []string
+	limitN  int // -1 表示没设
+	offsetN int
 
 	// 表结构缓存：select / orderBy / 对象条件都要核对列名，lambda 还要用类型
 	// 判断"值写得对不对"。一个构造器只查一次（`select * from t limit 0`），
@@ -72,6 +77,9 @@ func (q *qb) clone() *qb {
 	c := *q
 	c.selects = append([]string(nil), q.selects...)
 	c.frags = append([]qbFrag(nil), q.frags...)
+	c.groups = append([]string(nil), q.groups...)
+	c.having = append([]qbFrag(nil), q.having...)
+	c.aggs = append([]string(nil), q.aggs...)
 	c.orders = append([]string(nil), q.orders...)
 	return &c
 }
@@ -335,6 +343,90 @@ func (q *qb) object() *gojs.Object {
 		return nil
 	})
 
+	// ---- 分组聚合（§4.3.1）----
+	//
+	// 为什么做成独立方法而不是在 select 里写表达式：select 的契约是「列名由我核对」，
+	// 一旦放行 count(*) 这类表达式，列名核对就失效了，SQL 拼接的口子也跟着开。
+	// 聚合另开一条受控通道：函数名固定五个，列名走 resolveCol，输出名走 aliasSQL。
+
+	step("groupBy", func(n *qb, args []gojs.Value) error {
+		if len(args) == 0 {
+			return fmt.Errorf("groupBy 需要列名：groupBy(\"dept_id\") 或 groupBy((e) => e.deptId)")
+		}
+		// lambda 形式复用 orderBy 的列翻译（同一套列核对与错误口径）
+		if _, ok := args[0].(*gojs.Function); ok {
+			c, err := n.lambdaCtxFor(args, "groupBy")
+			if err != nil {
+				return err
+			}
+			col, err := c.columnOrFail(c.fn.ExprBody)
+			if err != nil {
+				return err
+			}
+			n.groups = append(n.groups, col)
+			return nil
+		}
+		// 字符串形式：多个参数、逗号分隔都收，和 select 的列名口径一致
+		names := expandStringArgs(args)
+		if len(names) == 0 {
+			return fmt.Errorf("groupBy 需要列名：groupBy(\"dept_id\") 或 groupBy((e) => e.deptId)")
+		}
+		for _, whole := range names {
+			for _, part := range strings.Split(whole, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				real, err := n.resolveCol(part)
+				if err != nil {
+					return err
+				}
+				n.groups = append(n.groups, real)
+			}
+		}
+		if len(n.groups) == 0 {
+			return fmt.Errorf("groupBy 没有拿到列名")
+		}
+		return nil
+	})
+
+	step("having", func(n *qb, args []gojs.Value) error {
+		if len(n.groups) == 0 {
+			return fmt.Errorf("having 要先写 groupBy：having 是分组之后的过滤，where 才是分组之前的")
+		}
+		sqlText, err := n.fragSQL("having", args)
+		if err != nil {
+			return err
+		}
+		n.having = append(n.having, qbFrag{sql: sqlText})
+		return nil
+	})
+
+	// 四个「列名 + 输出名」的聚合方法。写成显式的 step 调用而不是循环注册：
+	// hintdata_test 靠源码里的字面量双向比对补全表，动态注册会绕过检测。
+	aggStep := func(fnName string) func(n *qb, args []gojs.Value) error {
+		return func(n *qb, args []gojs.Value) error {
+			if len(args) < 2 {
+				return fmt.Errorf("%s 需要列名和输出名：%s(\"amount\", \"total\")", fnName, fnName)
+			}
+			as := argText(args, 1)
+			if strings.TrimSpace(as) == "" {
+				return fmt.Errorf("%s 的输出名不能是空字符串", fnName)
+			}
+			col, err := n.resolveCol(argText(args, 0))
+			if err != nil {
+				return err
+			}
+			// 输出名直接进 SQL，按标识符规则处理（不合法就加引号，不拒绝中文名）
+			n.aggs = append(n.aggs, fnName+"("+col+") as "+aliasSQL(as))
+			return nil
+		}
+	}
+	step("sum", aggStep("sum"))
+	step("avg", aggStep("avg"))
+	step("min", aggStep("min"))
+	step("max", aggStep("max"))
+
 	step("limit", func(n *qb, args []gojs.Value) error {
 		v, err := nonNegInt("limit", args, 0)
 		if err != nil {
@@ -377,9 +469,32 @@ func (q *qb) object() *gojs.Object {
 		return arr.Items[0], nil
 	})
 
-	terminal("count", func(args []gojs.Value) (gojs.Value, error) {
-		return q.count()
-	})
+	// count 双形态：无参是终端（分组前的总行数，老脚本不变）；
+	// count("n") / count("n", "distinct", "dept_id") 是 step，加一列聚合结果。
+	// 两种写法在同一个名字上，靠参数个数区分，不用记两个方法名。
+	obj.Set("count", gojs.NewNative("count", func(args []gojs.Value) (gojs.Value, error) {
+		if len(args) == 0 {
+			return q.count()
+		}
+		n := q.clone()
+		as := argText(args, 0)
+		if strings.TrimSpace(as) == "" {
+			return gojs.Null, fmt.Errorf("count 的输出名不能是空字符串：count(\"n\")")
+		}
+		if len(args) >= 2 && strings.EqualFold(argText(args, 1), "distinct") {
+			if len(args) < 3 {
+				return gojs.Null, fmt.Errorf("count(\"n\", \"distinct\") 还要给列名：count(\"n\", \"distinct\", \"dept_id\")")
+			}
+			col, err := n.resolveCol(argText(args, 2))
+			if err != nil {
+				return gojs.Null, err
+			}
+			n.aggs = append(n.aggs, "count(distinct "+col+") as "+aliasSQL(as))
+			return n.object(), nil
+		}
+		n.aggs = append(n.aggs, "count(*) as "+aliasSQL(as))
+		return n.object(), nil
+	}))
 
 	terminal("exists", func(args []gojs.Value) (gojs.Value, error) {
 		res, err := q.run("select 1 as x from " + q.table + q.whereSQL() + " limit 1")
@@ -509,6 +624,9 @@ func (q *qb) all(limit, offset int) (gojs.Value, error) {
 
 // count 只数行数，忽略 order by / limit / offset。
 func (q *qb) count() (gojs.Value, error) {
+	if len(q.groups) > 0 || len(q.aggs) > 0 {
+		return gojs.Null, fmt.Errorf("分组后的行数要用 count(\"n\") 作为聚合列再 all()，或者先用 where 过滤后 count()；无参 count() 只数分组前的总行数")
+	}
 	res, err := q.run("select count(*) as n from " + q.fromSQL() + q.whereSQL())
 	if err != nil {
 		return gojs.Null, err
@@ -524,6 +642,10 @@ func (q *qb) selectSQL(limit, offset int) string {
 	cols := "*"
 	if len(q.selects) > 0 {
 		cols = strings.Join(q.selects, ", ")
+	} else if len(q.groups) > 0 || len(q.aggs) > 0 {
+		// 分组时不能 select *：SQL 只允许分组列和聚合列。默认给分组列 +
+		// 聚合列，正好是「每组一行」的直觉结果；要别的列自己 select。
+		cols = strings.Join(append(append([]string{}, q.groups...), q.aggs...), ", ")
 	} else if q.second != "" {
 		cols = q.joinSelects()
 	}
@@ -533,6 +655,8 @@ func (q *qb) selectSQL(limit, offset int) string {
 	b.WriteString(" from ")
 	b.WriteString(q.fromSQL())
 	b.WriteString(q.whereSQL())
+	b.WriteString(q.groupSQL())
+	b.WriteString(q.havingSQL())
 	if len(q.orders) > 0 {
 		b.WriteString(" order by ")
 		b.WriteString(strings.Join(q.orders, ", "))
@@ -544,6 +668,31 @@ func (q *qb) selectSQL(limit, offset int) string {
 	if offset > 0 {
 		b.WriteString(" offset ")
 		b.WriteString(strconv.Itoa(offset))
+	}
+	return b.String()
+}
+
+// groupSQL / havingSQL 把分组条件拼到 where 之后、order by 之前。
+func (q *qb) groupSQL() string {
+	if len(q.groups) == 0 {
+		return ""
+	}
+	return " group by " + strings.Join(q.groups, ", ")
+}
+
+func (q *qb) havingSQL() string {
+	if len(q.having) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(" having ")
+	for i, f := range q.having {
+		if i > 0 {
+			b.WriteString(" and ")
+		}
+		b.WriteString("(")
+		b.WriteString(f.sql)
+		b.WriteString(")")
 	}
 	return b.String()
 }

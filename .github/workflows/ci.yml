@@ -22,7 +22,11 @@ jobs:
         run: go test ./... -count=1
       # race 检测需要 cgo，本机（Windows）没有 gcc 跑不了，只能在 CI 上补。
       # 并发正确性（表锁、组提交、死锁检测）靠这一步兜底。
+      #
+      # -short 是必须的：吞吐类测试（vecfile 的顺序扫描）在 race 插桩下测到的是
+      # 插桩开销而不是实现性能（CI 上 2.97 GB/s 对验收线 6 GB/s，纯属误判）。
+      # 性能验收由上面那一趟普通 Test 承担，它跑完整断言且已经通过。
       - name: Test (race)
-        run: go test ./... -count=1 -race
+        run: go test ./... -count=1 -race -short
       - name: Benchmark smoke
         run: go test ./db -run XXX -bench BenchmarkSelectTableLock -benchtime=50x

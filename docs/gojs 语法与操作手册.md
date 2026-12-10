@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.19，2026-12-09）** —— 手册里写的 API 全部可运行，M0~M6 已完成。
+> **状态：已实现（v1.26，2026-12-10）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 > 每次改了什么见文末「附录 A · 改动记录」。
@@ -1836,11 +1836,44 @@ URL 与目录的对应关系：
 | `remote` | 是否对外监听（同 `network.httpRemote`，主站点也跟它走） |
 | `enabled` | 默认 `true`；`false` 表示启动时不监听 |
 | `hosts` | 这个站点的域名（多个用数组）。一字段两用：HTTPS 证书 SAN + 主站点端口上的 Host 分流，详见下方 |
+| `httpsPort` | 该站点的 HTTPS 端口，`0`（默认）= 不开。和 `port` 是两个独立端口，两个协议可同时服务 |
+| `certSource` | `ca`（默认，系统根证书签发）/ `custom`（自有证书） |
+| `forceHttps` | 默认 `false`。`true` 时 `port` 上的 GET/HEAD 会 301 到 `httpsPort`，并让 HTTPS 响应带 HSTS。需要 `httpsPort > 0` 才生效 |
 
 老配置里写在 JSON 中的 `dbs` / `defaultDB` 会在启动时自动迁进对应站点的 `db.js`，
 并从 `config.json` 清掉 —— 之后只有 `db.js` 一处生效。
 
 `docs/godb 多站点设计.md` 是这份配置的设计记录（为什么这么切、放弃了什么）。
+
+#### 强制 HTTPS（`forceHttps`）
+
+站点同时开着 `port` 与 `httpsPort` 时，可以选一个方向：**两个端口各管各的**（默认），
+或者**明文全部跳去 HTTPS**。后者打开 `forceHttps`：
+
+```json
+{ "name": "blog", "port": 8081, "httpsPort": 8443, "forceHttps": true,
+  "hosts": ["blog.example.com"] }
+```
+
+打开后：
+
+| 请求 | 行为 |
+|---|---|
+| `GET` / `HEAD` 打到 8081 | **301** 到 `https://<Host>:8443<原路径与查询串>` |
+| `POST` / `PUT` / `PATCH` / `DELETE` 打到 8081 | **不跳**，照原样处理 |
+| 任何请求打到 8443 | 正常处理，响应带 `Strict-Transport-Security: max-age=86400` |
+
+几条刻意的取舍：
+
+- **默认关**。本地开发常直接用 `127.0.0.1:8080`，自动跳转会变成自签证书的警告页；
+  HSTS 还会被浏览器记住，误开后要手工清 —— 这个决定留给用户自己开。
+- **带 body 的请求不跳**：301 会把方法改成 GET 并把 body 丢掉，一次写操作悄悄变成读操作，
+  比不跳更危险。真要强制，用户第一次进来是页面加载的 GET，那时已经跳过去了。
+- **HSTS 只给 24 小时**（不是一年）：内网/教学库，用户可能要临时关掉 HTTPS 排查问题；
+  一年起步会让人连"忽略警告继续"都不给。
+- **只换 scheme + 端口**，路径与查询串原样带过去，书签不会掉页。
+- 控制台里在「JS 应用 → 站点 → HTTPS」卡片上有「强制 HTTPS」勾选框；
+  没填 HTTPS 端口时它是禁用的（没有跳转目标）。
 
 #### 一个端口 + Host 分流（前面挂 nginx 时）
 
@@ -2188,6 +2221,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.26 | 2026-12-10 | §4.13 新增「强制 HTTPS」：站点字段 `forceHttps`（默认关），打开后 `port` 上的 GET/HEAD 301 到 `httpsPort`（路径与查询串原样带过去），带 body 的方法不跳；HTTPS 响应加 `Strict-Transport-Security: max-age=86400`（只给 24 小时，避免把临时关 HTTPS 的人锁死）。字段表补 `httpsPort` / `certSource` / `forceHttps`。控制台「JS 应用 → 站点 → HTTPS」卡片加勾选框，未填端口时禁用。`web/https_policy.go` + 5 个单测 |
 | v1.25 | 2026-12-10 | §4.3.3 新增「模型即表」`db.ensure(model, opts)`：在脚本里写「表名 → 列定义」对象（`{type, primary, required}`）自动建表/加列/改类型，默认只预览不写库、`{apply:true}` 执行；`{sync:true}` 才删多余的列/表（删表进 `.trash`）。主键/自增变更不自动做，给重建 SQL 且整体拒绝执行。注入类型常量让 `{type: text}` 可裸写；d.ts 加 `GojsEnsureModel`/`GojsEnsurePlan` 与类型常量、补全表同步，含单测与端到端验证 |
 | v1.24 | 2026-12-10 | §4.13 新增「一个端口 + Host 分流」：多个站点共用一个端口时，主站点端口按 Host 头把请求转给目标站点，没匹配/IP 直连回落主站点；复用 `hosts` 字段（一字段两用：证书 SAN + 分流），同一域名不许配给两个站点；只在主站点端口分流，副站点端口不变。配套：设置页「域名 / Host 分流」输入框、`Request.FilesOf` 前的上传多文件支持见 v1.23 |
 | v1.23 | 2026-12-10 | §4.1 / §4.1.1 新增 `Request.FilesOf(name)`：同名字段传多个文件时返回全部文件数组（顺序即上传顺序，没有是 `[]`）；`File(name)` / `Files[name]` 仍取第一个，老脚本零改动。d.ts、补全表同步 |

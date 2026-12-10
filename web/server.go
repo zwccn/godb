@@ -266,7 +266,9 @@ func (s *Server) siteHandlerFor(site string) http.Handler {
 		h = s.withAuth(s.siteRoutes())
 	}
 	// 压缩放最外层：路由、鉴权、静态文件都受益，且不需要各自关心。
-	return withGzip(withSite(site, h))
+	// HTTPS 策略在 withSite 之内：它要靠站点标记判断"这个请求属于哪个站点"
+	// （Host 分发之后的目标站点，端口与 ForceHTTPS 都取它自己的）。
+	return withGzip(withSite(site, s.withHTTPSPolicy(h)))
 }
 
 func newID() string {

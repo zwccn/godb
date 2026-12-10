@@ -24,16 +24,18 @@ import (
 // 分开之后，"临时停一下看看"和"以后都不要了"是两件明确的事。
 
 type siteView struct {
-	Name      string   `json:"name"`
-	Dir       string   `json:"dir,omitempty"`
-	Root      string   `json:"root,omitempty"`
-	Addr      string   `json:"addr"`
-	Port      int      `json:"port"`
-	HTTPSAddr string   `json:"httpsAddr,omitempty"`
-	HTTPSPort int      `json:"httpsPort,omitempty"`
+	Name      string `json:"name"`
+	Dir       string `json:"dir,omitempty"`
+	Root      string `json:"root,omitempty"`
+	Addr      string `json:"addr"`
+	Port      int    `json:"port"`
+	HTTPSAddr string `json:"httpsAddr,omitempty"`
+	HTTPSPort int    `json:"httpsPort,omitempty"`
 	// CertSource / Hosts 决定这张证书从哪来、覆盖哪些域名。
-	CertSource   string   `json:"certSource,omitempty"`
-	Hosts        []string `json:"hosts,omitempty"`
+	CertSource string   `json:"certSource,omitempty"`
+	Hosts      []string `json:"hosts,omitempty"`
+	// ForceHTTPS 是「HTTP 端口 301 到 HTTPS」的开关（默认关）。
+	ForceHTTPS   bool     `json:"forceHttps,omitempty"`
 	HTTPSRunning bool     `json:"httpsRunning"`
 	HTTPSError   string   `json:"httpsError,omitempty"`
 	AllowDBs     []string `json:"allowDbs"`
@@ -360,6 +362,11 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			// 强制 HTTPS：HTTP 端口 301 到 HTTPS 端口。默认关，只有显式传 1 才开；
+			// 没开 HTTPS 端口时它不起作用（config.Site.ForceHTTPSOn 会再判一次）。
+			if r.URL.Query().Has("forceHttps") {
+				st.ForceHTTPS = r.URL.Query().Get("forceHttps") == "1"
+			}
 			// 库配置写进站点自己的 db.js，不再塞进 config.json。
 			// 没传的那个字段保留原值（控制台可能只改其中一个）。
 			// 参数名跟着 db.js 的键叫 allowDbs；老的 dbs= 仍然认，免得
@@ -406,27 +413,27 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// 主站点的地址由「连接」页管，不在这里查；副站点试绑一下再保存。
-	if bindPort != 0 && !strings.EqualFold(site.Name, conf.MainSite) {
-		if err := checkPortFree(bindPort, oldPort, bindRemote); err != nil {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
+		if bindPort != 0 && !strings.EqualFold(site.Name, conf.MainSite) {
+			if err := checkPortFree(bindPort, oldPort, bindRemote); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
 		}
-	}
-	if bindHTTPSPort != 0 {
-		// HTTPS 端口新旧都可能是自己正在监听的：checkPortFree 里"端口等于当前值就跳过"，
-		// 所以先按当前站点的 HTTPS 端口取旧值。
-		oldHTTPS, remote := 0, site.Remote
-		if old, ok := conf.SiteByName(site.Name); ok {
-			oldHTTPS, remote = old.HTTPSPort, old.Remote
+		if bindHTTPSPort != 0 {
+			// HTTPS 端口新旧都可能是自己正在监听的：checkPortFree 里"端口等于当前值就跳过"，
+			// 所以先按当前站点的 HTTPS 端口取旧值。
+			oldHTTPS, remote := 0, site.Remote
+			if old, ok := conf.SiteByName(site.Name); ok {
+				oldHTTPS, remote = old.HTTPSPort, old.Remote
+			}
+			if r.URL.Query().Has("remote") {
+				remote = r.URL.Query().Get("remote") == "1"
+			}
+			if err := checkPortFree(bindHTTPSPort, oldHTTPS, remote); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
 		}
-		if r.URL.Query().Has("remote") {
-			remote = r.URL.Query().Get("remote") == "1"
-		}
-		if err := checkPortFree(bindHTTPSPort, oldHTTPS, remote); err != nil {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-	}
 		next.Normalize()
 		if err := next.Validate(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -488,7 +495,7 @@ func (s *Server) siteDBView(st config.Site) (dbs []string, defDB string) {
 // writeSiteList 把"配置里想要的"和"实际在跑的"合成一张表。
 func (s *Server) writeSiteList(w http.ResponseWriter) {
 	conf := s.Config.Get()
-	running := map[string]string{}   // 站点名 → 实际 HTTP 地址
+	running := map[string]string{}    // 站点名 → 实际 HTTP 地址
 	httpsRunning := map[string]bool{} // 站点名 → HTTPS 是否在跑
 	httpsAddr := map[string]string{}
 	httpsErr := map[string]string{}
@@ -515,18 +522,19 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 		calls, errsCnt := jsStat.siteCounts(site.Name)
 		dbs, defDB := s.siteDBView(site)
 		v := siteView{
-			Name:      site.Name,
-			Dir:       site.Dir,
-			Root:      site.Root(s.dataRoot()),
-			Scripts:   s.countSiteScripts(site.Name),
-			Calls:     calls,
-			Errors:    errsCnt,
+			Name:       site.Name,
+			Dir:        site.Dir,
+			Root:       site.Root(s.dataRoot()),
+			Scripts:    s.countSiteScripts(site.Name),
+			Calls:      calls,
+			Errors:     errsCnt,
 			Addr:       site.Addr(),
 			Port:       site.Port,
 			HTTPSAddr:  site.HTTPSAddr(),
 			HTTPSPort:  site.HTTPSPort,
 			CertSource: site.CertSource,
 			Hosts:      site.Hosts,
+			ForceHTTPS: site.ForceHTTPS,
 			AllowDBs:   dbs,
 			DefaultDB:  defDB,
 			Remote:     site.Remote,
@@ -595,6 +603,7 @@ func (s *Server) siteStatesView() []siteView {
 			HTTPSPort:    site.HTTPSPort,
 			CertSource:   site.CertSource,
 			Hosts:        site.Hosts,
+			ForceHTTPS:   site.ForceHTTPS,
 			HTTPSRunning: httpsRunning[key],
 			HTTPSError:   httpsErr[key],
 			AllowDBs:     dbs,

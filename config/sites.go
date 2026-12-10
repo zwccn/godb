@@ -30,6 +30,12 @@ type Site struct {
 	// Hosts 是签发给本站点证书的 SAN（域名或 IP）。留空时用 localhost + 回环地址，
 	// 给局域网 / 公网访问的话必须在这里写上实际域名或 IP，否则浏览器会报证书不匹配。
 	Hosts []string `json:"hosts,omitempty"`
+	// ForceHTTPS 打开后，这个站点的 HTTP 端口会把 GET/HEAD 301 到 HTTPS 端口，
+	// 并让 HTTPS 响应带 HSTS 头。**默认关**，原因有两个：
+	//   - 本地开发常直接用 127.0.0.1:8080，一跳就变成自签证书页面，反而麻烦；
+	//   - HSTS 会被浏览器记住，误开后想回 HTTP 要手工清，不能替用户做这个决定。
+	// 只有 HTTPSPort > 0 时才有效（没开 HTTPS 就没什么可跳的）。
+	ForceHTTPS bool `json:"forceHttps,omitempty"`
 	// Remote 与 Network.HTTPRemote 同义：false 只听回环，true 听 0.0.0.0。
 	Remote bool `json:"remote"`
 	// Enabled 为空表示启用。指针对齐其他开关（JS.Enabled）的写法：
@@ -66,6 +72,9 @@ func (s Site) HTTPSAddr() string {
 
 // OnHTTPS 报告这个站点是否启用了 HTTPS。
 func (s Site) OnHTTPS() bool { return s.HTTPSPort > 0 }
+
+// ForceHTTPSOn 报告是否要把 HTTP 请求跳去 HTTPS：既得打开开关，也得真开着 HTTPS 端口。
+func (s Site) ForceHTTPSOn() bool { return s.ForceHTTPS && s.OnHTTPS() }
 
 // UseCA 报告证书是否由系统根 CA 签发（空值按 CA 处理）。
 func (s Site) UseCA() bool { return s.CertSource == "" || s.CertSource == "ca" }

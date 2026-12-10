@@ -1196,6 +1196,27 @@ function renderSiteHome(body, d) {
   httpsFields.appendChild(fPort); httpsFields.appendChild(fSrc); httpsFields.appendChild(fHost);
   cHttps.appendChild(httpsFields);
 
+  /* 强制 HTTPS：默认关。打开后 HTTP 端口上的 GET/HEAD 会 301 到 HTTPS 端口，
+     带 body 的请求不动（301 会把方法和 body 吃掉）。
+     没开 HTTPS 端口时它不生效 —— 后端会再判一次，这里直接禁用，免得留个假开关。 */
+  const forceRow = el('div', 'jsa-field-row');
+  const fLab = el('label', 'jsa-check');
+  const fIn = document.createElement('input');
+  fIn.type = 'checkbox';
+  fIn.checked = !!cur.forceHttps;
+  if (!cur.httpsPort) {
+    fIn.disabled = true;
+    fIn.title = '要先填一个 HTTPS 端口，否则没有可跳转的目标';
+  }
+  fLab.appendChild(fIn);
+  fLab.appendChild(el('span', '', '强制 HTTPS（HTTP 请求跳转到 HTTPS）'));
+  forceRow.appendChild(fLab);
+  cHttps.appendChild(forceRow);
+  cHttps.appendChild(el('div', 'jsa-field-note',
+    cur.forceHttps
+      ? 'HTTP 端口上的页面访问会 301 到 HTTPS，并让浏览器记住（HSTS，24 小时）'
+      : 'HTTP 与 HTTPS 两个端口各自可用，互不干扰'));
+
   const saveHttps = el('button', 'btn btn-sm', '保存域名 / HTTPS');
   saveHttps.type = 'button';
   saveHttps.addEventListener('click', async () => {
@@ -1205,6 +1226,7 @@ function renderSiteHome(body, d) {
     try {
       const res = await fetch('/api/sites?action=set&name=' + encodeURIComponent(cur.name)
         + '&httpsPort=' + p + '&certSource=' + encodeURIComponent(srcIn.value)
+        + '&forceHttps=' + (fIn.checked && p > 0 ? '1' : '0')
         + '&hosts=' + encodeURIComponent(hostIn.value.replace(/[，、]/g, ',')));
       const dd = await res.json().catch(() => ({}));
       if (dd.error) { toast(dd.error, true); saveHttps.disabled = false; return; }

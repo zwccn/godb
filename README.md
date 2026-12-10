@@ -1397,6 +1397,7 @@ HTTPS 挂在 HTTP 站点上：**每个站点各有一个独立的 HTTPS 端口**
 | `httpsPort` | `0`（关闭） | HTTPS 端口；0 = 只开 HTTP。`0.0.0.0` 还是 `127.0.0.1` 跟站点的 `remote` 一致 |
 | `certSource` | `ca` | `ca` = 系统根证书签发；`custom` = 上传自有证书 |
 | `hosts` | 空 | 证书 SAN 列表（域名或 IP）。留空只签 `localhost` + 回环地址；局域网/公网访问必须填实际域名/IP |
+| `forceHttps` | `false` | `true` 时 `port` 上的 GET/HEAD 会 301 到 `httpsPort`，并让 HTTPS 响应带 HSTS。需要 `httpsPort > 0` 才生效 |
 
 **系统根证书全系统只有一张**，存在 `<data>/tls/ca.crt` + `ca.key`，在
 「设置 → 安全 → 系统根证书」里创建/下载/重建：
@@ -1419,6 +1420,14 @@ HTTPS 挂在 HTTP 站点上：**每个站点各有一个独立的 HTTPS 端口**
 证书签完/改完是**热生效**的：监听层按证书文件的指纹自动重绑 HTTPS listener，不用重启服务。
 HTTPS 端口被占 / 证书没签时不会拖累 HTTP 端口，错误会显示在站点状态里。
 HTTPS 请求下发的登录 cookie 会自动带 `Secure` 标志；明文 HTTP 端口保持原样。
+
+**强制 HTTPS**（`forceHttps`，默认关）：打开后 HTTP 端口上的 GET/HEAD 会 **301** 到
+`https://<host>:<httpsPort>` 加原路径与查询串，同时让 HTTPS 响应带
+`Strict-Transport-Security: max-age=86400`；带 body 的请求（POST/PUT/PATCH/DELETE）**不跳** ——
+301 会把方法改成 GET 并丢掉 body，让写操作悄悄变成读操作比多一次明文请求更糟。
+三个取舍：默认关（本地 `127.0.0.1` 开发不该被自签证书页挡路）；HSTS 只给 **24 小时**而不是一年
+（内网/教学库误开要能自然失效）；HSTS 只在真走 TLS 的响应上加（明文上加会被浏览器忽略）。
+控制台入口在「JS 应用 → 站点 → HTTPS」卡片上的「强制 HTTPS」勾选框。
 
 ### 性能（并发控制）
 
@@ -2655,8 +2664,8 @@ go test ./db -run XXX -bench . -benchtime=300x   # 锁开销与并发吞吐
   多表连接能下推条件、能在两表之间选驱动侧，但**不做三表以上的连接顺序重排**。
 - 索引的节点页和堆页**抢同一个内存预算**：索引多、预算小的时候，索引扫描会频繁换页
   （比堆扫描更明显，因为一次点查要走 2–3 层页）。别在低基数列上建一堆索引。
-- `CHECK` 约束会校验，但还没进 `pg_constraint`：psql `\d` 的「Check constraints」
-  段和客户端的检查约束页是空的。
+- `CHECK` 约束会校验，也已经进了 `pg_constraint`（`contype='c'`，自动命名 `<表名>_check`，
+  多条时 `<表名>_check_2`…），psql `\d` 的「Check constraints」段和客户端的检查约束页都能看到。
 - 标识符统一转小写（`"Ud"` 与 `ud` 视为同一张表），不像 PostgreSQL 那样区分引号标识符的大小写。
 - 系统目录是"够客户端用"的子集：`pg_proc` 只列了少量函数、统计视图（`pg_stat_*`）大多是空壳，
   需要新表时补 `syscat/syscat.go` 的 `specs` 与 `syscat/rows.go` 的生成逻辑即可。

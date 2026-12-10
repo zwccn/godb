@@ -19,7 +19,8 @@
 ## 二、HTTPS
 
 - 站点支持**独立 HTTPS 端口**，证书用**系统根 CA**，不用自己挂文件
-- 未做：HSTS 与 HTTP→301 跳转（下一步）
+- 站点级**强制 HTTPS**（`forceHttps`，默认关）：HTTP 端口上的 GET/HEAD 301 到 HTTPS 端口，
+  HTTPS 响应带 HSTS（24 小时）；带 body 的请求不跳，避免写操作被 301 改成 GET 丢掉 body
 
 ## 三、Web 站点的工作台
 

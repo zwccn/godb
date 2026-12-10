@@ -180,6 +180,7 @@ db.name;                                   // 当前库名
 | 端口冲突 | 只让那个站点起不来，配置照样保存；`PartialError` 走 `siteWarning` 提示，不回滚整次保存 |
 | cookie | `godb_db_<站点>`；主站点保持原名。会话用 `X-Godb-Session` 头（不用 cookie） |
 | 副站点登录 | `/login`、`/api/login`、`/api/logout` 也挂在副站点 —— 远程访问副站点时不能是个 404 死路 |
+| 强制 HTTPS | `config.Site.ForceHTTPS`（`forceHttps`，默认关，纯增量字段不升 config 版本）。中间件 `web/https_policy.go` 必须挂在 `withSite` **之内**：Host 分流之后才拿得到目标站点，端口与开关都得取它自己的。明文 + GET/HEAD → 301 到 `https://<host>:<httpsPort><原路径+查询串>`；**POST/PUT/PATCH/DELETE 不跳**（301 会把方法改成 GET 并丢掉 body，写操作悄悄变读操作更糟）；TLS 响应加 `Strict-Transport-Security: max-age=86400`（24 小时不是一年，内网误开要能自然失效）。判断「是不是 HTTPS」只看 `r.TLS` —— netsrv 用一个 `http.Server` 同时 Serve 明文与 TLS listener，标准库会填好这个字段 |
 
 ## 八、分期
 

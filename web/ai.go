@@ -1,0 +1,209 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// AI 自动编程的模型中继：把对话转发到用户配置的 OpenAI 兼容 chat/completions 接口。
+//
+// 设计要点：
+//   - 只做转发，不存对话、不碰数据库、不碰文件 —— AI 生成的代码怎么落地是下一层（API 工具化）的事。
+//   - Key 只从 config.json 读（唯一来源），不回显、不进日志。
+//   - 只允许本机调用：Key 在这台机器上，面板也在本机；远程能调就等于把 Key 借出去。
+//   - system prompt 由调用方传（前端读能力契约文件拼好），为空时用内置兜底，保证这层能独立验证。
+
+// aiFallbackSystem 是没传 system 时的最低限度约束，避免 AI 完全自由发挥。
+// 完整契约在 docs/gojs-ai-prompt.md（约 4K tokens），由前端读取后传进来。
+const aiFallbackSystem = `你在为 godb 的 gojs（JavaScript 精简子集）写脚本。硬性规则：只用 const/let、箭头函数、===、null（无 undefined）、每行分号；禁止 var/class/new/this/try-catch/==/for-of/async/import/Date。数据库用 db.query(sql, ?参数)/db.one/db.exec/db.try；返回用 Response.Ok(v)/Fail(code,msg)。不要臆造不存在的 API。`
+
+type aiChatReq struct {
+	// Messages 是对话历史：[{role:"user"|"assistant", content:"..."}]。
+	Messages []aiMessage `json:"messages"`
+	// System 是系统提示词（能力契约）。留空用 aiFallbackSystem。
+	System string `json:"system"`
+}
+
+type aiMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type aiChatResp struct {
+	Reply string `json:"reply"`
+	Model string `json:"model"`
+}
+
+// openAI 兼容的请求/响应结构（只取需要的字段，忽略其余）。
+type openAIChatRequest struct {
+	Model    string          `json:"model"`
+	Messages []openAIMessage `json:"messages"`
+	Stream   bool            `json:"stream"`
+}
+
+type openAIMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type openAIChatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// handleAIChat 转发一次对话到模型。POST /api/ai/chat
+func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !isLocalRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "AI 接口只允许本机调用（密钥在本机）"})
+		return
+	}
+	if s.Config == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "当前实例没有配置文件，无法读取 AI 配置"})
+		return
+	}
+	ai := s.Config.Get().AI
+	if !ai.Configured() {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error": "AI 未配置：请在设置的 AI 一栏填写接口地址(baseUrl)和模型名(model)",
+		})
+		return
+	}
+
+	var req aiChatReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无法解析请求体"})
+		return
+	}
+	if len(req.Messages) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "messages 不能为空"})
+		return
+	}
+	// 只接受 user/assistant/system 三种角色，content 限长，避免有人把这里当任意转发器。
+	msgs := make([]openAIMessage, 0, len(req.Messages)+1)
+	for _, m := range req.Messages {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role != "user" && role != "assistant" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role 只能是 user 或 assistant"})
+			return
+		}
+		if len(m.Content) > 256*1024 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "单条消息太长（上限 256KB）"})
+			return
+		}
+		msgs = append(msgs, openAIMessage{Role: role, Content: m.Content})
+	}
+	system := req.System
+	if strings.TrimSpace(system) == "" {
+		system = aiFallbackSystem
+	}
+	if len(system) > 256*1024 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "system 太长（上限 256KB）"})
+		return
+	}
+	// system 放最前，OpenAI 兼容接口都认这个约定。
+	payload := openAIChatRequest{
+		Model:    ai.Model,
+		Stream:   false, // 先做非流式，简单可靠；流式是后续优化
+		Messages: append([]openAIMessage{{Role: "system", Content: system}}, msgs...),
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "构造请求失败"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), ai.Timeout())
+	defer cancel()
+	endpoint := strings.TrimRight(ai.BaseURL, "/") + "/chat/completions"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "接口地址不合法：" + err.Error()})
+		return
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if ai.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+ai.APIKey)
+	}
+
+	client := &http.Client{Timeout: ai.Timeout()}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "调用模型失败：" + safeUpstreamErr(err)})
+		return
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "读取模型响应失败：" + err.Error()})
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("模型返回 HTTP %d：%s", resp.StatusCode, trimForClient(string(raw), 500)),
+		})
+		return
+	}
+
+	var out openAIChatResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "模型响应不是合法 JSON"})
+		return
+	}
+	if out.Error != nil && out.Error.Message != "" {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "模型报错：" + trimForClient(out.Error.Message, 500)})
+		return
+	}
+	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "模型没有返回内容"})
+		return
+	}
+	writeJSON(w, http.StatusOK, aiChatResp{Reply: out.Choices[0].Message.Content, Model: ai.Model})
+}
+
+// safeUpstreamErr 去掉 URL 里的敏感信息（有些客户端库会把完整 URL 带进错误）。
+func safeUpstreamErr(err error) string {
+	s := err.Error()
+	// 超时/连不上这类信息里可能带 query（key 一般不在 URL，但保险起见）。
+	if i := strings.IndexAny(s, "?"); i >= 0 {
+		s = s[:i] + "…"
+	}
+	return trimForClient(s, 300)
+}
+
+func trimForClient(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
+// aiFeedbackFromCheck 把 /api/jsapp/check 的结构化错误转成"回灌给 AI"的消息文本。
+//
+// check 返回 {ok:false, error:{line,col,message}}；面板把它交给 AI 时，
+// 用这个函数生成一条明确的 user 消息，让 AI 知道是哪个文件哪一行错了、要重发什么。
+// 抽成纯函数是为了能单测，且前端/后端共用同一套文案。
+func aiFeedbackFromCheck(path string, e jsappSyntaxError) string {
+	if path == "" {
+		path = "(未指定文件)"
+	}
+	return fmt.Sprintf(
+		"你生成的文件 %s 在第 %d 行第 %d 列有错误：%s。请只重发这一个文件的完整修正版代码（用 ```js:%s 代码块），不要包含解释。",
+		path, e.Line, e.Col, e.Message, path,
+	)
+}

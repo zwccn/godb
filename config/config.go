@@ -240,6 +240,37 @@ type JSApp struct {
 	CORS JSCORS `json:"cors,omitempty"`
 }
 
+// AI 是"AI 自动编程"的模型中继配置（OpenAI 兼容的 chat/completions 接口）。
+//
+// 默认关闭：BaseURL 或 Model 为空就认为没配，AI 接口返回 501。
+// 只支持用户自带 API Key —— Key 存在配置里，回显时脱敏（见 web.aiView）。
+// 配置唯一来源是 <data>/config.json，不从环境变量读。
+type AI struct {
+	BaseURL string `json:"baseUrl,omitempty"` // 如 https://api.openai.com/v1（末尾斜杠无所谓）
+	APIKey  string `json:"apiKey,omitempty"`  // 明文存盘；回显脱敏，写时不回显老值
+	Model   string `json:"model,omitempty"`   // 如 gpt-4o-mini / qwen-plus
+	// TimeoutSec 是调用模型的超时（秒）。0 用默认值；上限 120，避免一次 AI 请求挂死。
+	TimeoutSec int `json:"timeoutSec,omitempty"`
+}
+
+// Configured 表示 AI 是否已经可用（装了地址和模型）。
+// Key 允许为空：本地模型/代理可能不需要 key。
+func (a AI) Configured() bool {
+	return strings.TrimSpace(a.BaseURL) != "" && strings.TrimSpace(a.Model) != ""
+}
+
+// Timeout 返回调用超时，带默认值和上限。
+func (a AI) Timeout() time.Duration {
+	sec := a.TimeoutSec
+	if sec <= 0 {
+		sec = 30
+	}
+	if sec > 120 {
+		sec = 120
+	}
+	return time.Duration(sec) * time.Second
+}
+
 // JSCORS 是跨域配置。
 //
 // 默认关：开了之后任何网站的页面都能用访客浏览器打这些接口。本机开发时无所谓，
@@ -297,6 +328,7 @@ type Config struct {
 	Performance Performance `json:"performance"`
 	Timeouts    Timeouts    `json:"timeouts"`
 	JS          JSApp       `json:"jsapp"`
+	AI          AI          `json:"ai,omitempty"`
 
 	// Sites 是 HTTP 站点：每个站点一个端口、一套脚本与静态资源、一组能访问的库。
 	// 老配置里没有这一段，Normalize 会用 network 派生出单个 default 站点。

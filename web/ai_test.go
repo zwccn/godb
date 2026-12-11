@@ -1,0 +1,210 @@
+package web
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"godb/config"
+)
+
+// postAI 发一个 /api/ai/chat 请求。
+func postAI(t *testing.T, s *Server, remote, body string) (*httptest.ResponseRecorder, map[string]interface{}) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/api/ai/chat", strings.NewReader(body))
+	r.RemoteAddr = remote
+	rec := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, r)
+	var out map[string]interface{}
+	if rec.Body.Len() > 0 {
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	}
+	return rec, out
+}
+
+// 没配 AI 时返回 501，不尝试出网。
+func TestAIChatNotConfigured(t *testing.T) {
+	s, _, _ := newConfigServer(t)
+	rec, out := postAI(t, s, "127.0.0.1:1234", `{"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("未配置应 501，得到 %d: %v", rec.Code, out)
+	}
+	if !strings.Contains(str(out["error"]), "未配置") {
+		t.Errorf("错误应说明未配置: %v", out)
+	}
+}
+
+// 完整链路：请求被转发到假模型，system 注入、model 名、Authorization 都正确，回复回传。
+func TestAIChatForwardsAndInjectsSystem(t *testing.T) {
+	var gotModel, gotAuth, gotSystem, gotUser string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("路径不对: %s", r.URL.Path)
+		}
+		gotAuth = r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(b, &req)
+		gotModel = req.Model
+		if len(req.Messages) >= 2 {
+			gotSystem = req.Messages[0].Content
+			gotUser = req.Messages[1].Content
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"const x = 1;"}}]}`)
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1/", APIKey: "sk-secret", Model: "test-model", TimeoutSec: 5}
+	if _, err := store.Save(c); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	rec, out := postAI(t, s, "127.0.0.1:1234",
+		`{"system":"SYS-PROMPT","messages":[{"role":"user","content":"写个脚本"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，得到 %d: %v", rec.Code, out)
+	}
+	if out["reply"] != "const x = 1;" || out["model"] != "test-model" {
+		t.Errorf("回复不对: %v", out)
+	}
+	if gotModel != "test-model" || gotAuth != "Bearer sk-secret" {
+		t.Errorf("转发参数不对: model=%q auth=%q", gotModel, gotAuth)
+	}
+	if gotSystem != "SYS-PROMPT" || gotUser != "写个脚本" {
+		t.Errorf("消息注入不对: system=%q user=%q", gotSystem, gotUser)
+	}
+}
+
+// system 留空时用内置兜底，不让 AI 裸奔。
+func TestAIChatFallbackSystem(t *testing.T) {
+	var gotSystem string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(b, &req)
+		if len(req.Messages) > 0 {
+			gotSystem = req.Messages[0].Content
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL, Model: "m"}
+	_, _ = store.Save(c)
+
+	rec, _ := postAI(t, s, "127.0.0.1:1234", `{"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，得到 %d", rec.Code)
+	}
+	if !strings.Contains(gotSystem, "gojs") || !strings.Contains(gotSystem, "禁止") {
+		t.Errorf("兜底 system 应含 gojs 禁令: %q", gotSystem)
+	}
+}
+
+// 上游非 2xx 要透传成 502，不回显密钥。
+func TestAIChatUpstreamError(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"message":"bad key sk-secret"}}`)
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL, APIKey: "sk-secret", Model: "m"}
+	_, _ = store.Save(c)
+
+	rec, out := postAI(t, s, "127.0.0.1:1234", `{"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("应 502，得到 %d: %v", rec.Code, out)
+	}
+	if !strings.Contains(str(out["error"]), "401") {
+		t.Errorf("错误应含上游状态码: %v", out)
+	}
+}
+
+// 远程调用被拒（密钥不能借出去）。
+func TestAIChatRemoteRejected(t *testing.T) {
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: "http://127.0.0.1:1", Model: "m"}
+	_, _ = store.Save(c)
+	rec, out := postAI(t, s, "8.8.8.8:1234", `{"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("远程应 403，得到 %d: %v", rec.Code, out)
+	}
+}
+
+// 非法 role / 空 messages 直接 400。
+func TestAIChatBadRequest(t *testing.T) {
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: "http://127.0.0.1:1", Model: "m"}
+	_, _ = store.Save(c)
+
+	for _, body := range []string{
+		`{"messages":[]}`,
+		`{"messages":[{"role":"system","content":"x"}]}`,
+	} {
+		rec, _ := postAI(t, s, "127.0.0.1:1234", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("应 400，得到 %d（body=%s）", rec.Code, body)
+		}
+	}
+}
+
+// 错误回灌：check 的结构化错误拼成给 AI 的消息，含文件/行列/重发要求。
+func TestAIFeedbackFromCheck(t *testing.T) {
+	msg := aiFeedbackFromCheck("api/employees.js", jsappSyntaxError{Line: 12, Col: 9, Message: "缺少分号"})
+	for _, want := range []string{"api/employees.js", "第 12 行", "第 9 列", "缺少分号", "```js:api/employees.js"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("回灌消息缺 %q: %s", want, msg)
+		}
+	}
+	// 空路径也要能生成可用消息，不崩。
+	if got := aiFeedbackFromCheck("", jsappSyntaxError{Line: 1, Message: "x"}); !strings.Contains(got, "未指定文件") {
+		t.Errorf("空路径兜底不对: %s", got)
+	}
+}
+
+// AI 配置脱敏：明文 key 不回显，只给末四位和 hasKey。
+func TestAIConfigRedacted(t *testing.T) {
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: "https://api.example.com/v1", APIKey: "sk-abcdefgh", Model: "m"}
+	_, _ = store.Save(c)
+
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	s.Routes().ServeHTTP(rec, r)
+	var out configResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out.AI.HasKey != true || out.AI.KeyTail != "efgh" || out.AI.Configured != true {
+		t.Errorf("脱敏视图不对: %+v", out.AI)
+	}
+	if strings.Contains(rec.Body.String(), "sk-abcdefgh") {
+		t.Error("明文 key 泄漏到响应")
+	}
+}

@@ -26,6 +26,42 @@ type authView struct {
 	HasPassword     bool   `json:"hasPassword"`
 }
 
+// aiView 是给前端看的 AI 配置：API Key 不回显明文，只给"有没有"和末四位，
+// 免得设置页把密钥透出去。前端留空表示"不修改"。
+type aiView struct {
+	BaseURL    string `json:"baseUrl"`
+	Model      string `json:"model"`
+	TimeoutSec int    `json:"timeoutSec"`
+	HasKey     bool   `json:"hasKey"`
+	KeyTail    string `json:"keyTail"`
+	Configured bool   `json:"configured"`
+}
+
+// aiReq 是保存请求里的 AI 段。apiKey 留空且 !ClearKey = 沿用旧 key；
+// ClearKey=true 才显式清空（前端没有"删 key"的其他办法）。
+type aiReq struct {
+	BaseURL   string `json:"baseUrl"`
+	APIKey    string `json:"apiKey"`
+	Model     string `json:"model"`
+	TimeoutSec int   `json:"timeoutSec"`
+	ClearKey  bool   `json:"clearKey"`
+}
+
+func toAIView(a config.AI) aiView {
+	tail := ""
+	if len(a.APIKey) > 4 {
+		tail = a.APIKey[len(a.APIKey)-4:]
+	}
+	return aiView{
+		BaseURL:    a.BaseURL,
+		Model:      a.Model,
+		TimeoutSec: a.TimeoutSec,
+		HasKey:     a.APIKey != "",
+		KeyTail:    tail,
+		Configured: a.Configured(),
+	}
+}
+
 // checkpointView 是落盘状态的展示视图。
 type checkpointView struct {
 	Commits      int    `json:"commits"`
@@ -71,6 +107,7 @@ type configResp struct {
 	Performance config.Performance `json:"performance"`
 	Timeouts    config.Timeouts    `json:"timeouts"`
 	JS          config.JSApp      `json:"jsapp"`
+	AI          aiView             `json:"ai"`
 	Runtime     runtimeView        `json:"runtime"`
 	Warnings    []string           `json:"warnings"`
 	// Timer 是计时源的实际状态：开关写着「开」不代表真的在用 TSC ——
@@ -95,6 +132,9 @@ type configReq struct {
 	Performance config.Performance `json:"performance"`
 	Timeouts    config.Timeouts    `json:"timeouts"`
 	JS          config.JSApp      `json:"jsapp"`
+	// AI 用指针：nil = 这次不改（老前端没这个字段），非 nil = 整段替换。
+	// apiKey 留空表示"沿用旧 key"（前端不回显 key，留空不能当成清空）。
+	AI          *aiReq `json:"ai"`
 	Auth        struct {
 		RequirePassword bool   `json:"requirePassword"`
 		User            string `json:"user"`
@@ -157,6 +197,17 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	next.Performance = req.Performance
 	next.Timeouts = req.Timeouts
 	next.JS = req.JS
+	// AI：整段替换，但 key 单独处理 —— 前端不回显，留空就是沿用旧值。
+	if req.AI != nil {
+		next.AI.BaseURL = strings.TrimRight(strings.TrimSpace(req.AI.BaseURL), "/")
+		next.AI.Model = strings.TrimSpace(req.AI.Model)
+		next.AI.TimeoutSec = req.AI.TimeoutSec
+		if req.AI.ClearKey {
+			next.AI.APIKey = ""
+		} else if k := strings.TrimSpace(req.AI.APIKey); k != "" {
+			next.AI.APIKey = k
+		}
+	}
 	// 缓冲池页数：0 = 用默认值，负数没意义，上限给个「别把内存吃光」的边界。
 	// 注意它**不是热配置**（缓冲池在表第一次打开时创建），改完要重启。
 	if next.Storage.BufferPoolPages < 0 {
@@ -267,6 +318,7 @@ func (s *Server) configView(r *http.Request) configResp {
 		Performance: c.Performance,
 		Timeouts:    c.Timeouts,
 		JS:          c.JS,
+		AI:          toAIView(c.AI),
 		Auth: authView{
 			RequirePassword: c.Auth.RequirePassword,
 			User:            c.Auth.User,

@@ -151,6 +151,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/monitor/timeouts", s.handleMonitorTimeouts)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/dbs", s.handleDBs)
+	// AI 自动编程：对话中继到用户配置的模型（只允许本机）
+	mux.HandleFunc("/api/ai/chat", s.handleAIChat)
 	// JS 应用页：脚本清单 + 运行统计（只读，POST 只用来清空统计）
 	mux.HandleFunc("/api/jsapp", s.handleJSAppStats)
 	// 单个脚本：GET 取内容 + 符号；PUT 保存（只允许本机）

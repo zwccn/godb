@@ -2099,6 +2099,43 @@ async function jswCheck(path) {
   jswRenderPanel();
 }
 
+// jswReloadTab 把磁盘上的最新内容重新灌进"已经打开的那一个标签"。
+//
+// 用途：AI 面板覆盖了某个文件后，如果用户正开着它，编辑器里还是旧内容，
+// 这时再点保存就会拿旧内容把 AI 写的新版覆盖掉。AI 落盘后调用这里同步。
+// 只重载"已打开且没有未保存改动"的标签 —— 用户手上有改动时不硬覆盖，
+// 交给调用方提示（返回 {ok:false, dirty:true}）。
+async function jswReloadTab(path, force) {
+  const tab = jswTab(path);
+  if (!tab || !tab.cm) return { ok: false, notOpen: true };
+  if (tab.dirty && !force) return { ok: false, dirty: true };
+  let d;
+  try {
+    d = await jsaApi('/api/jsapp/file?path=' + encodeURIComponent(path));
+  } catch (e) {
+    return { ok: false, err: e.message };
+  }
+  if (!d || (d.error && d.content === undefined)) return { ok: false, err: (d && d.error) || '读取失败' };
+  tab.etag = d.etag || '';
+  tab.view = d;
+  tab.size = d.size || 0;
+  tab.mtime = d.mtime || '';
+  tab.error = /\.js$/i.test(d.path || path) ? (d.error || null) : null;
+  tab.dirty = false;
+  tab.cm.setValue(d.content || '');
+  tab.cm.clearHistory();
+  if (jsw.active === tab.path && window.GojsHint) {
+    window.GojsHint.configure(d.hint);
+    window.GojsHint.setFile(d);
+  }
+  jswMarkError(tab, 0);
+  jswRenderTabs();
+  jswRenderTree();
+  jswSyncHead();
+  jswRenderPanel();
+  return { ok: true };
+}
+
 async function jswSave(path, silent) {
   const tab = jswTab(path);
   if (!tab || !tab.canEdit) return false;
@@ -2870,6 +2907,7 @@ window.jswNewDir = jswNewDir;
 window.jswDelete = jswDelete;
 window.jswRename = jswRename;
 window.jswSave = jswSave;
+window.jswReloadTab = jswReloadTab;
 
 /* ───────────── 面板拖拽 ─────────────
    竖条改左侧文件树宽度，横条改底部输出面板高度。

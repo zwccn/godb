@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -183,6 +186,36 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, aiChatResp{Reply: out.Choices[0].Message.Content, Model: ai.Model})
+}
+
+// handleAIPrompt 返回能力契约文本（GET /api/ai/prompt）。
+//
+// 目的是让「改契约」不必重新编译：优先读数据目录里的 ai-prompt.md（用户可直接改），
+// 没有就回退到内置（embed 的 assets/ai-prompt.md）。两者内容同源，前端也能在接口
+// 不可用时直接 fetch /ai-prompt.md 兜底。只读，本机限定（没人需要远程读契约）。
+func (s *Server) handleAIPrompt(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !isLocalRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "只允许本机读取"})
+		return
+	}
+	// 1) 数据目录优先（用户可改，热生效）
+	if dr := s.dataRoot(); dr != "" {
+		p := filepath.Join(dr, "ai-prompt.md")
+		if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			writeJSON(w, http.StatusOK, map[string]string{"text": string(b), "source": "data"})
+			return
+		}
+	}
+	// 2) 内置兜底
+	if b, err := fs.ReadFile(Assets(), "ai-prompt.md"); err == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"text": string(b), "source": "embed"})
+		return
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到能力契约文件"})
 }
 
 // streamUpstream 把上游的 OpenAI 兼容 SSE 解析成简单的 JSON 事件推给前端。

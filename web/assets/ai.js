@@ -16,6 +16,8 @@
   const input = $('jswAIInput');
   const sendBtn = $('btnJswAISend');
   const clearBtn = $('btnJswAIClear');
+  const retryBtn = $('btnJswAIRetry');
+  const stopBtn = $('btnJswAIStop');
   const toggleBtn = $('btnJswAI');
   const closeBtn = $('btnJswAIClose');
   const stateEl = $('jswAIState');
@@ -25,11 +27,36 @@
   const OPEN_KEY = 'jsw.aiOpen';
   const DEL_LIMIT_KEY = 'jsw.aiDelLimit'; // 删除护栏阈值（每回合累计），默认 50
   const MAX_FIX_ROUNDS = 3;               // 校验/运行错误回灌上限
+  const MAX_HISTORY_MSGS = 24;            // 对话历史上限（条）；超了丢最旧的，防撑爆上下文
   const AKEY_OPEN = '1', AKEY_CLOSED = '0';
   let history = [];      // [{role:'user'|'assistant', content}]
-  let contract = '';     // 能力契约文本（/ai-prompt.md），首次发送时加载
+  let contract = '';     // 能力契约文本（优先 /api/ai/prompt，回退 /ai-prompt.md）
   let busy = false;
   let deleteCount = 0;   // 本回合累计删除数（用户发新消息时归零）
+  let stopCtl = null;    // 当前流式的 AbortController（点「停止」时 abort）
+
+  // 对话历史按站点隔离持久化：切站点/刷新能接着看，不同站点互不串。
+  function histKey() {
+    let site = '';
+    try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
+    return 'jsw.aiHistory:' + (site || 'default');
+  }
+  function loadHistory() {
+    try {
+      const s = localStorage.getItem(histKey());
+      const arr = s ? JSON.parse(s) : [];
+      if (Array.isArray(arr)) history = arr.filter(m => m && m.role && typeof m.content === 'string');
+    } catch (e) { history = []; }
+  }
+  function saveHistory() {
+    try { localStorage.setItem(histKey(), JSON.stringify(history)); } catch (e) {}
+  }
+  // 裁剪：保留最近 N 条，且尽量从 user 消息起头（别让第一条是孤立的 assistant）
+  function trimHistory() {
+    if (history.length <= MAX_HISTORY_MSGS) return;
+    history = history.slice(history.length - MAX_HISTORY_MSGS);
+    while (history.length && history[0].role !== 'user') history.shift();
+  }
 
   /* ---- 展开/收起 ---- */
   function setOpen(open, remember) {
@@ -182,20 +209,38 @@
   }
 
   /* ---- system 组装：能力契约 + 当前库表结构 ---- */
+  // 能力契约：优先走后端只读接口（读磁盘 docs 文件，改契约不用重编译），
+  // 回退到静态 /ai-prompt.md（embed 内置）。两者内容一致，后者保证离线可用。
   async function loadContract() {
     if (contract) return contract;
+    try {
+      const r = await fetch('/api/ai/prompt', { cache: 'no-store' });
+      if (r.ok) {
+        const j = await r.json();
+        if (j && typeof j.text === 'string' && j.text.trim()) {
+          contract = j.text;
+          return contract;
+        }
+      }
+    } catch (e) { /* 接口不可用时回退 */ }
     const res = await fetch('/ai-prompt.md', { cache: 'no-store' });
-    if (!res.ok) throw new Error('读不到能力契约文件（/ai-prompt.md）');
+    if (!res.ok) throw new Error('读不到能力契约（/api/ai/prompt 与 /ai-prompt.md 都失败）');
     contract = await res.text();
     return contract;
   }
 
+  // 表结构带上当前站点与库名（AI 才知道自己写的是哪个站点/库，避免张冠李戴）；
+  // 走 jurl 让 ?site= 跟当前工作区一致。
   async function buildSchemaText() {
+    let site = '';
+    try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
     try {
-      const d = await api('/api/schema');
+      const d = await api(jurl('/api/schema'));
       const tables = (d && d.tables) || [];
-      if (!tables.length) return '（当前库没有表）';
-      return tables.map(t => {
+      const dbName = (d && d.db) || dbLabelFromPage();
+      const head = '站点：' + (site || 'default') + '；库：' + (dbName || '未知');
+      if (!tables.length) return head + '\n（当前库没有表）';
+      return head + '\n' + tables.map(t => {
         const cols = (t.columns || []).map(c =>
           c.name + ' ' + c.type + (c.primaryKey ? ' PK' : '') + (c.notNull ? ' NOT NULL' : ''));
         return t.name + '(' + cols.join(', ') + ')';
@@ -203,6 +248,14 @@
     } catch (e) {
       return '（读取表结构失败：' + e.message + '）';
     }
+  }
+
+  // 页面上通常有当前库名的显示（顶部/状态区），拿不到就留空。
+  function dbLabelFromPage() {
+    try {
+      const e = document.querySelector('.db-name, #dbName, [data-db-name]');
+      return e ? (e.getAttribute('data-db-name') || e.textContent || '').trim() : '';
+    } catch (e) { return ''; }
   }
 
   /* ---- 解析 AI 回复里的文件块 / 删除块 ---- */
@@ -269,29 +322,50 @@
     return { data: data, existed: exists, oldContent: oldContent };
   }
 
+  // reloadOpenTab 把 AI 刚写入的文件同步进已打开的编辑器标签（若有）。
+  // 返回一句提示文案（null 表示无需提示）：手上有未保存改动时不动，提示用户。
+  async function reloadOpenTab(path) {
+    if (typeof jswReloadTab !== 'function') return null;
+    try {
+      const r = await jswReloadTab(path, false);
+      if (r && r.dirty) return path + ' 编辑器里有未保存改动，未自动刷新（保存会覆盖 AI 版本，请先看再决定）';
+    } catch (e) { /* 刷新失败不影响落地结果 */ }
+    return null;
+  }
+
   async function checkFile(path, content) {
     const d = await api(jurl('/api/jsapp/check'), { path: path, content: content });
     if (d && d.error && !('ok' in d)) throw new Error(d.error);
     return d; // {ok:true} | {ok:false, error:{line,col,message}}
   }
 
+  // runFile 先按 GET 冒烟试跑；若脚本明确拒绝 GET（405，典型是只处理 POST 的接口），
+  // 换 POST 再试一次 —— 否则一个正常的 POST 接口会被一直判成「有错」而反复回灌。
+  // 注意 run 的站点从 JSON body 的 site 读（其它接口走 ?site=），必须带上。
   async function runFile(path) {
-    // method GET：AI 生成的接口先做只读冒烟；写操作让用户在输出面板自己点运行。
-    // 注意 run 的站点是从 JSON body 的 site 读的（其它接口走 ?site=），必须带上。
     let site = '';
     try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
-    return await api(jurl('/api/jsapp/run'), { path: path, method: 'GET', site: site });
+    const body = { path: path, method: 'GET', site: site };
+    let run = await api(jurl('/api/jsapp/run'), body);
+    // 「没有这个脚本」是真错误（路径没匹配到），不重试；405 才是方法不符，值得换 POST。
+    const notFound = run && (run.status === 404 || /没有这个脚本/.test(String(run.error || run.body || '')));
+    if (!notFound && run && (run.status === 405 || /method not allowed/i.test(String(run.body || '')))) {
+      run = await api(jurl('/api/jsapp/run'), { path: path, method: 'POST', site: site });
+      if (run && typeof run === 'object') run._method = 'POST';
+    }
+    return run;
   }
 
   /* ---- 流式对话：SSE 边收边渲染 ----
      后端把上游 chunk 削平成 {"delta"} / {"done"} / {"error"} 三种事件。
      用原生 fetch + reader 读，onDelta 每段增量回给调用方去刷新气泡。
      返回完整回复文本；上游报错抛异常（交给 send 的 catch）。 */
-  async function chatStream(system, messages, onDelta) {
+  async function chatStream(system, messages, onDelta, signal) {
     const res = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ system: system, messages: messages, stream: true }),
+      signal: signal,
     });
     // 未配置/参数错等非 200：后端此时回的是普通 JSON，不是 SSE
     if (!res.ok) {
@@ -438,6 +512,9 @@
         lines.push({ text: '已新建 ' + f.path });
       }
       fixed.push(f);
+      // 若这个文件正开在编辑器里，把新内容灌进去（防旧内容再保存覆盖新版）
+      const note = await reloadOpenTab(f.path);
+      if (note) lines.push({ text: note, bad: true });
 
       // 试运行：HTTP >= 400 视为需要修，回灌给 AI
       let run;
@@ -459,8 +536,28 @@
     if (blocks.files.length || blocks.dels.length) {
       try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
     }
+    // 4) 多文件事务性提示：部分失败时明确告诉用户"哪些已经落盘了"，避免以为整体失败
+    const attempted = blocks.files.filter(f => f.path !== 'db.js');
+    if (attempted.length > 1 && errs.length > 0 && fixed.length > 0) {
+      lines.push({
+        text: '注意：本次 ' + attempted.length + ' 个文件中已成功写入/覆盖 '
+          + fixed.length + ' 个（' + fixed.map(f => f.path).join('、')
+          + '），其余有问题的见上。已写入的不含回滚 —— 需要还原可到回收站或编辑器撤销。',
+        bad: true,
+      });
+    }
     if (lines.length) addResultCard(lines, errs.length === 0);
     return { errs: errs, blocks: blocks };
+  }
+
+  let aborted = false; // 本轮是否被「停止」中断
+
+  function setBusy(on) {
+    busy = on;
+    sendBtn.disabled = on;
+    input.disabled = on;
+    if (stopBtn) stopBtn.classList.toggle('hidden', !on);
+    if (retryBtn) retryBtn.disabled = on;
   }
 
   /* ---- 发送：一次需求可能经历多轮回灌 ---- */
@@ -468,13 +565,14 @@
     if (busy) return;
     const text = input.value.trim();
     if (!text) return;
-    busy = true;
-    sendBtn.disabled = true;
-    input.disabled = true;
+    setBusy(true);
     deleteCount = 0; // 新回合，删除预算归零
+    aborted = false;
     addMessage('user', text);
     input.value = '';
     history.push({ role: 'user', content: text });
+    trimHistory();
+    saveHistory();
 
     try {
       const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText()]);
@@ -482,16 +580,31 @@
       for (let round = 0; round <= MAX_FIX_ROUNDS; round++) {
         const stream = startStreamBubble();
         let reply = '';
+        stopCtl = new AbortController();
+        const t0 = (window.performance && performance.now) ? performance.now() : Date.now();
         try {
-          reply = await chatStream(system, history.slice(), t => stream.update(t));
+          reply = await chatStream(system, history.slice(), t => stream.update(t), stopCtl.signal);
         } catch (e) {
+          if (e && (e.name === 'AbortError' || /aborted|abort/i.test(e.message || ''))) {
+            stream.finish('（已停止生成）');
+            addMessage('assistant', '已停止。需要的话点「重试」重新发送上一条需求。', true);
+            return;
+          }
           stream.finish('请求失败：' + e.message);
           if (/未配置|配置|HTTP 501/.test(e.message)) refreshState();
           return;
+        } finally {
+          stopCtl = null;
         }
         reply = reply || '（模型没有返回内容）';
         stream.finish(reply);
+        // 第 9 项：本轮耗时与大致用量
+        const dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
+        const secs = (dt / 1000).toFixed(1);
+        addMessage('assistant', '用时 ' + secs + 's · 回复约 ' + reply.length + ' 字符', true);
         history.push({ role: 'assistant', content: reply });
+        trimHistory();
+        saveHistory();
 
         const out = await landReply(reply);
         if (!out.errs.length) return; // 全部通过
@@ -506,22 +619,42 @@
           : feedbackFromRun(first.path, first.error);
         addMessage('assistant', '校验/试运行未通过，正在让 AI 修正（第 ' + (round + 1) + '/' + MAX_FIX_ROUNDS + ' 轮）…', true);
         history.push({ role: 'user', content: fb });
+        trimHistory();
+        saveHistory();
       }
     } catch (e) {
       addMessage('assistant', '请求失败：' + e.message, true);
     } finally {
-      busy = false;
-      sendBtn.disabled = false;
-      input.disabled = false;
+      stopCtl = null;
+      setBusy(false);
       try { input.focus(); } catch (e) {}
     }
   }
 
   sendBtn.addEventListener('click', send);
+  if (stopBtn) stopBtn.addEventListener('click', () => {
+    if (stopCtl) { try { stopCtl.abort(); } catch (e) {} }
+  });
+  // 第 7 项：重试 —— 去掉最后一条 assistant（失败/中断的回复），重发最后一条 user
+  if (retryBtn) retryBtn.addEventListener('click', () => {
+    if (busy) return;
+    // 找最后一条 user
+    let lastUser = null;
+    for (let i = history.length - 1; i >= 0; i--) { if (history[i].role === 'user') { lastUser = history[i]; break; } }
+    if (!lastUser) { toast('没有可重试的需求'); return; }
+    // 砍掉它之后的所有内容（含失败的 assistant 与回灌），把它放回输入框重发
+    const idx = history.lastIndexOf(lastUser);
+    history = history.slice(0, idx);
+    saveHistory();
+    input.value = lastUser.content;
+    send();
+  });
+  // 编辑上一条：把最后一条 user 放回输入框（不立即发），便于改一改再发
   clearBtn.addEventListener('click', () => {
     if (busy) return;
     history = [];
     deleteCount = 0;
+    saveHistory();
     showEmpty();
   });
   input.addEventListener('keydown', ev => {
@@ -533,8 +666,19 @@
     if (ev.target === toggleBtn && isOpen()) refreshState();
   });
 
-  showEmpty();
+  // 启动：恢复本站点历史并渲染出来；没有就显示空态
+  loadHistory();
+  if (history.length) {
+    for (const m of history) {
+      if (m.role === 'user') addMessage('user', m.content);
+      else addMessage('assistant', m.content);
+    }
+    addMessage('assistant', '（以上是上次的对话，已恢复；可直接接着问）', true);
+  } else {
+    showEmpty();
+  }
   refreshState();
   window.aiPanel = { setOpen, isOpen, refreshState, parseBlocks, feedbackFromCheck,
-    getHistory: () => history.slice(), getDeleteCount: () => deleteCount }; // 供 ui_check / 手动调试
+    getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
+    getContract: () => contract }; // 供 ui_check / 手动调试
 })();

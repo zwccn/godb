@@ -90,6 +90,8 @@ type schemaResp struct {
 	Tables      []db.TableInfo `json:"tables"`
 	Tx          db.TxState     `json:"tx"`
 	ClockGranNs int64          `json:"clockGranNs"`
+	// DB 是当前库名（AI 面板拼上下文要用，知道生成的是哪个库的脚本）。空=默认库。
+	DB string `json:"db,omitempty"`
 }
 
 // noStoreAssets 给前端资源加 no-store。
@@ -153,6 +155,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/dbs", s.handleDBs)
 	// AI 自动编程：对话中继到用户配置的模型（只允许本机）
 	mux.HandleFunc("/api/ai/chat", s.handleAIChat)
+	// 能力契约文本（只读、本机）：优先读数据目录，免编译改契约
+	mux.HandleFunc("/api/ai/prompt", s.handleAIPrompt)
 	// JS 应用页：脚本清单 + 运行统计（只读，POST 只用来清空统计）
 	mux.HandleFunc("/api/jsapp", s.handleJSAppStats)
 	// 单个脚本：GET 取内容 + 符号；PUT 保存（只允许本机）
@@ -543,7 +547,7 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 	sc := s.apiSession(r, d)
 	defer sc.finish()
 	sess := sc.sess
-	writeJSON(w, http.StatusOK, schemaResp{Tables: d.Tables(), Tx: d.TxState(sess), ClockGranNs: d.ClockGranNs})
+	writeJSON(w, http.StatusOK, schemaResp{Tables: d.Tables(), Tx: d.TxState(sess), ClockGranNs: d.ClockGranNs, DB: d.Name})
 }
 
 func (s *Server) handleTx(w http.ResponseWriter, r *http.Request) {

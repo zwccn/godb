@@ -229,6 +229,38 @@ func TestAIChatStream(t *testing.T) {
 	}
 }
 
+// 契约只读接口：默认回退到内置 embed；只允许本机。
+func TestAIPromptEmbedFallback(t *testing.T) {
+	s, _, _ := newConfigServer(t)
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/ai/prompt", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	s.Routes().ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，得到 %d", rec.Code)
+	}
+	var out struct {
+		Text   string `json:"text"`
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.Source != "embed" || len(out.Text) < 500 {
+		t.Errorf("应从 embed 回退且内容不为空: source=%q len=%d", out.Source, len(out.Text))
+	}
+}
+
+// 契约只读接口：远程拒绝。
+func TestAIPromptRemoteRejected(t *testing.T) {
+	s, _, _ := newConfigServer(t)
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/ai/prompt", nil)
+	r.RemoteAddr = "10.0.0.9:5555"
+	s.Routes().ServeHTTP(rec, r)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("远程应 403，得到 %d", rec.Code)
+	}
+}
+
 // AI 配置脱敏：明文 key 不回显，只给末四位和 hasKey。
 func TestAIConfigRedacted(t *testing.T) {
 	s, store, _ := newConfigServer(t)

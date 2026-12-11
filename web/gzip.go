@@ -75,11 +75,12 @@ func withGzip(next http.Handler) http.Handler {
 type gzipWriter struct {
 	http.ResponseWriter
 
-	code int    // 记下但先不下发，等攒够字节再一并决定
-	buf  []byte // 未决期间攒的正文
-	sent bool   // 头是否已真正下发（下发后就定死了）
-	on   bool   // 这条响应最终压不压
-	gz   *gzip.Writer
+	code   int    // 记下但先不下发，等攒够字节再一并决定
+	buf    []byte // 未决期间攒的正文
+	sent   bool   // 头是否已真正下发（下发后就定死了）
+	on     bool   // 这条响应最终压不压
+	stream bool   // SSE 等流式响应：直通、不缓冲、绝不设 Content-Length
+	gz     *gzip.Writer
 }
 
 func (w *gzipWriter) WriteHeader(code int) {
@@ -91,6 +92,14 @@ func (w *gzipWriter) WriteHeader(code int) {
 	// 没有 body 的响应（1xx / 204 / 304）要立刻下发。
 	if code < 200 || code == 204 || code == 304 {
 		w.deliver(false)
+		return
+	}
+	// 流式响应（SSE）：绝不能攒、更不能设 Content-Length ——
+	// 一旦按第一块的长度定死，浏览器读到那么多就以为结束了，后面的 delta 全丢。
+	if strings.HasPrefix(strings.ToLower(w.Header().Get("Content-Type")), "text/event-stream") {
+		w.stream = true
+		w.sent = true // 直接标已下发，后续 Write 走透传分支
+		w.ResponseWriter.WriteHeader(code)
 		return
 	}
 	// 已经带了 Content-Encoding 的（别人压过、或脚本自己写的）不插手。

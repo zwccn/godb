@@ -186,6 +186,49 @@ func TestAIFeedbackFromCheck(t *testing.T) {
 	}
 }
 
+// 流式：上游 SSE 被解析成 {"delta"} 事件，末尾给 {"done":true}。
+func TestAIChatStream(t *testing.T) {
+	var gotStream bool
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.Unmarshal(b, &req)
+		gotStream = req.Stream
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w,
+			"data: {\"choices\":[{\"delta\":{\"content\":\"const \"}}]}\n\n"+
+				"data: {\"choices\":[{\"delta\":{\"content\":\"x = 1;\"}}]}\n\n"+
+				"data: [DONE]\n\n")
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	rec, _ := postAI(t, s, "127.0.0.1:1234",
+		`{"stream":true,"messages":[{"role":"user","content":"写"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，得到 %d", rec.Code)
+	}
+	if !gotStream {
+		t.Error("上游应收到 stream:true")
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"delta":"const "`) || !strings.Contains(body, `"delta":"x = 1;"`) {
+		t.Errorf("缺 delta 事件: %s", body)
+	}
+	if !strings.Contains(body, `"done":true`) {
+		t.Errorf("缺 done 事件: %s", body)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Errorf("Content-Type 应为 event-stream，得到 %q", ct)
+	}
+}
+
 // AI 配置脱敏：明文 key 不回显，只给末四位和 hasKey。
 func TestAIConfigRedacted(t *testing.T) {
 	s, store, _ := newConfigServer(t)

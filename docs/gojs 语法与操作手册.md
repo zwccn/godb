@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.28，2026-12-11）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
+> **状态：已实现（v1.29，2026-12-11）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 > 每次改了什么见文末「附录 A · 改动记录」。
@@ -2221,6 +2221,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.29 | 2026-12-11 | AI 面板三项体验优化：① **流式输出** —— `/api/ai/chat` 支持 `stream:true`，后端把上游 SSE 削平成 `{"delta"}`/`{"done"}`/`{"error"}` 三种事件逐块推，前端 fetch+reader 边收边渲染。**关键修复**：gzip 中间件原本在首次 Flush 时按已攒字节设 `Content-Length`，导致浏览器读完第一块就断流——现对 `text/event-stream` 直通、不缓冲、不设长度（Transfer-Encoding: chunked）。② **diff 预览** —— 覆盖已有文件时结果卡展示行级 `+/-` 对比（只展示不阻塞，朴素 LCS、超 400 行退化摘要）。③ **删除阈值 UI** —— 设置页 AI 分组加「删除确认阈值」输入框（1–500，默认 50），存 localStorage（纯前端偏好，随保存成功落）。CDP+假模型 E2E：流式 7/7、阈值保存 3/3，真实 DeepSeek 流式返回 chunked + delta 正常，全量 go test 绿 |
 | v1.28 | 2026-12-11 | AI 助手面板第二步（落地编排）：解析回复里的 ` ```js:路径 ` / ` ```del:路径 ` 块 → check 校验 → 写入文件 → GET 方式 run 试运行 → 结果卡展示。写入用「GET 探测（判 content）→ 不存在先 POST new → PUT + If-Match 防覆盖」，全部带 `?site=` 走当前站点；run 站点单独走 body.site。校验/试运行错误自动回灌给 AI 修正，最多 3 轮，超了停下展示；本回合删除累计 >50 弹确认（新消息归零，底层进回收站）。能力契约 §9.1 加输出协议（js/del 块），`ai.js` 暴露 `aiPanel` 调试接口。模型配 DeepSeek `deepseek-flash`。假模型 E2E：落地 8/8（写入+试运行返回 count=12）、回灌 5/5（坏→修两轮覆盖写入），全量 go test 绿 |
 | v1.27 | 2026-12-11 | 新增「AI 助手面板」（第一步：骨架）：设置页第六个分组「AI」配置 OpenAI 兼容模型（baseUrl / apiKey / model / timeoutSec，密钥脱敏回显末四位、勾选清空）；gojs 工作区右侧新增可拖拽/可收起的 AI 栏，输入需求 → 组装 system（能力契约 `/ai-prompt.md` + `/api/schema` 表结构）→ `POST /api/ai/chat` → 消息区展示回复（`js:路径` 代码块只读渲染）。未配置给可操作提示并一键跳设置。后端中继 `web/ai.go` + 脱敏 `web/config.go`（上一版已提交 `6268ed6`）。**本步只展示不落地**：代码块写入 / 错误回灌循环 / 批量删除护栏留下一步。新增 `web/assets/ai.js` + `ai-prompt.md`，CDP 专项 11/11 + 假模型 E2E 8/8 通过 |
 | v1.26 | 2026-12-10 | §4.13 新增「强制 HTTPS」：站点字段 `forceHttps`（默认关），打开后 `port` 上的 GET/HEAD 301 到 `httpsPort`（路径与查询串原样带过去），带 body 的方法不跳；HTTPS 响应加 `Strict-Transport-Security: max-age=86400`（只给 24 小时，避免把临时关 HTTPS 的人锁死）。字段表补 `httpsPort` / `certSource` / `forceHttps`。控制台「JS 应用 → 站点 → HTTPS」卡片加勾选框，未填端口时禁用。`web/https_policy.go` + 5 个单测 |

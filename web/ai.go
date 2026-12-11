@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -27,6 +28,8 @@ type aiChatReq struct {
 	Messages []aiMessage `json:"messages"`
 	// System 是系统提示词（能力契约）。留空用 aiFallbackSystem。
 	System string `json:"system"`
+	// Stream 为 true 时走 SSE 流式（边生成边推），false 时一次性返回。
+	Stream bool `json:"stream"`
 }
 
 type aiMessage struct {
@@ -118,7 +121,7 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	// system 放最前，OpenAI 兼容接口都认这个约定。
 	payload := openAIChatRequest{
 		Model:    ai.Model,
-		Stream:   false, // 先做非流式，简单可靠；流式是后续优化
+		Stream:   req.Stream, // 按调用方要求：true 走 SSE，false 一次性返回
 		Messages: append([]openAIMessage{{Role: "system", Content: system}}, msgs...),
 	}
 	body, err := json.Marshal(payload)
@@ -147,6 +150,13 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+
+	// 流式：上游 SSE 逐块转给前端（自己解析成 delta，前端不用懂 OpenAI 的 chunk 格式）
+	if req.Stream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		s.streamUpstream(w, resp, ai.Model)
+		return
+	}
+
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "读取模型响应失败：" + err.Error()})
@@ -173,6 +183,74 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, aiChatResp{Reply: out.Choices[0].Message.Content, Model: ai.Model})
+}
+
+// streamUpstream 把上游的 OpenAI 兼容 SSE 解析成简单的 JSON 事件推给前端。
+//
+// 前端只需认三种事件（都以 `data: {...}\n\n` 形式一条行内 JSON）：
+//
+//	{"delta":"增量文本"}     每收到一段增量
+//	{"done":true,"model":...} 结束
+//	{"error":"...","status":N} 上游报错（已写出 HTTP 头，只能走事件告知）
+//
+// 为什么不直接把上游的 chunk 原样透传：不同厂商的 chunk 结构细节不一
+// （有的带 usage、有的 reasoning_content），统一在这层削平，前端只处理
+// 一种形状。reconcile 失败时也不能改 HTTP 状态码了（头已发），所以用 error 事件。
+func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, model string) {
+	// SSE 的头：禁缓冲、长连接。http.Flusher 由 gzip 中间件透传（它有 Flush）。
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no") // 反向代理别攒（nginx 常见坑）
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	emit := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = w.Write([]byte("data: "))
+		_, _ = w.Write(b)
+		_, _ = w.Write([]byte("\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	// 逐行读上游 SSE：`data: {json}` 或 `data: [DONE]`
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20) // 单行上限 4MB，防超长 chunk
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue // 跳过坏块，别让偶发的非 JSON 行中断整条流
+		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			emit(map[string]string{"error": trimForClient(chunk.Error.Message, 300)})
+			return
+		}
+		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+			emit(map[string]string{"delta": chunk.Choices[0].Delta.Content})
+		}
+	}
+	if err := sc.Err(); err != nil {
+		emit(map[string]string{"error": "读取模型流失败：" + trimForClient(err.Error(), 200)})
+		return
+	}
+	emit(map[string]any{"done": true, "model": model})
 }
 
 // safeUpstreamErr 去掉 URL 里的敏感信息（有些客户端库会把完整 URL 带进错误）。

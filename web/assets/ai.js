@@ -125,6 +125,31 @@
     return wrap;
   }
 
+  /* ---- 流式气泡：边收边显示，结束时再解析代码块 ----
+     流式期间用纯文本（白空格保留），避免半截代码块被反复解析闪烁；
+     收完调 finish() 换成最终渲染。返回 {update, finish}。 */
+  function startStreamBubble() {
+    const empty = msgsBox.querySelector('.jsw-ai-empty');
+    if (empty) empty.remove();
+    const wrap = el('div', 'jsw-ai-msg assistant');
+    wrap.appendChild(el('div', 'who', 'AI'));
+    const bubble = el('div', 'bubble');
+    const live = el('span', '', '');
+    live.style.whiteSpace = 'pre-wrap';
+    bubble.appendChild(live);
+    wrap.appendChild(bubble);
+    msgsBox.appendChild(wrap);
+    msgsBox.scrollTop = msgsBox.scrollHeight;
+    return {
+      update: t => { live.textContent = t; msgsBox.scrollTop = msgsBox.scrollHeight; },
+      finish: t => {
+        bubble.textContent = '';
+        renderBubbleText(bubble, t || '（空回复）');
+        msgsBox.scrollTop = msgsBox.scrollHeight;
+      },
+    };
+  }
+
   /* ---- 落地结果卡（写入/校验/试运行的状态，纯 DOM 构造）---- */
   function addResultCard(lines, ok) {
     const empty = msgsBox.querySelector('.jsw-ai-empty');
@@ -134,8 +159,12 @@
     const bubble = el('div', 'bubble');
     for (const line of lines) {
       const row = el('div', '', line.text);
-      row.style.cssText = 'white-space:pre-wrap;margin:2px 0;'
-        + (line.bad ? 'color:var(--danger);' : '');
+      let css = 'white-space:pre-wrap;margin:2px 0;';
+      if (line.bad) css += 'color:var(--danger);';
+      else if (line.diff === 'add') css += 'color:var(--ok);font-family:var(--mono);font-size:calc(11px * var(--fs));';
+      else if (line.diff === 'del') css += 'color:var(--danger);font-family:var(--mono);font-size:calc(11px * var(--fs));';
+      else if (line.head) css += 'color:var(--text-2);font-weight:600;';
+      row.style.cssText = css;
       bubble.appendChild(row);
     }
     wrap.appendChild(bubble);
@@ -208,7 +237,7 @@
 
   /* ---- 写文件：先 GET 探测存在性 → 存在则 PUT(带 If-Match)，不存在则先 new 再 PUT ---- */
   async function putFile(path, content) {
-    let etag = '', exists = false;
+    let etag = '', exists = false, oldContent = '';
     // api() 对 404 不抛异常，直接返回 {error:"gojs: 脚本不存在"}。
     // 所以只要 GET 没拿到 content，就当"不存在"→ 先 new 再 PUT。
     // 真正的权限/配置错误会在 new 或 PUT 阶段冒出来，这里不必提前拦。
@@ -217,6 +246,7 @@
       if (cur && cur.content !== undefined && !cur.error) {
         etag = cur.etag || '';
         exists = true;
+        oldContent = cur.content;
       }
     } catch (e) {
       exists = false; // 网络/解析异常也当不存在，让后续 new/PUT 给出更准确的错误
@@ -236,7 +266,7 @@
     try { data = JSON.parse(text); } catch (e) { data = { error: text.slice(0, 200) }; }
     if (res.status === 409) throw new Error('文件在磁盘上被改过了，未覆盖（请重开编辑器再试）');
     if (!res.ok || data.error) throw new Error(data.error || ('写入失败 HTTP ' + res.status));
-    return data;
+    return { data: data, existed: exists, oldContent: oldContent };
   }
 
   async function checkFile(path, content) {
@@ -251,6 +281,79 @@
     let site = '';
     try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
     return await api(jurl('/api/jsapp/run'), { path: path, method: 'GET', site: site });
+  }
+
+  /* ---- 流式对话：SSE 边收边渲染 ----
+     后端把上游 chunk 削平成 {"delta"} / {"done"} / {"error"} 三种事件。
+     用原生 fetch + reader 读，onDelta 每段增量回给调用方去刷新气泡。
+     返回完整回复文本；上游报错抛异常（交给 send 的 catch）。 */
+  async function chatStream(system, messages, onDelta) {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ system: system, messages: messages, stream: true }),
+    });
+    // 未配置/参数错等非 200：后端此时回的是普通 JSON，不是 SSE
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try {
+        const j = await res.json();
+        if (j && j.error) msg = j.error;
+      } catch (e) {}
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '', full = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      // SSE 以空行分隔事件；逐条取出 `data:` 后的 JSON
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const rawEvent = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const line = rawEvent.split('\n').find(l => l.startsWith('data:'));
+        if (!line) continue;
+        const payload = line.slice(5).trim();
+        let ev;
+        try { ev = JSON.parse(payload); } catch (e) { continue; }
+        if (ev.error) throw new Error(ev.error);
+        if (ev.delta) { full += ev.delta; onDelta(full); }
+        if (ev.done) return full;
+      }
+    }
+    return full;
+  }
+
+  /* ---- 行级 diff（给结果卡展示，不阻塞）----
+     朴素 LCS，两段都不大（脚本级）。超过阈值就只报行数，别把 DOM 撑爆。 */
+  function diffLines(oldText, newText) {
+    const a = oldText.replace(/\n$/, '').split('\n');
+    const b = newText.replace(/\n$/, '').split('\n');
+    const CAP = 400; // 任一侧超 400 行就退化为摘要，避免 O(n*m) 和巨型 DOM
+    if (a.length > CAP || b.length > CAP) {
+      return [{ type: 'summary', text: '原 ' + a.length + ' 行 → 新 ' + b.length + ' 行（太长，省略逐行对比）' }];
+    }
+    const n = a.length, m = b.length;
+    // dp[i][j] = a[i:] 与 b[j:] 的 LCS 长度
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const out = [];
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { out.push({ type: 'ctx', text: a[i] }); i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ type: 'del', text: a[i] }); i++; }
+      else { out.push({ type: 'add', text: b[j] }); j++; }
+    }
+    while (i < n) { out.push({ type: 'del', text: a[i++] }); }
+    while (j < m) { out.push({ type: 'add', text: b[j++] }); }
+    return out;
   }
 
   function delLimit() {
@@ -315,9 +418,25 @@
         errs.push({ kind: 'check', path: f.path, error: chk.error });
         continue;
       }
-      try { await putFile(f.path, f.content); }
+      let put;
+      try { put = await putFile(f.path, f.content); }
       catch (e) { lines.push({ text: '写入 ' + f.path + ' 失败：' + e.message, bad: true }); continue; }
-      lines.push({ text: '已写入 ' + f.path });
+      // 覆盖已有文件时，结果卡里给一段 diff 展示（只展示、不阻塞；新建文件无需对比）
+      if (put.existed) {
+        lines.push({ text: '已覆盖 ' + f.path + '（对比见下）' });
+        const dl = diffLines(put.oldContent || '', f.content);
+        const adds = dl.filter(d => d.type === 'add').length;
+        const dels = dl.filter(d => d.type === 'del').length;
+        lines.push({ text: '  改动 +' + adds + ' / -' + dels, head: true });
+        let shown = 0;
+        for (const d of dl) {
+          if (d.type === 'ctx') continue; // 只列变动行，上下文省掉，避免噪音
+          lines.push({ text: (d.type === 'add' ? '+ ' : d.type === 'del' ? '- ' : '  ') + d.text, diff: d.type });
+          if (++shown >= 120) { lines.push({ text: '  …（更多改动省略）' }); break; }
+        }
+      } else {
+        lines.push({ text: '已新建 ' + f.path });
+      }
       fixed.push(f);
 
       // 试运行：HTTP >= 400 视为需要修，回灌给 AI
@@ -361,14 +480,17 @@
       const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText()]);
       const system = prompt + '\n\n--- 当前数据库表结构 ---\n' + schema;
       for (let round = 0; round <= MAX_FIX_ROUNDS; round++) {
-        const res = await api('/api/ai/chat', { system, messages: history.slice() });
-        if (res && res.error) {
-          addMessage('assistant', res.error, true);
-          if (/未配置|配置/.test(res.error)) refreshState();
+        const stream = startStreamBubble();
+        let reply = '';
+        try {
+          reply = await chatStream(system, history.slice(), t => stream.update(t));
+        } catch (e) {
+          stream.finish('请求失败：' + e.message);
+          if (/未配置|配置|HTTP 501/.test(e.message)) refreshState();
           return;
         }
-        const reply = (res && res.reply) || '（模型没有返回内容）';
-        addMessage('assistant', reply);
+        reply = reply || '（模型没有返回内容）';
+        stream.finish(reply);
         history.push({ role: 'assistant', content: reply });
 
         const out = await landReply(reply);

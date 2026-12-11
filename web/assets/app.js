@@ -8490,6 +8490,14 @@ function renderAIPane(box, d) {
   });
 
   box.appendChild(setRow('调用超时', numInput('setAITimeout', ai.timeoutSec || 30, 1, 120), '秒（1–120）'));
+
+  // AI 面板删除护栏阈值：存本机浏览器（localStorage），单回合累计删除超过它才弹确认。
+  // 不放进 config.json —— 这是"这台浏览器上这个面板"的偏好，跟服务端配置无关。
+  const dlRaw = Number(localStorage.getItem('jsw.aiDelLimit'));
+  const dlVal = Number.isFinite(dlRaw) && dlRaw > 0 ? dlRaw : 50;
+  box.appendChild(setRow('删除确认阈值',
+    numInput('setAIDelLimit', dlVal, 1, 500),
+    '个/回合（AI 一次对话里累计删除超过它才弹确认；默认 50）'));
   box.appendChild(el('div', 'set-hint',
     '地址和模型都填了才算配置好，Key 可以留空（本地模型/代理常不需要）。'
     + ' 支持任何 OpenAI 兼容的 /chat/completions 接口。密钥只存在配置文件里，接口不回显明文。'));
@@ -8498,7 +8506,8 @@ function renderAIPane(box, d) {
       : (ai.hasKey ? '缺少接口地址或模型名，暂时不可用' : '未配置'))));
   box.appendChild(el('div', 'set-hint',
     '安全边界：/api/ai/chat 只接受本机请求 —— 密钥不借给远程；AI 面板也只在本地控制台可用。'
-    + ' 生成的代码由你确认后写入，AI 不会自己动数据库。'));
+    + ' AI 生成的脚本会先做语法校验，通过后写入当前站点并试运行（可能含写库操作，请自行判断）。'
+    + ' 覆盖已有文件会在结果里给出改动对比；删除先进回收站，单回合删超过阈值才弹确认。'));
 }
 
 // timerLine 把后端返回的计时状态说成一句人话。
@@ -8798,6 +8807,13 @@ async function saveSettings() {
       return;
     }
     settingsData = res;
+    // 删除护栏阈值是纯前端偏好（localStorage），随「保存成功」一起落：
+    // 用户点保存＝确认这一组值，失败了就不该偷偷改掉本机阈值。
+    const dlEl = document.getElementById('setAIDelLimit');
+    if (dlEl) {
+      const n = Number(dlEl.value);
+      if (Number.isFinite(n) && n > 0) localStorage.setItem('jsw.aiDelLimit', String(Math.floor(n)));
+    }
     const afterAddr = res.runtime.httpAddr;
     const moved = beforeAddr && afterAddr && beforeAddr !== afterAddr;
     // 存成功就把弹窗收掉：结果交给 toast，用户接着干活，不用再点一次 ×

@@ -43,6 +43,20 @@ type jsappShotResp struct {
 // maxShotBytes 限制返回图片大小，避免把超大截图塞进模型请求。
 const maxShotBytes = 3 << 20
 
+// shotSem 限制同时进行的截图数：每次截图要起一个 Chrome 进程、吃几百 MB 内存，
+// 工具循环里可能连着调，不设闸会把机器拖垮。满了就回 busy 让上层降级，不排队。
+var shotSem = make(chan struct{}, 2)
+
+// tryAcquireShot 非阻塞拿一个截图名额，拿到返回 true，调用方负责 defer release。
+func tryAcquireShot() bool {
+	select {
+	case shotSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleJSAppShot(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -65,9 +79,9 @@ func (s *Server) handleJSAppShot(w http.ResponseWriter, r *http.Request) {
 	}
 	// 只允许截图 wwwroot 下的 html：脚本不是给人看的页面，也没意义。
 	slash := strings.TrimPrefix(filepath.ToSlash(rel), "/")
-	if !strings.HasPrefix(strings.ToLower(slash), "wwwroot/") || !strings.HasSuffix(strings.ToLower(slash), ".html") && !strings.HasSuffix(strings.ToLower(slash), ".htm") {
+	if !validShotPath(slash) {
 		writeJSON(w, http.StatusBadRequest, jsappShotResp{
-			Reason: "bad-path", Error: "只能截图 wwwroot 下的 .html 文件",
+			Reason: "bad-path", Error: "只能截图 wwwroot 下的 .html 文件（不能带 .. 跳出站点目录）",
 		})
 		return
 	}
@@ -77,10 +91,35 @@ func (s *Server) handleJSAppShot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, jsappShotResp{Reason: "no-data-dir", Error: "这个实例没有数据目录"})
 		return
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(slash))); err != nil {
+	// 二次防线：即使 validShotPath 漏了某种编码，也要确认目标路径仍在站点根下。
+	target, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(slash)))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, jsappShotResp{Reason: "bad-path", Error: "路径不合法"})
+		return
+	}
+	base, err := filepath.Abs(root)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, jsappShotResp{Reason: "bad-path", Error: "站点目录不合法"})
+		return
+	}
+	if !within(base, target) {
+		writeJSON(w, http.StatusBadRequest, jsappShotResp{Reason: "bad-path", Error: "路径超出了站点目录"})
+		return
+	}
+	if _, err := os.Stat(target); err != nil {
 		writeJSON(w, http.StatusNotFound, jsappShotResp{Reason: "not-found", Error: "页面文件不存在"})
 		return
 	}
+
+	// 并发闸：满了直接回 busy，让 AI 换成源码检查降级，别无限排队。
+	if !tryAcquireShot() {
+		writeJSON(w, http.StatusOK, jsappShotResp{
+			Reason: "busy",
+			Hint:   "同时截图任务已满（最多 2 个）。请稍后重试，或改用读 HTML 源码检查关键元素来验收。",
+		})
+		return
+	}
+	defer func() { <-shotSem }()
 
 	chrome := findChromium()
 	if chrome == "" {
@@ -174,6 +213,26 @@ func (s *Server) sitePort(site string) int {
 		}
 	}
 	return 0
+}
+
+// validShotPath 校验截图相对路径：必须是 wwwroot/ 下的 .html/.htm，
+// 且每一段都不能是 ".."（否则 filepath.Join 会跟着 .. 跳出站点目录）。
+// 分隔符统一按 ToSlash 后的 "/" 处理，反斜杠已被 ToSlash 归一化，这里挡不住
+// 的就交给调用方的 within() 二次防线。
+func validShotPath(slash string) bool {
+	lower := strings.ToLower(slash)
+	if !strings.HasPrefix(lower, "wwwroot/") {
+		return false
+	}
+	if !strings.HasSuffix(lower, ".html") && !strings.HasSuffix(lower, ".htm") {
+		return false
+	}
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // findChromium 依次找 Chrome、Edge，返回可执行文件路径；都没有返回空串。

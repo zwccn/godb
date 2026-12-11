@@ -34,6 +34,8 @@
 
   const OPEN_KEY = 'jsw.aiOpen';
   const DEL_LIMIT_KEY = 'jsw.aiDelLimit'; // 删除护栏阈值（每回合累计），默认 50
+  const PRICE_IN_KEY = 'jsw.aiPriceIn';   // 输入单价（元/百万 tokens），本机偏好，留空不估金额
+  const PRICE_OUT_KEY = 'jsw.aiPriceOut'; // 输出单价（元/百万 tokens）
   const MAX_FIX_ROUNDS = 3;               // 校验/运行错误回灌上限
   const MAX_HISTORY_MSGS = 24;            // 对话历史上限（条）；超了丢最旧的，防撑爆上下文
   const MAX_TOOL_ROUNDS = 8;              // tools 模式工具调用循环上限（读/写/删可能多轮）
@@ -44,6 +46,7 @@
   let busy = false;
   let deleteCount = 0;   // 本回合累计删除数（用户发新消息时归零）
   let stopCtl = null;    // 当前流式的 AbortController（点「停止」时 abort）
+  let toolCtl = null;    // 整轮工具执行的 AbortController（工具阶段点「停止」也要能掐断）
 
   // 对话历史按站点隔离持久化：切站点/刷新能接着看，不同站点互不串。
   function histKey() {
@@ -55,17 +58,15 @@
     try {
       const s = localStorage.getItem(histKey());
       const arr = s ? JSON.parse(s) : [];
-      if (Array.isArray(arr)) {
-        history = arr.filter(m => m && m.role && (typeof m.content === 'string' || Array.isArray(m.content)));
-      } else {
-        history = [];
-      }
+      // 兼容旧数据：以前把 tool / tool_calls 原样存了下来，刷新后发给后端会 400。
+      history = Array.isArray(arr) ? sanitizeForAPI(arr) : [];
     } catch (e) { history = []; }
   }
   function saveHistory() {
     try {
       // 图片 base64 太大不进 localStorage：只存文本（图片仅本次会话内存里有）。
-      const slim = history.map(m => ({ role: m.role, content: contentToText(m.content) }));
+      // 同时把 tool / tool_calls 降级，别让"半成品对话"进持久化（见 sanitizeForAPI）。
+      const slim = sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) }));
       localStorage.setItem(histKey(), JSON.stringify(slim));
     } catch (e) {}
   }
@@ -105,8 +106,44 @@
     return '';
   }
 
-  // 粗略估算 token：中文约 1 字≈1 token，英文约 4 字符≈1 token。
-  // 只做数量级提示，别当账单精确值。成本按 DeepSeek flash 空闲价（输入 1 元/百万、输出 4 元/百万）。
+  /* 发给模型 / 落持久化之前的历史净化。
+     tool 消息和 assistant.tool_calls 必须成对才合法：一旦经过刷新（localStorage
+     丢字段）、裁剪（trimHistory 按条切）或摘要（compressHistory 按窗口切），就可能
+     出现孤立的 tool 消息 —— 后端 ai.go 会回 "tool 消息缺少 tool_call_id" 400。
+     注意不能无脑丢光：工具循环里"本轮刚产生的 assistant(tool_calls)+tool 结果"
+     必须原样带回给模型，否则上一轮工具白做了。所以按对处理：
+       - 一对完整（assistant.tool_calls 的每个 id 都有对应 tool 消息）→ 原样保留；
+       - 不成对（缺 tool_call_id / 被裁剪切断）→ assistant 降级成纯文本、tool 丢弃。
+     这样刷新恢复、历史裁剪、以及工具循环中途都能安全调用。 */
+  function sanitizeForAPI(list) {
+    const out = [];
+    const src = list || [];
+    for (let i = 0; i < src.length; i++) {
+      const m = src[i];
+      if (!m || !m.role) continue;
+      if (m.role === 'tool') continue; // 没有前置 assistant 的 tool 消息 = 孤立，丢
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const want = new Set(m.tool_calls.map(c => c && c.id).filter(Boolean));
+        const tools = [];
+        let j = i + 1;
+        while (j < src.length && src[j] && src[j].role === 'tool') { tools.push(src[j]); j++; }
+        const got = new Set(tools.map(t => t && t.tool_call_id).filter(Boolean));
+        const complete = want.size > 0 && Array.from(want).every(id => got.has(id));
+        if (complete) {
+          out.push(m);                              // 完整的一对：原样带回
+          for (const t of tools) out.push(t);
+        } else {
+          out.push({ role: 'assistant', content: contentToText(m.content) }); // 降级
+        }
+        i = j - 1; // 跳过已处理的 tool 消息
+        continue;
+      }
+      out.push({ role: m.role, content: m.content });
+    }
+    return out;
+  }
+
+  // 粗略估算 token：中文约 1 字≈1 token，英文约 4 字符≈1 token。只做数量级提示。
   function estTokens(text) {
     const s = String(text || '');
     let cjk = 0;
@@ -114,12 +151,21 @@
     const other = s.length - cjk;
     return Math.round(cjk + other / 4);
   }
+  // 金额按本机填的单价估（元/百万 tokens，设置页 AI 段），随模型自己改。
+  // 没填就只报 tokens，不再硬编码某家模型的价 —— 换模型后那数字必然是错的。
+  function unitPrice(key) {
+    const v = Number(localStorage.getItem(key));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  }
   function usageLine(inText, outText) {
     const tin = estTokens(inText);
     const tout = estTokens(outText);
-    const cost = tin / 1e6 * 1 + tout / 1e6 * 4; // 元（空闲价，粗估）
+    const base = '输入约 ' + tin + ' / 输出约 ' + tout + ' tokens';
+    const pin = unitPrice(PRICE_IN_KEY), pout = unitPrice(PRICE_OUT_KEY);
+    if (!pin || !pout) return base + '（未设单价，不估金额）';
+    const cost = tin / 1e6 * pin + tout / 1e6 * pout;
     const costStr = cost >= 0.01 ? cost.toFixed(3) : cost.toFixed(4);
-    return '输入约 ' + tin + ' / 输出约 ' + tout + ' tokens · 约 ¥' + costStr;
+    return base + ' · 约 ¥' + costStr + '（按 ¥' + pin + '/' + pout + ' 每百万 tokens 估）';
   }
 
   function histChars(list) {
@@ -775,7 +821,7 @@
 
   // 任务模式附加指令：交给模型自己判断深浅，但把"必须自测后才能 done"讲死。
   const TASK_HINT = '\n\n--- 任务模式 ---\n'
-    + '你有工具：read_file / write_file / delete_file / run_http / done。\n'
+    + '你有工具：read_file / write_file / delete_file / run_http / screenshot / done。\n'
     + '1) 先判断任务复杂度：简单的（改一个地方、写一个小接口）直接做，别过度计划。\n'
     + '2) 写/改脚本后，必须用 run_http 自测，并给 expect（status / bodyHas），由程序判定通过与否；'
     + '不通过就修，直到通过。\n'
@@ -785,7 +831,9 @@
 
   function toolsMode() { return localStorage.getItem('jsw.aiToolsMode') === '1'; }
 
-  // 任务模式：默认开（未设置也算开），AI 按复杂度自己决定深浅。关掉则退回纯文本协议。
+  // 任务模式：默认开（未设置也算开），AI 按复杂度自己决定深浅。
+  // 它同时是协议开关：useTools = taskMode() || toolsMode()，任务模式默认开 = 默认工具协议；
+  // 只有它和 toolsMode 都关掉才退回文本协议（见 send()）。
   function taskMode() { return localStorage.getItem('jsw.aiTaskMode') !== '0'; }
 
   // 一次任务的临时状态：改了哪些文件、是否自测通过过。done 时据此判定"完成质量"。
@@ -795,7 +843,7 @@
   }
 
   // 执行一次工具调用，返回给模型的 tool 消息内容（字符串）。
-  async function execToolCall(call) {
+  async function execToolCall(call, signal) {
     const name = call.function && call.function.name;
     let args = {};
     try { args = JSON.parse((call.function && call.function.arguments) || '{}'); } catch (e) {}
@@ -803,7 +851,7 @@
       if (name === 'read_file') {
         const p = String(args.path || '').trim();
         if (!p) return '错误：缺少 path';
-        const d = await api(jurl('/api/jsapp/file?path=' + encodeURIComponent(p)));
+        const d = await api(jurl('/api/jsapp/file?path=' + encodeURIComponent(p)), undefined, signal);
         if (!d || (d.error && d.content === undefined)) return '读取失败：' + ((d && d.error) || '文件不存在');
         return String(d.content || '');
       }
@@ -854,7 +902,7 @@
         const run = await api(jurl('/api/jsapp/run'), {
           path: p, method: method, query: String(args.query || ''),
           body: String(args.body || ''), site: site,
-        });
+        }, signal);
         if (taskState) { taskState.tried++; }
         if (!run || run.error) return '试运行失败：' + ((run && run.error) || '无响应');
         const status = run.status || 0;
@@ -902,7 +950,7 @@
         if (!p) return '错误：缺少 path';
         const r = await api(jurl('/api/jsapp/shot'), {
           path: p, w: Number(args.w) || 1280, h: Number(args.h) || 900,
-        });
+        }, signal);
         if (!r) return '截图失败：无响应';
         if (r.ok && r.dataUrl) {
           if (taskState) { taskState.shots++; taskState.lastShot = r.dataUrl; taskState.verified = true; taskState.verifyKind = 'visual'; }
@@ -914,6 +962,8 @@
             + ' 请改用「读 HTML 源码检查关键元素/文案是否存在」来验收，并在 done 的 summary 里说明"未做视觉验证"。';
         }
         if (r.reason === 'bad-path') return '截图失败：' + (r.error || '只能截 wwwroot 下的 .html');
+        if (r.reason === 'busy') return '截图暂时排队已满（同时最多 2 个）。' + (r.hint || '')
+          + ' 请稍后重试，或改用读 HTML 源码检查关键元素/文案来验收。';
         return '截图失败：' + (r.error || r.hint || '未知原因') + '（可继续用源码检查降级验收）';
       }
       if (name === 'done') {
@@ -1202,7 +1252,7 @@
       // 发给模型的那条带完整源码；history 里只留短句，免得把整份文件存进历史
       const withSource = { role: 'user', content: short + '\n\n```js:' + path + '\n' + content + '\n```\n\n'
         + '请指出：潜在 bug、边界/异常情况、可简化处、与库表结构不符的地方。给出具体修改建议；不要整份重写。' };
-      const msgs = history.slice(0, -1).concat([withSource]);
+      const msgs = sanitizeForAPI(history.slice(0, -1)).concat([withSource]);
       const res = await chatStream(system, msgs, t => stream.update(t), stopCtl.signal, null);
       const reply = res.reply || '（模型没有返回内容）';
       stream.finish(reply);
@@ -1228,6 +1278,7 @@
     setBusy(true);
     deleteCount = 0; // 新回合，删除预算归零
     aborted = false;
+    toolCtl = new AbortController(); // 覆盖整轮（含所有工具调用），点「停止」时一并掐断
     // 历史里存多模态 content；图片 base64 很大，持久化时会被剥成占位（见 saveHistory）
     const userMsg = { role: 'user', content: buildUserContent(text, imgs) };
     addMessage('user', text || '（见图片）', false, userMsg);
@@ -1256,13 +1307,18 @@
       startTaskBar(maxRounds + 1);
 
       for (let round = 0; round <= maxRounds; round++) {
+        if (aborted) { // 上一轮工具阶段或加载契约时点了停止，不再发下一轮
+          endTaskBar('stop');
+          addMessage('assistant', '已停止。点「重试」可继续上次需求。', true);
+          return;
+        }
         updateTaskBar({ step: round + 1, cur: '等待模型回复' });
         const stream = startStreamBubble();
         let res = { reply: '', toolCalls: [] };
         stopCtl = new AbortController();
         const t0 = (window.performance && performance.now) ? performance.now() : Date.now();
         try {
-          res = await chatStream(system, history.slice(), t => stream.update(t), stopCtl.signal, tools);
+          res = await chatStream(system, sanitizeForAPI(history), t => stream.update(t), stopCtl.signal, tools);
         } catch (e) {
           if (e && (e.name === 'AbortError' || /aborted|abort/i.test(e.message || ''))) {
             stream.finish('（已停止生成）');
@@ -1299,9 +1355,11 @@
           const lines = [];
           let doneCall = null;
           for (const call of toolCalls) {
+            if (aborted) break; // 工具阶段点了停止：不再启动后续工具
             const nm = (call.function && call.function.name) || '?';
             updateTaskBar({ cur: '执行 ' + nm });
-            const out = await execToolCall(call);
+            const out = await execToolCall(call, toolCtl && toolCtl.signal);
+            if (aborted) break; // 工具执行中点了停止：结果不回灌，直接收尾
             if (nm === 'done') doneCall = { out: out, args: call };
             lines.push({ text: '工具 ' + nm + ' → ' + out.split('\n')[0].slice(0, 100) });
             history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: out });
@@ -1319,7 +1377,13 @@
             }
           }
           trimHistory();
-          saveHistory();
+          saveHistory(); // 已用 sanitizeForAPI 净化：中断留下的半对工具消息不会污染持久化
+          if (aborted) {
+            endTaskBar('stop');
+            if (lines.length) addResultCard(lines, true); // 已执行的工具结果仍给用户看
+            addMessage('assistant', '已停止。已完成的工具结果见上方，点「重试」可继续。', true);
+            return;
+          }
           // 刷新文件树（write/delete 可能改了文件）
           try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
           addResultCard(lines, true);
@@ -1341,7 +1405,7 @@
           continue; // 回到流式，让模型看到工具结果后继续
         }
 
-        // ---- 文本协议（默认）：解析回复里的 js:/del: 代码块落地 ----
+        // ---- 文本协议（两个协议开关都关时才走）：解析回复里的 js:/del: 代码块落地 ----
         reply = reply || '（模型没有返回内容）';
         history.push({ role: 'assistant', content: reply });
         trimHistory();
@@ -1379,6 +1443,7 @@
       addMessage('assistant', '请求失败：' + e.message, true);
     } finally {
       stopCtl = null;
+      toolCtl = null;
       // 没走到完成/停止分支（如请求失败、中途异常）也要给状态条一个终态，别一直转圈
       if (taskBarInfo && !taskBarInfo.ended) endTaskBar('warn');
       taskAnchor = null;
@@ -1422,7 +1487,11 @@
     });
   }
   if (stopBtn) stopBtn.addEventListener('click', () => {
+    // aborted 贯穿整轮：工具执行阶段 stopCtl 是 null，光 abort 它没用。
+    // 置标志让工具循环停下，再掐断当前流式请求与工具阶段的所有 HTTP（截图/run_http）。
+    aborted = true;
     if (stopCtl) { try { stopCtl.abort(); } catch (e) {} }
+    if (toolCtl) { try { toolCtl.abort(); } catch (e) {} }
   });
   // 第 7 项：重试 —— 去掉最后一条 assistant（失败/中断的回复），重发最后一条 user
   if (retryBtn) retryBtn.addEventListener('click', () => {
@@ -1490,5 +1559,6 @@
 
   window.aiPanel = { setOpen, isOpen, refreshState, parseBlocks, feedbackFromCheck,
     getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
-    getContract: () => contract, reviewScript: reviewScript }; // 供 ui_check / 手动调试
+    getContract: () => contract, reviewScript: reviewScript,
+    sanitizeForAPI: sanitizeForAPI, usageLine: usageLine }; // 供 ui_check / 手动调试
 })();

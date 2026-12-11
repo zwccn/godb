@@ -190,6 +190,18 @@ func TestJSAppCheck(t *testing.T) {
 		t.Errorf("报错行 = %v，期望 2", e["line"])
 	}
 
+	// 非 .js（html/css）跳过 gojs 解析，直接 ok，避免误报语法错误
+	body, _ := json.Marshal(map[string]string{"path": "wwwroot/index.html", "content": "<!doctype html><h1>hi</h1>"})
+	req := httptest.NewRequest("POST", "/api/jsapp/check", strings.NewReader(string(body)))
+	req.RemoteAddr = "127.0.0.1:5000"
+	rr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rr, req)
+	var hout map[string]interface{}
+	_ = json.Unmarshal(rr.Body.Bytes(), &hout)
+	if rr.Code != 200 || hout["ok"] != true || hout["skipped"] != true {
+		t.Errorf("html 应跳过校验: %d %v", rr.Code, hout)
+	}
+
 	// 检查不该执行副作用，也不该改磁盘
 	if b, _ := os.ReadFile(path); string(b) != `Response.Text("file");` {
 		t.Errorf("检查把文件改了：%q", string(b))

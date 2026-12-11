@@ -267,6 +267,22 @@ Response.Ok({ rows });
 ````
 
 - 一个回复可含多个这样的块 → 写多个文件；块内是**完整脚本**（不是片段），面板会整份覆盖写入。
+- **也可以生成网页**（静态页面 / 样式）。html、css 用对应的块，路径同样相对站点根，静态文件放在 `wwwroot/` 下；
+  写好后控制台会直接打开预览（按真实地址渲染，css/图片/相对链接都生效）：
+
+````
+```html:wwwroot/index.html
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title>
+<link rel="stylesheet" href="app.css"></head>
+<body><h1>你好</h1></body></html>
+```
+```css:wwwroot/app.css
+body { font-family: system-ui; margin: 2rem; }
+```
+````
+
+- 页面要调后端接口时，JS 用普通浏览器 `fetch('/app/api/xxx')`，不要用 gojs 的 `db.*`（那是服务端脚本的能力）。
 - 要删除文件，用删除块（面板会先弹确认，再移进回收站）：
 
 ````

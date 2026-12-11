@@ -167,6 +167,7 @@ try {
           <button id="btnHelp" class="icon-btn help-btn" type="button"
                   title="帮助：示例查询、支持的语法、快捷键" aria-label="帮助">?</button>
           <div class="editor-label">SQL 编辑器</div>
+          <button id="btnAiSql" class="btn btn-ghost btn-sm" type="button" title="用一句话生成 SQL（只填入编辑器，不执行）">AI 生成</button>
           <button id="btnRun" class="btn btn-sm btn-run" type="button" title="执行 SQL（Ctrl+Enter）">
             <span class="run-ico" aria-hidden="true"><svg viewBox="0 0 12 12" width="9" height="9" focusable="false"><path d="M3.1 2.3a.55.55 0 0 1 .85-.47l5.1 3.6a.55.55 0 0 1 0 .94l-5.1 3.6a.55.55 0 0 1-.85-.47z" fill="currentColor"/></svg></span>
             <span class="run-stop" aria-hidden="true"></span>
@@ -777,6 +778,26 @@ try {
 </section>
 
 <!-- 模型列表：模型是独立的设计，不属于某个库。 -->
+<!-- AI 生成 SQL：一句话 → SQL 填进编辑器（不执行） -->
+<div id="aiSqlModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="AI 生成 SQL">
+  <div class="modal-card ai-sql-card">
+    <div class="modal-head">
+      <span>用一句话生成 SQL</span>
+      <button id="btnAiSqlClose" class="icon-btn" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <textarea id="aiSqlPrompt" class="ai-sql-prompt" rows="3" spellcheck="false"
+        placeholder="例：统计每个部门的员工人数，按人数从多到少排；或：把 id=3 的名字改成张三"></textarea>
+      <div class="ai-sql-hint">生成结果只填进 SQL 编辑器，不会自动执行 —— 你先看一眼再点「执行」。</div>
+      <div id="aiSqlOut" class="ai-sql-out mono hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnAiSqlCancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+      <button id="btnAiSqlGen" class="btn btn-primary btn-sm" type="button">生成并填入</button>
+    </div>
+  </div>
+</div>
+
 <div id="erModelsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="模型列表">
   <div class="modal-card er-models-card">
     <div class="modal-head">
@@ -1028,6 +1049,7 @@ try {
       <button id="btnJSFileBack" class="btn btn-sm" title="回到站点主页（Esc）">返回</button>
       <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
       <button id="btnJSFileSave" class="btn btn-sm" title="保存（Ctrl+S）">保存</button>
+      <button id="btnJSFileReview" class="btn btn-sm" title="让 AI 审查当前脚本（找 bug / 讲清逻辑，不改文件）">AI 审查</button>
       <button id="btnJSFilePop" class="btn btn-sm" title="在独立标签页里查看上次运行结果（GET 开真实地址，其余开快照页）">↗ 新窗口</button>
       <button id="btnJswAI" class="btn btn-sm" title="展开 / 收起右侧 AI 助手面板">AI 助手</button>
       <button id="btnJSFileMaybe" class="btn btn-sm hidden" title="工作区里改的其它文件也可以一起保存">全部保存</button>
@@ -1072,9 +1094,12 @@ try {
       <div id="jswAIMsgs" class="jsw-ai-msgs" aria-live="polite"></div>
       <div class="jsw-ai-compose">
         <div id="jswAIConfigHint" class="jsw-ai-config-hint hidden"></div>
+        <div id="jswAIImageBar" class="jsw-ai-imgbar hidden"></div>
+        <input id="jswAIImageInput" type="file" accept="image/*" class="hidden">
         <textarea id="jswAIInput" class="jsw-ai-input" rows="3" spellcheck="false"
           placeholder="说一句需求，让 AI 生成 gojs 脚本…（Enter 发送，Shift+Enter 换行）"></textarea>
         <div class="jsw-ai-actions">
+          <button id="btnJswAIImage" class="btn btn-ghost btn-sm" type="button" title="贴图（截图/设计图，让 AI 照它做页面）">贴图</button>
           <button id="btnJswAIClear" class="btn btn-ghost btn-sm" type="button" title="清空当前对话">清空</button>
           <button id="btnJswAIRetry" class="btn btn-ghost btn-sm" type="button" title="重发上一条需求（不含失败的回复）">重试</button>
           <button id="btnJswAIStop" class="btn btn-ghost btn-sm hidden" type="button" title="停止生成">停止</button>

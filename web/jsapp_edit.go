@@ -161,6 +161,11 @@ func (s *Server) handleJSAppCheck(w http.ResponseWriter, r *http.Request) {
 	if file == "" {
 		file = "script.js"
 	}
+	// 只校验脚本：html/css/静态资源不是 JS，拿去走 gojs 解析只会报一堆假错误。
+	if !strings.HasSuffix(strings.ToLower(file), ".js") {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "skipped": true})
+		return
+	}
 
 	if err := gojs.Check(file, req.Content); err != nil {
 		if e, ok := err.(*gojs.SyntaxError); ok {

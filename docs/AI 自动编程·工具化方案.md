@@ -162,6 +162,18 @@ AI 的回复用带文件名的代码块标识要写哪个文件：
 > **注意**：`read_file` 只在 tools 模式可用——文本协议下模型无法主动索取文件内容（这是"并存 + tool 按需读"的必然结果）。
 > 后端 `messages` 角色从 user/assistant 放宽为 user/assistant/tool，仅影响 ai 转发层。
 > 真实 DeepSeek flash 支持 tool calls（实测返回 tool_calls 正常）。
+
+## 10. 第四轮：七项扩展（v1.32）
+
+| # | 项 | 要点 |
+|---|---|---|
+| 1 | 网页预览 | `parseBlocks` 认 `html:`/`css:` 块（扩展名须匹配）；非 .js 跳过 gojs 校验（后端 `{ok:true,skipped:true}`）；本轮所有文件写完后统一打开 `wwwroot/*.html` 预览（先预览后写 css 会丢样式） |
+| 2 | 截图→界面 | AI 面板「贴图」按钮 + 粘贴图片；`content` 支持多模态数组；后端 `aiMessage.Content any`（文本 256KB / 数组 8MB 上限）；图片 base64 不进 localStorage（存 `[图片]` 占位） |
+| 3 | AI 审查脚本 | 工坊「AI 审查」→ 读当前标签全文发给模型；只读不落地（不调 landReply），历史只存短句、源码不进 history |
+| 4 | 自然语言→SQL | SQL 编辑器「AI 生成」弹窗；结果剥 ```sql 围栏后只填编辑器，绝不自动执行 |
+| 5 | 对话单条编辑/删除 | user 消息 hover 出按钮；按**消息对象引用**定位（索引会因历史裁剪错位） |
+| 6 | 失败差异补丁 | 校验失败只回灌出错行附近片段（带 `>>` 标记与行号）；把历史里整份旧文件压成占位，避免每轮重发 |
+| 7 | 成本估算 | `estTokens`（中文≈1 字 1 token、英文≈4 字符 1 token）；按 flash 空闲价粗估 ¥ |
 >
 > 落地实现踩过的坑（v1.28）：`api()` 对 404 返回 `{error}` 不抛异常，GET 探测文件存在性要判 `content` 字段而非靠 catch；
 > `run` 的站点从 JSON body 的 `site` 读（其它接口走 `?site=`），必须单独带；PUT 保存只收已存在文件，新文件要先 `new`。

@@ -6308,6 +6308,78 @@ document.getElementById('btnRun').addEventListener('click', () => {
   if (busy) { stopRun(); return; }
   run();
 });
+
+/* ---- AI 生成 SQL：一句话 → 填入编辑器（不执行）----
+   走同一个 /api/ai/chat（复用设置页里配的模型）；表结构从 /api/schema 拼。
+   结果只填编辑器，绝不自动执行 —— SQL 可能是 DELETE/UPDATE，必须人看一眼。 */
+(function () {
+  const modal = document.getElementById('aiSqlModal');
+  const prompt = document.getElementById('aiSqlPrompt');
+  const out = document.getElementById('aiSqlOut');
+  const genBtn = document.getElementById('btnAiSqlGen');
+  if (!modal || !prompt || !genBtn) return;
+
+  const openModal = () => {
+    modal.classList.remove('hidden');
+    out.classList.add('hidden');
+    out.textContent = '';
+    setTimeout(() => { try { prompt.focus(); } catch (e) {} }, 30);
+  };
+  const closeModal = () => modal.classList.add('hidden');
+  const openBtn = document.getElementById('btnAiSql');
+  if (openBtn) openBtn.addEventListener('click', openModal);
+  document.getElementById('btnAiSqlClose').addEventListener('click', closeModal);
+  document.getElementById('btnAiSqlCancel').addEventListener('click', closeModal);
+  modal.addEventListener('click', (ev) => { if (ev.target === modal) closeModal(); });
+
+  // 从 AI 回复里取 SQL：去掉 ```sql/``` 围栏与前后解释
+  function extractSQL(text) {
+    const s = String(text || '');
+    const m = s.match(/```(?:sql)?\s*\n([\s\S]*?)```/i);
+    let sql = m ? m[1] : s;
+    sql = sql.trim().replace(/^SQL[:：]\s*/i, '');
+    return sql.trim();
+  }
+
+  async function gen() {
+    const q = prompt.value.trim();
+    if (!q) { prompt.focus(); return; }
+    genBtn.disabled = true;
+    out.classList.remove('hidden');
+    out.textContent = '生成中…';
+    try {
+      // 表结构（当前库）
+      let schema = '';
+      try {
+        const d = await api('/api/schema');
+        const tables = (d && d.tables) || [];
+        schema = tables.map((t) => t.name + '(' + (t.columns || []).map((c) =>
+          c.name + ' ' + c.type + (c.primaryKey ? ' PK' : '') + (c.notNull ? ' NOT NULL' : '')).join(', ') + ')').join('\n');
+      } catch (e) { /* 没有表结构也让模型试试 */ }
+      const system = '你是 SQL 生成器。只输出一条可直接执行的 SQL，不要解释、不要 markdown 围栏。'
+        + ' 只用下面给出的表和列，不要编造。\n数据库方言：PostgreSQL 兼容。\n\n表结构：\n' + (schema || '（未知）');
+      const r = await api('/api/ai/chat', {
+        system: system,
+        messages: [{ role: 'user', content: q }],
+      });
+      if (r && r.error) { out.textContent = '生成失败：' + r.error; return; }
+      const sql = extractSQL(r && r.reply);
+      if (!sql) { out.textContent = '模型没有返回 SQL。'; return; }
+      out.textContent = sql;
+      editor.value = sql; // 只填入，不执行
+      closeModal();
+      try { toast('已填入 SQL，检查后点「执行」'); } catch (e) {}
+    } catch (e) {
+      out.textContent = '生成失败：' + e.message;
+    } finally {
+      genBtn.disabled = false;
+    }
+  }
+  genBtn.addEventListener('click', gen);
+  prompt.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); gen(); }
+  });
+})();
 // 清空编辑器。CodeMirror 接管之后直接改 textarea.value 是没用的 ——
 // CM 会把自己的内容同步回去，看着像「点了没反应」。必须走 cm.setValue。
 function clearEditor() {

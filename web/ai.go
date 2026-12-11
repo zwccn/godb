@@ -39,8 +39,9 @@ type aiChatReq struct {
 }
 
 type aiMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role string `json:"role"`
+	// Content 可以是字符串，也可以是 OpenAI 多模态数组（[{type:"text"}, {type:"image_url"}]）。
+	Content any `json:"content"`
 	// ToolCalls 仅 assistant 消息在 function calling 时可能有：模型要求调用的工具。
 	ToolCalls []aiToolCall `json:"tool_calls,omitempty"`
 	// ToolCallID 仅 tool 消息用：对应哪一条 assistant 的 tool_call 的结果。
@@ -76,7 +77,7 @@ type openAIChatRequest struct {
 
 type openAIMessage struct {
 	Role       string       `json:"role"`
-	Content    string       `json:"content"`
+	Content    any          `json:"content"`
 	ToolCalls  []aiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string       `json:"tool_call_id,omitempty"`
 	Name       string       `json:"name,omitempty"`
@@ -135,9 +136,22 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role 只能是 user、assistant 或 tool"})
 			return
 		}
-		if len(m.Content) > 256*1024 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "单条消息太长（上限 256KB）"})
-			return
+		// 文本走 256KB 上限；多模态（含图片 data URL）放宽到 8MB 且按序列化后体积算。
+		if s, ok := m.Content.(string); ok {
+			if len(s) > 256*1024 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "单条消息太长（上限 256KB）"})
+				return
+			}
+		} else if m.Content != nil {
+			b, err := json.Marshal(m.Content)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "消息内容无法序列化"})
+				return
+			}
+			if len(b) > 8<<20 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "单条消息（含图片）太大（上限 8MB）"})
+				return
+			}
 		}
 		// tool 消息必须带 tool_call_id；assistant 消息要如实带回 tool_calls。
 		if role == "tool" && strings.TrimSpace(m.ToolCallID) == "" {

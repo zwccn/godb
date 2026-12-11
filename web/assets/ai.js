@@ -18,6 +18,10 @@
   const clearBtn = $('btnJswAIClear');
   const retryBtn = $('btnJswAIRetry');
   const stopBtn = $('btnJswAIStop');
+  const imageBtn = $('btnJswAIImage');
+  const imageInput = $('jswAIImageInput');
+  const imageBar = $('jswAIImageBar');
+  let pendingImages = []; // [{dataUrl, name}] 当前待发送的图片（内存，不持久化）
   const toggleBtn = $('btnJswAI');
   const closeBtn = $('btnJswAIClose');
   const stateEl = $('jswAIState');
@@ -46,11 +50,19 @@
     try {
       const s = localStorage.getItem(histKey());
       const arr = s ? JSON.parse(s) : [];
-      if (Array.isArray(arr)) history = arr.filter(m => m && m.role && typeof m.content === 'string');
+      if (Array.isArray(arr)) {
+        history = arr.filter(m => m && m.role && (typeof m.content === 'string' || Array.isArray(m.content)));
+      } else {
+        history = [];
+      }
     } catch (e) { history = []; }
   }
   function saveHistory() {
-    try { localStorage.setItem(histKey(), JSON.stringify(history)); } catch (e) {}
+    try {
+      // 图片 base64 太大不进 localStorage：只存文本（图片仅本次会话内存里有）。
+      const slim = history.map(m => ({ role: m.role, content: contentToText(m.content) }));
+      localStorage.setItem(histKey(), JSON.stringify(slim));
+    } catch (e) {}
   }
   // 裁剪：保留最近 N 条，且尽量从 user 消息起头（别让第一条是孤立的 assistant）
   function trimHistory() {
@@ -67,15 +79,43 @@
   const KEEP_RECENT = 6;         // 摘要时保留的最近原文条数
   let lastSummary = '';          // 最近一次摘要文本（持久化用）
 
+  // content 可能是纯文本，也可能是多模态数组（[{type:"text"},{type:"image_url"}]）。
+  // 统一取文本，图片用占位 —— 摘要、计数、持久化都只认文本。
+  function contentToText(c) {
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) {
+      return c.map(p => (p && p.type === 'text') ? p.text
+        : (p && p.type === 'image_url') ? '[图片]' : '').join(' ').trim();
+    }
+    return '';
+  }
+
+  // 粗略估算 token：中文约 1 字≈1 token，英文约 4 字符≈1 token。
+  // 只做数量级提示，别当账单精确值。成本按 DeepSeek flash 空闲价（输入 1 元/百万、输出 4 元/百万）。
+  function estTokens(text) {
+    const s = String(text || '');
+    let cjk = 0;
+    for (const ch of s) { const c = ch.codePointAt(0); if (c > 0x2e80) cjk++; }
+    const other = s.length - cjk;
+    return Math.round(cjk + other / 4);
+  }
+  function usageLine(inText, outText) {
+    const tin = estTokens(inText);
+    const tout = estTokens(outText);
+    const cost = tin / 1e6 * 1 + tout / 1e6 * 4; // 元（空闲价，粗估）
+    const costStr = cost >= 0.01 ? cost.toFixed(3) : cost.toFixed(4);
+    return '输入约 ' + tin + ' / 输出约 ' + tout + ' tokens · 约 ¥' + costStr;
+  }
+
   function histChars(list) {
     let n = 0;
-    for (const m of list) n += (m.content || '').length;
+    for (const m of list) n += contentToText(m.content).length;
     return n;
   }
 
   // 把一批旧消息拼成摘要输入
   function digestOld(oldMsgs) {
-    const lines = oldMsgs.map(m => (m.role === 'user' ? '用户：' : 'AI：') + m.content);
+    const lines = oldMsgs.map(m => (m.role === 'user' ? '用户：' : 'AI：') + contentToText(m.content));
     return '以下是之前的对话片段，请压缩成不超过 400 字的要点，保留：用户要做什么、已生成/修改了哪些文件、还有哪些没解决。只输出要点，不要客套。\n\n'
       + lines.join('\n\n');
   }
@@ -192,7 +232,7 @@
     if (!text) container.appendChild(document.createTextNode('（空回复）'));
   }
 
-  function addMessage(role, text, isErr) {
+  function addMessage(role, text, isErr, histMsg) {
     const empty = msgsBox.querySelector('.jsw-ai-empty');
     if (empty) empty.remove();
     const wrap = el('div', 'jsw-ai-msg ' + (isErr ? 'err' : role));
@@ -201,9 +241,96 @@
     if (role === 'user' || isErr) bubble.textContent = text;
     else renderBubbleText(bubble, text);
     wrap.appendChild(bubble);
+    // user 消息带"编辑/删除"（只对真实历史条目加；内部提示/回灌不加）
+    if (role === 'user' && histMsg) {
+      const ops = el('div', 'jsw-ai-msgops');
+      const ed = el('button', '', '编辑');
+      ed.title = '把这条放回输入框改一改再发';
+      ed.addEventListener('click', () => editHistoryOf(histMsg));
+      const del = el('button', '', '删除');
+      del.title = '删掉这一条及之后的所有对话';
+      del.addEventListener('click', () => deleteHistoryOf(histMsg));
+      ops.appendChild(ed); ops.appendChild(del);
+      wrap.appendChild(ops);
+    }
     msgsBox.appendChild(wrap);
     msgsBox.scrollTop = msgsBox.scrollHeight;
     return wrap;
+  }
+
+  // 编辑某条 user：把它之后的内容砍掉，内容放回输入框
+  function editHistoryOf(msg) {
+    if (busy) return;
+    const idx = history.indexOf(msg);
+    if (idx < 0 || msg.role !== 'user') return;
+    history = history.slice(0, idx);
+    saveHistory();
+    rerenderMessages();
+    input.value = contentToText(msg.content);
+    try { input.focus(); } catch (e) {}
+  }
+
+  // 删除某条 user 及其之后的所有对话
+  function deleteHistoryOf(msg) {
+    if (busy) return;
+    const idx = history.indexOf(msg);
+    if (idx < 0) return;
+    if (!window.confirm('删除这条及其之后的全部对话？')) return;
+    history = history.slice(0, idx);
+    saveHistory();
+    rerenderMessages();
+  }
+
+  // 按 history 重画消息区（编辑/删除后用）
+  function rerenderMessages() {
+    msgsBox.innerHTML = '';
+    if (!history.length) { showEmpty(); return; }
+    for (const m of history) {
+      const txt = contentToText(m.content);
+      if (m.role === 'user') addMessage('user', txt, false, m);
+      else addMessage('assistant', txt);
+    }
+  }
+
+  /* ---- 贴图（vision）：图片以 data URL 随消息发送 ---- */
+  function renderImageBar() {
+    if (!imageBar) return;
+    imageBar.innerHTML = '';
+    if (!pendingImages.length) { imageBar.classList.add('hidden'); return; }
+    imageBar.classList.remove('hidden');
+    pendingImages.forEach((im, i) => {
+      const box = el('div', 'jsw-ai-thumb');
+      const img = el('img');
+      img.src = im.dataUrl;
+      img.alt = im.name || ('图' + (i + 1));
+      box.appendChild(img);
+      const x = el('button', '', '×');
+      x.title = '移除这张图';
+      x.addEventListener('click', () => { pendingImages.splice(i, 1); renderImageBar(); });
+      box.appendChild(x);
+      imageBar.appendChild(box);
+    });
+  }
+
+  // 读文件为 data URL；限制单张大小，避免把请求撑爆
+  function readImage(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\//.test(file.type)) { reject(new Error('不是图片文件')); return; }
+      if (file.size > 4 * 1024 * 1024) { reject(new Error('图片太大（上限 4MB）')); return; }
+      const fr = new FileReader();
+      fr.onload = () => resolve({ dataUrl: String(fr.result), name: file.name });
+      fr.onerror = () => reject(new Error('读取图片失败'));
+      fr.readAsDataURL(file);
+    });
+  }
+
+  // 把"文本 + 若干图"组装成 OpenAI 多模态 content；没有图就返回纯文本
+  function buildUserContent(text, images) {
+    if (!images || !images.length) return text;
+    const parts = [];
+    if (text) parts.push({ type: 'text', text: text });
+    for (const im of images) parts.push({ type: 'image_url', image_url: { url: im.dataUrl } });
+    return parts;
   }
 
   /* ---- 流式气泡：边收边显示，结束时再解析代码块 ----
@@ -314,26 +441,48 @@
 
   /* ---- 解析 AI 回复里的文件块 / 删除块 ---- */
   function parseBlocks(text) {
-    const re = /```(js|del):([^\n`]+)\n([\s\S]*?)```/g;
+    const re = /```(js|del|html|css):([^\n`]+)\n([\s\S]*?)```/g;
     const files = [], dels = [];
     let m;
     while ((m = re.exec(text)) !== null) {
+      const kind = m[1];
       const path = m[2].trim();
-      if (m[1] === 'del') {
+      if (kind === 'del') {
         if (path) dels.push(path);
-      } else {
-        if (path && /\.js$/i.test(path)) files.push({ path: path, content: m[3].replace(/\n$/, '') });
+        continue;
       }
+      if (!path) continue;
+      // 扩展名必须与块类型一致，避免把 HTML 写进 .js 路径
+      const ok = kind === 'js' ? /\.js$/i.test(path)
+        : kind === 'html' ? /\.html?$/i.test(path)
+        : /\.css$/i.test(path);
+      if (!ok) continue;
+      files.push({ path: path, content: m[3].replace(/\n$/, ''), kind: kind });
     }
     return { files: files, dels: dels };
   }
 
   /* ---- 校验错误回灌文案（对齐后端 aiFeedbackFromCheck）---- */
-  function feedbackFromCheck(path, e) {
+  // 取错误行附近的片段（带行号），只回灌这一小段而不是整份文件 —— 省 token。
+  function snippetAround(content, line, span) {
+    const lines = String(content || '').split('\n');
+    const n = lines.length;
+    const L = Math.max(1, Math.min(n, line || 1));
+    const s = Math.max(1, L - (span || 4));
+    const e = Math.min(n, L + (span || 4));
+    const out = [];
+    for (let i = s; i <= e; i++) {
+      out.push((i === L ? '>> ' : '   ') + i + ' | ' + lines[i - 1]);
+    }
+    return out.join('\n');
+  }
+
+  function feedbackFromCheck(path, e, content) {
     const p = path || '(未指定文件)';
+    const snip = content ? ('\n\n出错行附近（>> 标记处，带行号）：\n' + snippetAround(content, e.line, 4)) : '';
     return '你生成的文件 ' + p + ' 在第 ' + (e.line || 1) + ' 行第 ' + (e.col || 1)
-      + ' 列有错误：' + (e.message || '语法错误')
-      + '。请只重发这一个文件的完整修正版代码（用 ```js:' + p + ' 代码块），不要包含解释。';
+      + ' 列有错误：' + (e.message || '语法错误') + '。' + snip
+      + '\n\n请只修这一处，然后重发**整份修正后的文件**（用 ```js:' + p + ' 代码块，不要只给片段、不要解释）。';
   }
   function feedbackFromRun(path, res) {
     const p = path || '(未指定文件)';
@@ -430,12 +579,12 @@
       type: 'function',
       function: {
         name: 'write_file',
-        description: '把完整脚本源码写入/覆盖某个文件（会先做语法校验，通过后再试运行）。新建或改脚本都用它。',
+        description: '把完整内容写入/覆盖某个文件。写脚本（.js，会先语法校验再试运行）或写静态页面（wwwroot/x.html、wwwroot/x.css）都用它。',
         parameters: {
           type: 'object',
           properties: {
-            path: { type: 'string', description: '脚本相对路径，如 api/employees.js（不要带前导斜杠）' },
-            content: { type: 'string', description: '完整脚本源码（整份，不是片段）' },
+            path: { type: 'string', description: '相对站点根的路径，如 api/employees.js 或 wwwroot/index.html（不要带前导斜杠）' },
+            content: { type: 'string', description: '完整文件内容（整份，不是片段）' },
           },
           required: ['path', 'content'],
         },
@@ -475,18 +624,28 @@
         const content = String(args.content == null ? '' : args.content);
         if (!p) return '错误：缺少 path';
         if (p === 'db.js') return '错误：db.js 是配置，禁止 AI 修改';
-        const chk = await checkFile(p, content);
-        if (chk && chk.ok === false && chk.error) {
-          return '语法错误：第 ' + chk.error.line + ' 行第 ' + chk.error.col + ' 列 ' + chk.error.message + '。请修改后重新 write_file。';
+        const isJS = /\.js$/i.test(p);
+        if (isJS) {
+          const chk = await checkFile(p, content);
+          if (chk && chk.ok === false && chk.error) {
+            return '语法错误：第 ' + chk.error.line + ' 行第 ' + chk.error.col + ' 列 ' + chk.error.message + '。请修改后重新 write_file。';
+          }
         }
         const put = await putFile(p, content);
         const note = await reloadOpenTab(p);
-        let out = (put.existed ? '已覆盖 ' : '已新建 ') + p + '（校验通过' ;
-        // 试运行
-        const run = await runFile(p);
-        if (run && run.status >= 400) out += '，但试运行 HTTP ' + run.status + '：' + String(run.body || '').slice(0, 200);
-        else out += '，试运行 HTTP ' + ((run && run.status) || 200);
-        out += '）' + (note ? '；' + note : '');
+        let out = (put.existed ? '已覆盖 ' : '已新建 ') + p + (isJS ? '（语法校验通过' : '');
+        if (!isJS) {
+          out += '）';
+        } else {
+          const run = await runFile(p);
+          if (run && run.status >= 400) out += '，但试运行 HTTP ' + run.status + '：' + String(run.body || '').slice(0, 200);
+          else out += '，试运行 HTTP ' + ((run && run.status) || 200);
+          out += '）';
+        }
+        out += (note ? '；' + note : '');
+        if (/^wwwroot\/.+\.html?$/i.test(p) && typeof jswOpen === 'function') {
+          try { await jswOpen(p); out += '；已打开预览'; } catch (e) {}
+        }
         return out;
       }
       if (name === 'delete_file') {
@@ -639,6 +798,7 @@
     const errs = [];
     const fixed = []; // 本轮已通过校验并写入的（回灌时要重发给 AI 的修正文件）
 
+    let previewTarget = ''; // 本轮要预览的静态页面（写完所有文件后再打开）
     // 1) 删除块（先确认护栏）
     if (blocks.dels.length) {
       if (await confirmDeletes(blocks.dels)) {
@@ -657,13 +817,17 @@
         lines.push({ text: '跳过 ' + f.path + '（配置禁止 AI 修改）', bad: true });
         continue;
       }
-      let chk;
-      try { chk = await checkFile(f.path, f.content); }
-      catch (e) { lines.push({ text: f.path + ' 校验请求失败：' + e.message, bad: true }); continue; }
-      if (chk && chk.ok === false && chk.error) {
-        lines.push({ text: f.path + ' 第 ' + chk.error.line + ' 行有语法错误，已让 AI 修正', bad: true });
-        errs.push({ kind: 'check', path: f.path, error: chk.error });
-        continue;
+      // 只有 .js 走 gojs 语法校验；html/css 不是 JS，拿去解析必报错，直接跳过
+      const isJS = /\.js$/i.test(f.path);
+      if (isJS) {
+        let chk;
+        try { chk = await checkFile(f.path, f.content); }
+        catch (e) { lines.push({ text: f.path + ' 校验请求失败：' + e.message, bad: true }); continue; }
+        if (chk && chk.ok === false && chk.error) {
+          lines.push({ text: f.path + ' 第 ' + chk.error.line + ' 行有语法错误，已让 AI 修正', bad: true });
+          errs.push({ kind: 'check', path: f.path, error: chk.error, content: f.content });
+          continue;
+        }
       }
       // 写入前确认（默认关）：开了就在每个文件落盘前弹 diff 让用户点确认。
       if (confirmWrite()) {
@@ -694,25 +858,35 @@
       const note = await reloadOpenTab(f.path);
       if (note) lines.push({ text: note, bad: true });
 
-      // 试运行：HTTP >= 400 视为需要修，回灌给 AI
-      let run;
-      try { run = await runFile(f.path); }
-      catch (e) { lines.push({ text: f.path + ' 试运行请求失败：' + e.message, bad: true }); continue; }
-      if (run && run.error) {
-        lines.push({ text: f.path + ' 试运行失败：' + run.error, bad: true });
-        errs.push({ kind: 'runError', path: f.path, error: run });
-      } else if (run && run.status >= 400) {
-        lines.push({ text: f.path + ' 试运行 HTTP ' + run.status + '，已让 AI 修正', bad: true });
-        errs.push({ kind: 'run', path: f.path, error: run });
-      } else {
-        const ms = typeof run.ms === 'number' ? ' · ' + Math.round(run.ms) + 'ms' : '';
-        lines.push({ text: '试运行 ' + f.path + ' → HTTP ' + (run && run.status || 200) + ms });
+      // 静态页面：先记下来，等本轮所有文件都写完后统一预览（否则 css 还没落盘，预览样式缺失）
+      if (/^wwwroot\/.+\.html?$/i.test(f.path)) {
+        previewTarget = f.path;
+      } else if (isJS) {
+        // 试运行：只对脚本有意义；HTTP >= 400 视为需要修，回灌给 AI
+        let run;
+        try { run = await runFile(f.path); }
+        catch (e) { lines.push({ text: f.path + ' 试运行请求失败：' + e.message, bad: true }); continue; }
+        if (run && run.error) {
+          lines.push({ text: f.path + ' 试运行失败：' + run.error, bad: true });
+          errs.push({ kind: 'runError', path: f.path, error: run });
+        } else if (run && run.status >= 400) {
+          lines.push({ text: f.path + ' 试运行 HTTP ' + run.status + '，已让 AI 修正', bad: true });
+          errs.push({ kind: 'run', path: f.path, error: run });
+        } else {
+          const ms = typeof run.ms === 'number' ? ' · ' + Math.round(run.ms) + 'ms' : '';
+          lines.push({ text: '试运行 ' + f.path + ' → HTTP ' + (run && run.status || 200) + ms });
+        }
       }
     }
 
     // 3) 刷文件树：写入可能新增了文件，让左侧树立刻可见
     if (blocks.files.length || blocks.dels.length) {
       try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
+    }
+    // 3.5) 统一预览：所有文件（含 css/js）都落盘后再打开 html，样式才齐
+    if (previewTarget && typeof jswOpen === 'function') {
+      try { await jswOpen(previewTarget); lines.push({ text: '已打开预览 ' + previewTarget }); }
+      catch (e) { /* 预览失败不影响落盘 */ }
     }
     // 4) 多文件事务性提示：部分失败时明确告诉用户"哪些已经落盘了"，避免以为整体失败
     const attempted = blocks.files.filter(f => f.path !== 'db.js');
@@ -738,17 +912,59 @@
     if (retryBtn) retryBtn.disabled = on;
   }
 
+  /* ---- AI 审查：读当前脚本 → 让模型挑问题（只读，不落地）---- */
+  async function reviewScript(path, content) {
+    if (busy) return;
+    if (!path) { toast('先打开一个脚本'); return; }
+    setOpen(true, false);
+    setBusy(true);
+    const short = '请审查 ' + path;
+    const userMsg = { role: 'user', content: short };
+    addMessage('user', short, false, userMsg);
+    history.push(userMsg);
+    trimHistory();
+    saveHistory();
+    const stream = startStreamBubble();
+    stopCtl = new AbortController();
+    try {
+      const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText()]);
+      const system = prompt + '\n\n--- 当前数据库表结构 ---\n' + schema;
+      // 发给模型的那条带完整源码；history 里只留短句，免得把整份文件存进历史
+      const withSource = { role: 'user', content: short + '\n\n```js:' + path + '\n' + content + '\n```\n\n'
+        + '请指出：潜在 bug、边界/异常情况、可简化处、与库表结构不符的地方。给出具体修改建议；不要整份重写。' };
+      const msgs = history.slice(0, -1).concat([withSource]);
+      const res = await chatStream(system, msgs, t => stream.update(t), stopCtl.signal, null);
+      const reply = res.reply || '（模型没有返回内容）';
+      stream.finish(reply);
+      history.push({ role: 'assistant', content: reply });
+      trimHistory();
+      saveHistory();
+      addResultCard([{ text: '审查完成（未修改任何文件）' }], true);
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || /abort/i.test(e.message || ''))) stream.finish('（已停止）');
+      else stream.finish('审查失败：' + e.message);
+    } finally {
+      stopCtl = null;
+      setBusy(false);
+    }
+  }
+
   /* ---- 发送：一次需求可能经历多轮回灌 ---- */
   async function send() {
     if (busy) return;
     const text = input.value.trim();
-    if (!text) return;
+    const imgs = pendingImages.slice();
+    if (!text && !imgs.length) return; // 纯图也能发（"照着这个画"）
     setBusy(true);
     deleteCount = 0; // 新回合，删除预算归零
     aborted = false;
-    addMessage('user', text);
+    // 历史里存多模态 content；图片 base64 很大，持久化时会被剥成占位（见 saveHistory）
+    const userMsg = { role: 'user', content: buildUserContent(text, imgs) };
+    addMessage('user', text || '（见图片）', false, userMsg);
     input.value = '';
-    history.push({ role: 'user', content: text });
+    history.push(userMsg);
+    pendingImages = [];
+    renderImageBar();
     trimHistory();
     saveHistory();
 
@@ -786,7 +1002,9 @@
         const toolCalls = res.toolCalls || [];
         stream.finish(reply || (toolCalls.length ? '（模型要调用工具）' : '（模型没有返回内容）'));
         const dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
-        addMessage('assistant', '用时 ' + (dt / 1000).toFixed(1) + 's · 回复约 ' + reply.length + ' 字符', true);
+        // 输入估算 = system + 已发历史；输出 = 本轮回复
+        const inText = system + '\n' + history.map(m => contentToText(m.content)).join('\n');
+        addMessage('assistant', '用时 ' + (dt / 1000).toFixed(1) + 's · ' + usageLine(inText, reply), true);
 
         // ---- tools 模式：模型返回的是工具调用，执行后把结果回灌，再让它继续 ----
         if (useTools && toolCalls.length) {
@@ -824,8 +1042,17 @@
           return;
         }
         const first = out.errs[0];
-        const fb = first.kind === 'check' ? feedbackFromCheck(first.path, first.error)
+        const fb = first.kind === 'check' ? feedbackFromCheck(first.path, first.error, first.content)
           : feedbackFromRun(first.path, first.error);
+        // 省 token：把历史里那份"上一版整文件"换成一句占位（错误行片段已在上面的 fb 里），
+        // 否则每一轮修正都要把整份旧文件重发一遍。
+        for (let i = history.length - 1; i >= 0; i--) {
+          const m = history[i];
+          if (m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 800) {
+            history[i] = { role: 'assistant', content: '（上一版已提交，因校验未过未采用；原文已省略，修正依据见下一条消息的出错片段）' };
+            break;
+          }
+        }
         addMessage('assistant', '校验/试运行未通过，正在让 AI 修正（第 ' + (round + 1) + '/' + MAX_FIX_ROUNDS + ' 轮）…', true);
         history.push({ role: 'user', content: fb });
         trimHistory();
@@ -841,6 +1068,39 @@
   }
 
   sendBtn.addEventListener('click', send);
+  if (imageBtn && imageInput) {
+    imageBtn.addEventListener('click', () => { if (!busy) imageInput.click(); });
+    imageInput.addEventListener('change', async () => {
+      const files = Array.from(imageInput.files || []);
+      for (const f of files) {
+        try {
+          const im = await readImage(f);
+          if (pendingImages.length >= 4) { toast('最多 4 张图'); break; }
+          pendingImages.push(im);
+        } catch (e) { toast(e.message, true); }
+      }
+      imageInput.value = '';
+      renderImageBar();
+    });
+    // 粘贴图片（截图直接 Ctrl+V）
+    input.addEventListener('paste', async (ev) => {
+      const items = (ev.clipboardData && ev.clipboardData.items) || [];
+      let handled = false;
+      for (const it of items) {
+        if (it.type && it.type.indexOf('image/') === 0) {
+          const f = it.getAsFile();
+          if (f) {
+            try {
+              const im = await readImage(f);
+              if (pendingImages.length < 4) { pendingImages.push(im); renderImageBar(); }
+              handled = true;
+            } catch (e) { toast(e.message, true); }
+          }
+        }
+      }
+      if (handled) ev.preventDefault();
+    });
+  }
   if (stopBtn) stopBtn.addEventListener('click', () => {
     if (stopCtl) { try { stopCtl.abort(); } catch (e) {} }
   });
@@ -855,7 +1115,7 @@
     const idx = history.lastIndexOf(lastUser);
     history = history.slice(0, idx);
     saveHistory();
-    input.value = lastUser.content;
+    input.value = contentToText(lastUser.content);
     send();
   });
   // 编辑上一条：把最后一条 user 放回输入框（不立即发），便于改一改再发
@@ -879,15 +1139,34 @@
   loadHistory();
   if (history.length) {
     for (const m of history) {
-      if (m.role === 'user') addMessage('user', m.content);
-      else addMessage('assistant', m.content);
+      const txt = contentToText(m.content);
+      if (m.role === 'user') addMessage('user', txt, false, m);
+      else addMessage('assistant', txt);
     }
     addMessage('assistant', '（以上是上次的对话，已恢复；可直接接着问）', true);
   } else {
     showEmpty();
   }
   refreshState();
+  // 工坊「AI 审查」按钮：取当前打开脚本的路径与编辑器内容
+  const reviewBtn = $('btnJSFileReview');
+  if (reviewBtn) {
+    reviewBtn.addEventListener('click', () => {
+      if (busy) return;
+      let path = '', content = '';
+      try {
+        if (typeof jsw !== 'undefined' && jsw.active) {
+          path = jsw.active;
+          const tab = (typeof jswTab === 'function') ? jswTab(path) : null;
+          content = tab && tab.cm ? tab.cm.getValue() : '';
+        }
+      } catch (e) {}
+      if (!path) { toast('先打开一个脚本再审查'); return; }
+      reviewScript(path, content);
+    });
+  }
+
   window.aiPanel = { setOpen, isOpen, refreshState, parseBlocks, feedbackFromCheck,
     getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
-    getContract: () => contract }; // 供 ui_check / 手动调试
+    getContract: () => contract, reviewScript: reviewScript }; // 供 ui_check / 手动调试
 })();

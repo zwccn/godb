@@ -1,6 +1,6 @@
 # gojs 能力契约（给 AI 的 system prompt 素材）
 
-> 这份文件是给 **AI 编程助手**读的，不是给人看的教程。目标：让 AI 读完就能写出**能在 godb 里直接跑通**的 gojs 脚本。
+> 这份文件是给 **AI 编程助手**读的，不是给人看的教程。目标：让 AI 读完就能写出**能在 SmartDev 里直接跑通**的 gojs 脚本。
 > 写法是"约束 + 模板"，不是散文。人手一版见 `gojs 语法与操作手册.md`。
 >
 > 使用方式：整份作为 system prompt 注入（约 4K tokens）；当前库的真实表结构从站点的 `gojs.d.ts` 里取对应片段附在后面。
@@ -9,7 +9,7 @@
 
 ## 0. gojs 是什么
 
-gojs 是 godb 内置的 **JavaScript 精简子集**，用来写 Web 接口：一个 `.js` 文件对应一个 HTTP 路由，脚本读请求、查库、返回 JSON。
+gojs 是 SmartDev 内置的 **JavaScript 精简子集**，用来写 Web 接口：一个 `.js` 文件对应一个 HTTP 路由，脚本读请求、查库、返回 JSON。
 **它不是完整 JS / Node**：没有 npm、没有 `var`、没有 `class`、没有异步，一切同步。
 
 - 文件放站点目录：`<data>/web/<站点>/xxx.js` → 请求 `GET /app/xxx` 就跑它。保存即生效，不用注册/重启。

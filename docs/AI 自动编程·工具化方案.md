@@ -150,14 +150,14 @@ AI 的回复用带文件名的代码块标识要写哪个文件：
 
 ## 9. 第三轮：四项进阶能力（v1.31）
 
-用户决策：FC **并存**（默认文本协议，可切 tools）；压缩 **混合**（摘要→硬裁）；预确认 **开关默认关**；读原文 **走 tool 按需 read**。
+用户决策（v1.32 定稿）：FC **并存**，**默认工具协议**（自动任务模式默认开 = 走 tools；两个协议开关都关才切回文本协议）—— 早期写的是"默认文本"，2026-12-11 按实际代码口径改定；压缩 **混合**（摘要→硬裁）；预确认 **开关默认关**；读原文 **走 tool 按需 read**。
 
 | # | 项 | 要点 |
 |---|---|---|
 | 1 | 生成前预确认 | 设置页开关 `jsw.aiConfirmWrite`（默认关）；开启后每个文件落盘前弹 diff confirm，取消则跳过该文件 |
 | 2 | 上下文压缩 | `COMPRESS_CHARS=40000`：超阈值调模型摘要老轮次（保留最近 `KEEP_RECENT=6` 条原文），摘要失败退化保留一半，仍超硬裁；摘要标记「此前对话摘要」 |
 | 3 | FC 后端 | `aiChatReq.Tools/ToolChoice` 透传；放开 `tool` 角色（须带 tool_call_id）；流式按 index 拼 `tool_calls` delta，done 事件带 `tool_calls`；非流式回传 |
-| 4 | FC 前端 | 设置页 `jsw.aiToolsMode`（默认关=文本协议）；tools 模式注册 `read_file`/`write_file`/`delete_file`，工具结果作为 `role:tool` 消息回灌，循环上限 `MAX_TOOL_ROUNDS=8` |
+| 4 | FC 前端 | 设置页 `jsw.aiToolsMode`（默认关）+ `jsw.aiTaskMode`（默认开）；**`useTools = taskMode() \|\| toolsMode()` → 默认工具协议**，两者都关才走文本协议。tools 模式注册 `read_file`/`write_file`/`delete_file`/`screenshot`/`run_http`/`done`，工具结果作为 `role:tool` 消息回灌，循环上限 `MAX_TOOL_ROUNDS=8`（任务模式 `MAX_TASK_STEPS=20`） |
 
 > **注意**：`read_file` 只在 tools 模式可用——文本协议下模型无法主动索取文件内容（这是"并存 + tool 按需读"的必然结果）。
 > 后端 `messages` 角色从 user/assistant 放宽为 user/assistant/tool，仅影响 ai 转发层。

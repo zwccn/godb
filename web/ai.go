@@ -24,7 +24,7 @@ import (
 
 // aiFallbackSystem 是没传 system 时的最低限度约束，避免 AI 完全自由发挥。
 // 完整契约在 docs/gojs-ai-prompt.md（约 4K tokens），由前端读取后传进来。
-const aiFallbackSystem = `你在为 godb 的 gojs（JavaScript 精简子集）写脚本。硬性规则：只用 const/let、箭头函数、===、null（无 undefined）、每行分号；禁止 var/class/new/this/try-catch/==/for-of/async/import/Date。数据库用 db.query(sql, ?参数)/db.one/db.exec/db.try；返回用 Response.Ok(v)/Fail(code,msg)。不要臆造不存在的 API。`
+const aiFallbackSystem = `你在为 SmartDev 的 gojs（JavaScript 精简子集）写脚本。硬性规则：只用 const/let、箭头函数、===、null（无 undefined）、每行分号；禁止 var/class/new/this/try-catch/==/for-of/async/import/Date。数据库用 db.query(sql, ?参数)/db.one/db.exec/db.try；返回用 Response.Ok(v)/Fail(code,msg)。不要臆造不存在的 API。`
 
 type aiChatReq struct {
 	// Messages 是对话历史：[{role:"user"|"assistant"|"tool", content:"..."}]。

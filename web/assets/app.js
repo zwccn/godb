@@ -8563,6 +8563,15 @@ function renderAIPane(box, d) {
 
   box.appendChild(setRow('调用超时', numInput('setAITimeout', ai.timeoutSec || 30, 1, 120), '秒（1–120）'));
 
+  // 成本估算单价：本机偏好（跟删除阈值同格，不进 config.json）。换模型后自己改，
+  // 留空则 AI 面板只报 tokens 不估金额 —— 绝不拿旧模型的价冒充新模型的账单。
+  box.appendChild(setRow('输入单价',
+    textInput('setAIPriceIn', localStorage.getItem('jsw.aiPriceIn') || '', '如 1'),
+    '元/百万 tokens'));
+  box.appendChild(setRow('输出单价',
+    textInput('setAIPriceOut', localStorage.getItem('jsw.aiPriceOut') || '', '如 4'),
+    '元/百万 tokens；留空只报 tokens'));
+
   // AI 面板删除护栏阈值：存本机浏览器（localStorage），单回合累计删除超过它才弹确认。
   // 不放进 config.json —— 这是"这台浏览器上这个面板"的偏好，跟服务端配置无关。
   const dlRaw = Number(localStorage.getItem('jsw.aiDelLimit'));
@@ -8577,21 +8586,22 @@ function renderAIPane(box, d) {
   box.appendChild(setRow('写入前确认', confirmChk,
     '勾选后 AI 每次写/覆盖文件前先弹 diff 让你确认；默认关（直接写入，结果卡给对比）'));
 
-  // 工具调用模式：默认关（走已验证的代码块文本协议）；打开后用 function calling，
-  // AI 能主动 read_file 看现有脚本原文、按需 write/delete。
+  // 工具调用模式：和「自动任务模式」共用一条协议开关 —— 任一开启即走 function calling。
+  // 任务模式默认开，所以默认就是工具协议；这个开关主要供"关掉任务模式后仍想用工具"时用。
   const toolsVal = localStorage.getItem('jsw.aiToolsMode') === '1';
   const toolsChk = checkInput('setAIToolsMode', toolsVal);
   box.appendChild(setRow('工具调用模式', toolsChk,
-    '勾选后用 function calling（AI 可主动读现有脚本再改）；默认关（代码块文本协议）。'
-    + ' 需模型支持 tool calls（DeepSeek flash 支持）'));
+    '勾选后用 function calling（AI 可主动读现有脚本再改）。它和「自动任务模式」任一开启即生效；'
+    + ' 默认已是工具协议（任务模式默认开）。需模型支持 tool calls（DeepSeek flash 支持）'));
 
   // 自动任务模式：默认开。AI 按任务复杂度自己决定深浅——小改直接做完，
   // 大改才多步计划 + 自测；改过文件没自测会标「未验证」。
+  // 它同时是协议开关：关掉它、且关掉上面的工具模式，才退回文本协议。
   const taskVal = localStorage.getItem('jsw.aiTaskMode') !== '0';
   const taskChk = checkInput('setAITaskMode', taskVal);
   box.appendChild(setRow('自动任务模式', taskChk,
     '默认开：AI 自己判断任务多复杂，简单的直接改，复杂的自动多步做并自测；'
-    + ' 改过文件却没自测会标红提示。关掉则退回纯文本协议'));
+    + ' 改过文件却没自测会标红提示。要退回纯文本协议，需把它和「工具调用模式」都关掉'));
   box.appendChild(el('div', 'set-hint',
     '地址和模型都填了才算配置好，Key 可以留空（本地模型/代理常不需要）。'
     + ' 支持任何 OpenAI 兼容的 /chat/completions 接口。密钥只存在配置文件里，接口不回显明文。'));
@@ -8907,6 +8917,15 @@ async function saveSettings() {
     if (dlEl) {
       const n = Number(dlEl.value);
       if (Number.isFinite(n) && n > 0) localStorage.setItem('jsw.aiDelLimit', String(Math.floor(n)));
+    }
+    // 成本估算单价：有效正数才存，留空/非法则清掉（回到"只报 tokens"）。
+    for (const [key, id] of [['jsw.aiPriceIn', 'setAIPriceIn'], ['jsw.aiPriceOut', 'setAIPriceOut']]) {
+      const input = document.getElementById(id);
+      if (!input) continue;
+      const raw = String(input.value || '').trim();
+      const n = Number(raw);
+      if (raw && Number.isFinite(n) && n > 0) localStorage.setItem(key, String(n));
+      else localStorage.removeItem(key);
     }
     const cwEl = document.getElementById('setAIConfirmWrite');
     if (cwEl) localStorage.setItem('jsw.aiConfirmWrite', cwEl.checked ? '1' : '0');

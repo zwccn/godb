@@ -8287,6 +8287,39 @@ html[data-jsw-ai="0"] .jsw-ai-split { display: none; }
 }
 .ai-sql-out.hidden { display: none; }
 
+/* 任务状态条：常驻在输入框上方，随时能看出"还在不在干活、做了多少" */
+.jsw-ai-taskbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  margin-bottom: 7px;
+  border-radius: 7px;
+  background: var(--bg-2, var(--bg-1));
+  border: 1px solid var(--border-soft);
+  font-size: calc(11px * var(--fs));
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.jsw-ai-taskbar.hidden { display: none; }
+.jsw-ai-taskbar .tb-spin {
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  border-top-color: transparent;
+  animation: tb-spin .8s linear infinite;
+  flex: 0 0 auto;
+}
+@keyframes tb-spin { to { transform: rotate(360deg); } }
+.jsw-ai-taskbar.done .tb-spin,
+.jsw-ai-taskbar.warn .tb-spin,
+.jsw-ai-taskbar.stop .tb-spin { animation: none; border-color: currentColor; }
+.jsw-ai-taskbar.done { color: var(--ok); border-color: var(--ok); }
+.jsw-ai-taskbar.warn { color: var(--warn, var(--danger)); border-color: var(--warn, var(--danger)); }
+.jsw-ai-taskbar.stop { color: var(--text-2); }
+.jsw-ai-taskbar .tb-text { flex: 1 1 auto; min-width: 0; }
+.jsw-ai-taskbar .tb-cur { color: var(--text-1); }
+
 /* 贴图缩略图条：发送前预览已选的图片，点 × 移除 */
 .jsw-ai-imgbar {
   display: flex;

@@ -1094,6 +1094,8 @@ try {
       <div id="jswAIMsgs" class="jsw-ai-msgs" aria-live="polite"></div>
       <div class="jsw-ai-compose">
         <div id="jswAIConfigHint" class="jsw-ai-config-hint hidden"></div>
+        <!-- 任务状态条：进行中显示"第N步/改了M个文件/自测X次/用时"，结束后变终态 -->
+        <div id="jswAITaskBar" class="jsw-ai-taskbar hidden"></div>
         <div id="jswAIImageBar" class="jsw-ai-imgbar hidden"></div>
         <input id="jswAIImageInput" type="file" accept="image/*" class="hidden">
         <textarea id="jswAIInput" class="jsw-ai-input" rows="3" spellcheck="false"

@@ -22,6 +22,10 @@
   const imageInput = $('jswAIImageInput');
   const imageBar = $('jswAIImageBar');
   let pendingImages = []; // [{dataUrl, name}] 当前待发送的图片（内存，不持久化）
+  let taskAnchor = null;  // 本轮任务的原始需求消息（历史裁剪时钉住，别把目标丢了）
+  const taskBar = $('jswAITaskBar');
+  let taskBarTimer = null;   // 进行中每秒刷新"用时"
+  let taskBarInfo = null;    // {step, max, cur, t0}
   const toggleBtn = $('btnJswAI');
   const closeBtn = $('btnJswAIClose');
   const stateEl = $('jswAIState');
@@ -68,8 +72,18 @@
   // 裁剪：保留最近 N 条，且尽量从 user 消息起头（别让第一条是孤立的 assistant）
   function trimHistory() {
     if (history.length <= MAX_HISTORY_MSGS) return;
-    history = history.slice(history.length - MAX_HISTORY_MSGS);
-    while (history.length && history[0].role !== 'user') history.shift();
+    // 任务目标（本轮那条 user）必须永远留在历史里：任务模式每轮压入 assistant+tool，
+    // 24 条窗口很快就会把它挤掉 —— 模型忘了要做什么，就会反复瞎试或假装完成。
+    const anchor = (taskAnchor && history.indexOf(taskAnchor) >= 0) ? taskAnchor : null;
+    const keep = anchor ? MAX_HISTORY_MSGS - 1 : MAX_HISTORY_MSGS;
+    let cut = history.slice(history.length - keep);
+    if (anchor) cut.unshift(anchor);
+    // 没锚点时尽量从 user 起头；但**绝不能删到空**（空数组会被后端 400 拒掉）。
+    if (!anchor) {
+      const start = cut.findIndex(m => m.role === 'user');
+      if (start > 0) cut = cut.slice(start);
+    }
+    if (cut.length) history = cut;
   }
 
   /* ---- 上下文压缩（混合策略）----
@@ -381,6 +395,65 @@
     msgsBox.scrollTop = msgsBox.scrollHeight;
   }
 
+  /* ---- 任务状态条：随时可见"在不在干活、做了多少" ---- */
+  function taskBarElapsed() {
+    if (!taskBarInfo) return 0;
+    return Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - taskBarInfo.t0);
+  }
+
+  function renderTaskBar(state) {
+    if (!taskBar || !taskBarInfo) return;
+    const st = taskState || { files: [], verified: false, tried: 0, shots: 0 };
+    const nFiles = Array.from(new Set(st.files)).length;
+    const secs = (taskBarElapsed() / 1000).toFixed(taskBarElapsed() > 10000 ? 0 : 1);
+    let head = '';
+    if (state === 'run') head = '⏳ 进行中';
+    else if (state === 'done') head = '✅ 完成';
+    else if (state === 'warn') head = '⚠ 未验证';
+    else if (state === 'stop') head = '⏹ 已停止';
+    else head = '⏳ 进行中';
+    const parts = [head];
+    if (taskBarInfo.max) parts.push('第 ' + Math.min(taskBarInfo.step, taskBarInfo.max) + '/' + taskBarInfo.max + ' 步');
+    if (nFiles) parts.push('已改 ' + nFiles + ' 个文件');
+    if (st.tried || st.shots) parts.push('自测 ' + (st.tried + st.shots) + ' 次' + (st.verified ? '（通过）' : ''));
+    parts.push('用时 ' + secs + 's');
+    taskBar.className = 'jsw-ai-taskbar ' + (state === 'run' ? '' : state);
+    taskBar.innerHTML = '<span class="tb-spin"></span><span class="tb-text">' + parts.join(' · ')
+      + (taskBarInfo.cur ? ' · <span class="tb-cur">' + escHtml(taskBarInfo.cur) + '</span>' : '') + '</span>';
+  }
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  }
+
+  function startTaskBar(max) {
+    if (!taskBar) return;
+    taskBarInfo = { step: 0, max: max || 0, cur: '', t0: (window.performance && performance.now) ? performance.now() : Date.now() };
+    renderTaskBar('run');
+    if (taskBarTimer) clearInterval(taskBarTimer);
+    taskBarTimer = setInterval(() => renderTaskBar('run'), 1000); // 每秒走"用时"，让人看出没卡住
+  }
+
+  function updateTaskBar(patch) {
+    if (!taskBarInfo) return;
+    Object.assign(taskBarInfo, patch || {});
+    renderTaskBar('run');
+  }
+
+  function endTaskBar(state) {
+    if (taskBarTimer) { clearInterval(taskBarTimer); taskBarTimer = null; }
+    if (!taskBarInfo) return;
+    taskBarInfo.cur = '';
+    taskBarInfo.ended = true;
+    renderTaskBar(state);
+  }
+
+  function hideTaskBar() {
+    if (taskBarTimer) { clearInterval(taskBarTimer); taskBarTimer = null; }
+    taskBarInfo = null;
+    if (taskBar) taskBar.classList.add('hidden');
+  }
+
   /* ---- 任务完成收尾：完成卡 + 页面内提示 ----
      判定口径：改过文件就必须有成功的自测（脚本 run_http 断言 / 页面截图）；
      只回答不动文件的任务直接算完成。不通过也不假装成功，标红说明。 */
@@ -401,10 +474,19 @@
       } else {
         lines.push({ text: '⚠ 改了文件但没跑自测，结果不可信', bad: true });
       }
+      if (!verified && st.tried > 0) {
+        lines.push({ text: '⚠ 试运行 ' + st.tried + ' 次但没有一次通过断言', bad: true });
+      }
     } else {
       lines.push({ text: '（本次未改动文件）' });
+      if (!verified && st.tried > 0) {
+        lines.push({ text: '⚠ 试运行 ' + st.tried + ' 次但没有一次通过断言', bad: true });
+      }
     }
-    addResultCard(lines, changed ? verified : true);
+    // 只要动过文件、或跑过自测却没通过，都不算"顺利完成"
+    const notOk = !verified && (changed || st.tried > 0 || st.shots > 0);
+    addResultCard(lines, !notOk);
+    endTaskBar(notOk ? 'warn' : 'done');
     // 页面内提示（不弹系统通知）
     if (changed && !verified) toast('任务结束，但未通过自测', true);
     else toast('任务完成');
@@ -783,15 +865,37 @@
             + '\n（未给 expect，仅返回结果；请据此自行判断是否符合需求）';
         }
         const problems = [];
-        if (typeof exp.status === 'number' && status !== exp.status) problems.push('期望 status=' + exp.status + '，实际 ' + status);
-        if (exp.bodyHas && body.indexOf(exp.bodyHas) < 0) problems.push('响应里缺少「' + exp.bodyHas + '」');
-        if (exp.bodyNotHas && body.indexOf(exp.bodyNotHas) >= 0) problems.push('响应里不该出现「' + exp.bodyNotHas + '」');
+        let checks = 0; // 真正执行了几条判定 —— 0 条绝不能算通过
+        // status 允许多种写法（数字/字符串），统一归一；写了但转不成数字视为无效条件
+        const hasStatusKey = exp.status !== undefined && exp.status !== null && String(exp.status).trim() !== '';
+        const expStatus = hasStatusKey ? Number(exp.status) : NaN;
+        if (hasStatusKey && Number.isFinite(expStatus)) {
+          checks++;
+          if (status !== expStatus) problems.push('期望 status=' + expStatus + '，实际 ' + status);
+        } else if (hasStatusKey) {
+          problems.push('expect.status 不是有效数字（收到 ' + JSON.stringify(exp.status) + '）');
+          checks++;
+        }
+        if (exp.bodyHas) {
+          checks++;
+          if (body.indexOf(exp.bodyHas) < 0) problems.push('响应里缺少「' + exp.bodyHas + '」');
+        }
+        if (exp.bodyNotHas) {
+          checks++;
+          if (body.indexOf(exp.bodyNotHas) >= 0) problems.push('响应里不该出现「' + exp.bodyNotHas + '」');
+        }
+        // 关键闸门：没给任何可判定条件（空对象 / 全是无效字段）→ 明确告知，不算通过
+        if (checks === 0) {
+          return '⚠ expect 没有任何可判定的条件（需要 status 数字、bodyHas 或 bodyNotHas 之一）。'
+            + ' 本次 HTTP ' + status + '，响应前 300 字：' + body.slice(0, 300)
+            + '\n请给一个具体断言后重跑 run_http —— 例如 expect:{"status":200,"bodyHas":"ok"}。';
+        }
         if (problems.length) {
           return '✗ 自测未通过：' + problems.join('；') + '\n实际响应前 300 字：' + body.slice(0, 300)
             + '\n请修好后重新 run_http。';
         }
-        if (taskState) taskState.verified = true;
-        return '✓ 自测通过（HTTP ' + status + '）' + (exp.bodyHas ? '，响应含「' + exp.bodyHas + '」' : '');
+        if (taskState) { taskState.verified = true; taskState.verifyKind = 'assert'; }
+        return '✓ 自测通过（HTTP ' + status + '，' + checks + ' 条断言全过）';
       }
       if (name === 'screenshot') {
         const p = String(args.path || '').trim();
@@ -1128,6 +1232,7 @@
     const userMsg = { role: 'user', content: buildUserContent(text, imgs) };
     addMessage('user', text || '（见图片）', false, userMsg);
     input.value = '';
+    taskAnchor = userMsg; // 钉住本轮目标
     history.push(userMsg);
     pendingImages = [];
     renderImageBar();
@@ -1148,8 +1253,10 @@
       // 任务模式给足步数（不强制走满，AI 调 done 即结束）；只勾工具模式则沿用较短上限
       const maxRounds = useTask ? MAX_TASK_STEPS : (useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS);
       resetTaskState();
+      startTaskBar(maxRounds + 1);
 
       for (let round = 0; round <= maxRounds; round++) {
+        updateTaskBar({ step: round + 1, cur: '等待模型回复' });
         const stream = startStreamBubble();
         let res = { reply: '', toolCalls: [] };
         stopCtl = new AbortController();
@@ -1159,10 +1266,12 @@
         } catch (e) {
           if (e && (e.name === 'AbortError' || /aborted|abort/i.test(e.message || ''))) {
             stream.finish('（已停止生成）');
+            endTaskBar('stop');
             addMessage('assistant', '已停止。需要的话点「重试」重新发送上一条需求。', true);
             return;
           }
           stream.finish('请求失败：' + e.message);
+          endTaskBar('warn');
           if (/未配置|配置|HTTP 501/.test(e.message)) refreshState();
           return;
         } finally {
@@ -1170,6 +1279,13 @@
         }
         let reply = res.reply || '';
         const toolCalls = res.toolCalls || [];
+        // 调试用：出问题时能看出这一轮到底拿没拿到工具调用（不影响正常流程）
+        try {
+          window.__aiLastRound = {
+            useTools: useTools, nCalls: toolCalls.length, names: toolCalls.map(c => (c.function && c.function.name) || '?'),
+            replyLen: (reply || '').length, round: round,
+          };
+        } catch (e) {}
         stream.finish(reply || (toolCalls.length ? '（模型要调用工具）' : '（模型没有返回内容）'));
         const dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
         // 输入估算 = system + 已发历史；输出 = 本轮回复
@@ -1184,6 +1300,7 @@
           let doneCall = null;
           for (const call of toolCalls) {
             const nm = (call.function && call.function.name) || '?';
+            updateTaskBar({ cur: '执行 ' + nm });
             const out = await execToolCall(call);
             if (nm === 'done') doneCall = { out: out, args: call };
             lines.push({ text: '工具 ' + nm + ' → ' + out.split('\n')[0].slice(0, 100) });
@@ -1218,6 +1335,7 @@
             if (taskState && taskState.files.length && !taskState.verified) {
               addResultCard([{ text: '⚠ 有文件改动但未通过自测（达到步数上限）', bad: true }], true);
             }
+            endTaskBar('warn');
             return;
           }
           continue; // 回到流式，让模型看到工具结果后继续
@@ -1237,6 +1355,7 @@
         }
         if (round >= MAX_FIX_ROUNDS) {
           addMessage('assistant', '已修正 ' + MAX_FIX_ROUNDS + ' 轮仍有错误，停止自动重试。请手动检查上面列出的问题。', true);
+          endTaskBar('warn');
           return;
         }
         const first = out.errs[0];
@@ -1260,6 +1379,9 @@
       addMessage('assistant', '请求失败：' + e.message, true);
     } finally {
       stopCtl = null;
+      // 没走到完成/停止分支（如请求失败、中途异常）也要给状态条一个终态，别一直转圈
+      if (taskBarInfo && !taskBarInfo.ended) endTaskBar('warn');
+      taskAnchor = null;
       setBusy(false);
       try { input.focus(); } catch (e) {}
     }
@@ -1313,12 +1435,14 @@
     const idx = history.lastIndexOf(lastUser);
     history = history.slice(0, idx);
     saveHistory();
+    hideTaskBar();
     input.value = contentToText(lastUser.content);
     send();
   });
   // 编辑上一条：把最后一条 user 放回输入框（不立即发），便于改一改再发
   clearBtn.addEventListener('click', () => {
     if (busy) return;
+    hideTaskBar();
     history = [];
     deleteCount = 0;
     saveHistory();

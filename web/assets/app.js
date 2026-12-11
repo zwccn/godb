@@ -6460,7 +6460,7 @@ function goWork() {
 }
 document.getElementById('btnHome').addEventListener('click', goWork);
 
-// 回**首页**（总览大屏）：顶栏「总览」和左上角 LOGO / GoDB 字标共用这一个动作。
+// 回**首页**（总览大屏）：顶栏「总览」和左上角 LOGO / SmartDev 字标共用这一个动作。
 // 不能直接调 openHome()：监控和模型图是 fixed 覆盖层，它们盖着的时候 homeOpen
 // 还是 true，openHome 开头的 `if (homeOpen) return` 会把它挡掉，表现就是「点了
 // 没反应、监控还开着」——「总览」按钮有时点不动就是这个原因（从总览点进监控，

@@ -28,6 +28,7 @@
   const DEL_LIMIT_KEY = 'jsw.aiDelLimit'; // 删除护栏阈值（每回合累计），默认 50
   const MAX_FIX_ROUNDS = 3;               // 校验/运行错误回灌上限
   const MAX_HISTORY_MSGS = 24;            // 对话历史上限（条）；超了丢最旧的，防撑爆上下文
+  const MAX_TOOL_ROUNDS = 8;              // tools 模式工具调用循环上限（读/写/删可能多轮）
   const AKEY_OPEN = '1', AKEY_CLOSED = '0';
   let history = [];      // [{role:'user'|'assistant', content}]
   let contract = '';     // 能力契约文本（优先 /api/ai/prompt，回退 /ai-prompt.md）
@@ -56,6 +57,59 @@
     if (history.length <= MAX_HISTORY_MSGS) return;
     history = history.slice(history.length - MAX_HISTORY_MSGS);
     while (history.length && history[0].role !== 'user') history.shift();
+  }
+
+  /* ---- 上下文压缩（混合策略）----
+     历史总字符超阈值时：先把"较老的轮次"交给模型摘要成一段要点，
+     只保留最近 KEEP_RECENT 条原文；摘要后若仍超阈值就再硬裁。
+     目的：长会话省钱、不撑爆上下文，又不至于突然"失忆"。 */
+  const COMPRESS_CHARS = 40000;  // 触发摘要的字符阈值（约 15–25K token，普通会话远达不到）
+  const KEEP_RECENT = 6;         // 摘要时保留的最近原文条数
+  let lastSummary = '';          // 最近一次摘要文本（持久化用）
+
+  function histChars(list) {
+    let n = 0;
+    for (const m of list) n += (m.content || '').length;
+    return n;
+  }
+
+  // 把一批旧消息拼成摘要输入
+  function digestOld(oldMsgs) {
+    const lines = oldMsgs.map(m => (m.role === 'user' ? '用户：' : 'AI：') + m.content);
+    return '以下是之前的对话片段，请压缩成不超过 400 字的要点，保留：用户要做什么、已生成/修改了哪些文件、还有哪些没解决。只输出要点，不要客套。\n\n'
+      + lines.join('\n\n');
+  }
+
+  // 返回压缩后的历史数组（不直接改 history，便于失败时降级）
+  async function compressHistory(list) {
+    if (histChars(list) <= COMPRESS_CHARS) return list;
+    const oldMsgs = list.slice(0, Math.max(0, list.length - KEEP_RECENT));
+    const recent = list.slice(Math.max(0, list.length - KEEP_RECENT));
+    if (!oldMsgs.length) return list;
+    let summary = '';
+    try {
+      // 非流式、短回复；未配置/失败会抛，走下面的硬裁兜底
+      const r = await api('/api/ai/chat', {
+        system: '你是对话摘要器，只输出紧凑要点。',
+        messages: [{ role: 'user', content: digestOld(oldMsgs) }],
+      });
+      if (r && r.reply && r.reply.trim()) summary = r.reply.trim();
+    } catch (e) { summary = ''; }
+    let merged;
+    if (summary) {
+      lastSummary = (lastSummary ? '（更早的摘要）' + lastSummary + '\n\n' : '') + summary;
+      merged = [{ role: 'user', content: '【此前对话摘要】\n' + lastSummary }].concat(recent);
+    } else {
+      // 摘要失败：退化。别丢上下文太多，就保留最近一半。
+      merged = list.slice(Math.max(0, list.length - Math.ceil(list.length / 2)));
+    }
+    // 摘要后仍超阈值：继续硬裁最近若干条（摘要本身很短，一般不会走到这）
+    let guard = 0;
+    while (histChars(merged) > COMPRESS_CHARS && merged.length > 2 && guard++ < 20) {
+      merged = merged.slice(Math.max(0, merged.length - Math.ceil(merged.length * 0.6)));
+      while (merged.length && merged[0].role !== 'user') merged.shift();
+    }
+    return merged;
   }
 
   /* ---- 展开/收起 ---- */
@@ -356,15 +410,110 @@
     return run;
   }
 
+  /* ---- function calling 工具定义与执行 ----
+     仅 tools 模式用；文本协议模式下不注册这些工具。
+     read_file 让 AI 按需读现有脚本原文（这是文本协议拿不到的能力）。 */
+  const TOOL_DEFS = [
+    {
+      type: 'function',
+      function: {
+        name: 'read_file',
+        description: '读取当前站点某个脚本文件的完整源码。改现有脚本前先用它看原文，避免重复造轮子或漏掉已有逻辑。',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string', description: '脚本相对路径，如 api/employees.js' } },
+          required: ['path'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'write_file',
+        description: '把完整脚本源码写入/覆盖某个文件（会先做语法校验，通过后再试运行）。新建或改脚本都用它。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '脚本相对路径，如 api/employees.js（不要带前导斜杠）' },
+            content: { type: 'string', description: '完整脚本源码（整份，不是片段）' },
+          },
+          required: ['path', 'content'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'delete_file',
+        description: '删除某个脚本文件（移进回收站，可恢复）。删除前确认确实不再需要。',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string', description: '脚本相对路径' } },
+          required: ['path'],
+        },
+      },
+    },
+  ];
+
+  function toolsMode() { return localStorage.getItem('jsw.aiToolsMode') === '1'; }
+
+  // 执行一次工具调用，返回给模型的 tool 消息内容（字符串）。
+  async function execToolCall(call) {
+    const name = call.function && call.function.name;
+    let args = {};
+    try { args = JSON.parse((call.function && call.function.arguments) || '{}'); } catch (e) {}
+    try {
+      if (name === 'read_file') {
+        const p = String(args.path || '').trim();
+        if (!p) return '错误：缺少 path';
+        const d = await api(jurl('/api/jsapp/file?path=' + encodeURIComponent(p)));
+        if (!d || (d.error && d.content === undefined)) return '读取失败：' + ((d && d.error) || '文件不存在');
+        return String(d.content || '');
+      }
+      if (name === 'write_file') {
+        const p = String(args.path || '').trim();
+        const content = String(args.content == null ? '' : args.content);
+        if (!p) return '错误：缺少 path';
+        if (p === 'db.js') return '错误：db.js 是配置，禁止 AI 修改';
+        const chk = await checkFile(p, content);
+        if (chk && chk.ok === false && chk.error) {
+          return '语法错误：第 ' + chk.error.line + ' 行第 ' + chk.error.col + ' 列 ' + chk.error.message + '。请修改后重新 write_file。';
+        }
+        const put = await putFile(p, content);
+        const note = await reloadOpenTab(p);
+        let out = (put.existed ? '已覆盖 ' : '已新建 ') + p + '（校验通过' ;
+        // 试运行
+        const run = await runFile(p);
+        if (run && run.status >= 400) out += '，但试运行 HTTP ' + run.status + '：' + String(run.body || '').slice(0, 200);
+        else out += '，试运行 HTTP ' + ((run && run.status) || 200);
+        out += '）' + (note ? '；' + note : '');
+        return out;
+      }
+      if (name === 'delete_file') {
+        const p = String(args.path || '').trim();
+        if (!p) return '错误：缺少 path';
+        if (!(await confirmDeletes([p]))) return '用户取消了删除 ' + p;
+        await deleteFile(p);
+        return '已删除 ' + p + '（进回收站）';
+      }
+      return '未知工具：' + name;
+    } catch (e) {
+      return '工具执行失败：' + e.message;
+    }
+  }
+
   /* ---- 流式对话：SSE 边收边渲染 ----
      后端把上游 chunk 削平成 {"delta"} / {"done"} / {"error"} 三种事件。
      用原生 fetch + reader 读，onDelta 每段增量回给调用方去刷新气泡。
      返回完整回复文本；上游报错抛异常（交给 send 的 catch）。 */
-  async function chatStream(system, messages, onDelta, signal) {
+  // tools 传了就带 tools 字段；返回 {reply, toolCalls}（toolCalls 来自 done 事件）。
+  async function chatStream(system, messages, onDelta, signal, tools) {
+    const body = { system: system, messages: messages, stream: true };
+    if (tools && tools.length) body.tools = tools;
     const res = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ system: system, messages: messages, stream: true }),
+      body: JSON.stringify(body),
       signal: signal,
     });
     // 未配置/参数错等非 200：后端此时回的是普通 JSON，不是 SSE
@@ -395,10 +544,10 @@
         try { ev = JSON.parse(payload); } catch (e) { continue; }
         if (ev.error) throw new Error(ev.error);
         if (ev.delta) { full += ev.delta; onDelta(full); }
-        if (ev.done) return full;
+        if (ev.done) return { reply: full, toolCalls: ev.tool_calls || [] };
       }
     }
-    return full;
+    return { reply: full, toolCalls: [] };
   }
 
   /* ---- 行级 diff（给结果卡展示，不阻塞）----
@@ -428,6 +577,30 @@
     while (i < n) { out.push({ type: 'del', text: a[i++] }); }
     while (j < m) { out.push({ type: 'add', text: b[j++] }); }
     return out;
+  }
+
+  // 写入前确认开关（默认关）。开了就在每个文件落盘前弹一次 diff 确认。
+  function confirmWrite() { return localStorage.getItem('jsw.aiConfirmWrite') === '1'; }
+
+  // 弹一个简单的 confirm 让用户看 diff 后决定。旧内容现场拉（新建文件则说明是新建）。
+  async function confirmWriteDiff(path, content) {
+    let old = '', exists = false;
+    try {
+      const cur = await api(jurl('/api/jsapp/file?path=' + encodeURIComponent(path)));
+      if (cur && cur.content !== undefined && !cur.error) { old = cur.content; exists = true; }
+    } catch (e) { /* 不存在当新建 */ }
+    let head = exists ? ('覆盖已有文件 ' + path + '？') : ('新建文件 ' + path + '？');
+    let body = '';
+    if (exists) {
+      const dl = diffLines(old, content);
+      const adds = dl.filter(d => d.type === 'add').length;
+      const dels = dl.filter(d => d.type === 'del').length;
+      const shown = dl.filter(d => d.type !== 'ctx').slice(0, 30)
+        .map(d => (d.type === 'add' ? '+ ' : '- ') + d.text).join('\n');
+      body = '\n改动 +' + adds + ' / -' + dels + '\n\n' + shown
+        + (dl.filter(d => d.type !== 'ctx').length > 30 ? '\n…' : '');
+    }
+    return window.confirm(head + body);
   }
 
   function delLimit() {
@@ -491,6 +664,11 @@
         lines.push({ text: f.path + ' 第 ' + chk.error.line + ' 行有语法错误，已让 AI 修正', bad: true });
         errs.push({ kind: 'check', path: f.path, error: chk.error });
         continue;
+      }
+      // 写入前确认（默认关）：开了就在每个文件落盘前弹 diff 让用户点确认。
+      if (confirmWrite()) {
+        const ok = await confirmWriteDiff(f.path, f.content);
+        if (!ok) { lines.push({ text: '已跳过 ' + f.path + '（你取消了写入）', bad: true }); continue; }
       }
       let put;
       try { put = await putFile(f.path, f.content); }
@@ -577,13 +755,21 @@
     try {
       const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText()]);
       const system = prompt + '\n\n--- 当前数据库表结构 ---\n' + schema;
-      for (let round = 0; round <= MAX_FIX_ROUNDS; round++) {
+      // 上下文压缩：超阈值先把老轮次摘要掉（每回合开头压一次，回灌轮次沿用压缩结果）
+      history = await compressHistory(history);
+      trimHistory();
+      saveHistory();
+      const useTools = toolsMode();
+      const tools = useTools ? TOOL_DEFS : null;
+      const maxRounds = useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS;
+
+      for (let round = 0; round <= maxRounds; round++) {
         const stream = startStreamBubble();
-        let reply = '';
+        let res = { reply: '', toolCalls: [] };
         stopCtl = new AbortController();
         const t0 = (window.performance && performance.now) ? performance.now() : Date.now();
         try {
-          reply = await chatStream(system, history.slice(), t => stream.update(t), stopCtl.signal);
+          res = await chatStream(system, history.slice(), t => stream.update(t), stopCtl.signal, tools);
         } catch (e) {
           if (e && (e.name === 'AbortError' || /aborted|abort/i.test(e.message || ''))) {
             stream.finish('（已停止生成）');
@@ -596,12 +782,37 @@
         } finally {
           stopCtl = null;
         }
-        reply = reply || '（模型没有返回内容）';
-        stream.finish(reply);
-        // 第 9 项：本轮耗时与大致用量
+        let reply = res.reply || '';
+        const toolCalls = res.toolCalls || [];
+        stream.finish(reply || (toolCalls.length ? '（模型要调用工具）' : '（模型没有返回内容）'));
         const dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
-        const secs = (dt / 1000).toFixed(1);
-        addMessage('assistant', '用时 ' + secs + 's · 回复约 ' + reply.length + ' 字符', true);
+        addMessage('assistant', '用时 ' + (dt / 1000).toFixed(1) + 's · 回复约 ' + reply.length + ' 字符', true);
+
+        // ---- tools 模式：模型返回的是工具调用，执行后把结果回灌，再让它继续 ----
+        if (useTools && toolCalls.length) {
+          const asstMsg = { role: 'assistant', content: reply, tool_calls: toolCalls };
+          history.push(asstMsg);
+          const lines = [];
+          for (const call of toolCalls) {
+            const nm = (call.function && call.function.name) || '?';
+            const out = await execToolCall(call);
+            lines.push({ text: '工具 ' + nm + ' → ' + out.split('\n')[0].slice(0, 100) });
+            history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: out });
+          }
+          trimHistory();
+          saveHistory();
+          // 刷新文件树（write/delete 可能改了文件）
+          try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
+          addResultCard(lines, true);
+          if (round >= maxRounds) {
+            addMessage('assistant', '工具调用轮数已达上限（' + maxRounds + '），停止。请检查结果。', true);
+            return;
+          }
+          continue; // 回到流式，让模型看到工具结果后继续
+        }
+
+        // ---- 文本协议（默认）：解析回复里的 js:/del: 代码块落地 ----
+        reply = reply || '（模型没有返回内容）';
         history.push({ role: 'assistant', content: reply });
         trimHistory();
         saveHistory();
@@ -612,10 +823,8 @@
           addMessage('assistant', '已修正 ' + MAX_FIX_ROUNDS + ' 轮仍有错误，停止自动重试。请手动检查上面列出的问题。', true);
           return;
         }
-        // 回灌：只反馈第一条错误，避免多错互相干扰；带上历史让 AI 知道上下文
         const first = out.errs[0];
         const fb = first.kind === 'check' ? feedbackFromCheck(first.path, first.error)
-          : first.kind === 'run' ? feedbackFromRun(first.path, first.error)
           : feedbackFromRun(first.path, first.error);
         addMessage('assistant', '校验/试运行未通过，正在让 AI 修正（第 ' + (round + 1) + '/' + MAX_FIX_ROUNDS + ' 轮）…', true);
         history.push({ role: 'user', content: fb });

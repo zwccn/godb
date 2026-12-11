@@ -27,41 +27,68 @@ import (
 const aiFallbackSystem = `你在为 godb 的 gojs（JavaScript 精简子集）写脚本。硬性规则：只用 const/let、箭头函数、===、null（无 undefined）、每行分号；禁止 var/class/new/this/try-catch/==/for-of/async/import/Date。数据库用 db.query(sql, ?参数)/db.one/db.exec/db.try；返回用 Response.Ok(v)/Fail(code,msg)。不要臆造不存在的 API。`
 
 type aiChatReq struct {
-	// Messages 是对话历史：[{role:"user"|"assistant", content:"..."}]。
+	// Messages 是对话历史：[{role:"user"|"assistant"|"tool", content:"..."}]。
 	Messages []aiMessage `json:"messages"`
 	// System 是系统提示词（能力契约）。留空用 aiFallbackSystem。
 	System string `json:"system"`
 	// Stream 为 true 时走 SSE 流式（边生成边推），false 时一次性返回。
 	Stream bool `json:"stream"`
+	// Tools / ToolChoice 只在 function calling 模式用；nil 表示不启用工具（文本协议）。
+	Tools      json.RawMessage `json:"tools,omitempty"`
+	ToolChoice json.RawMessage `json:"toolChoice,omitempty"`
 }
 
 type aiMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// ToolCalls 仅 assistant 消息在 function calling 时可能有：模型要求调用的工具。
+	ToolCalls []aiToolCall `json:"tool_calls,omitempty"`
+	// ToolCallID 仅 tool 消息用：对应哪一条 assistant 的 tool_call 的结果。
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// Name 仅 tool 消息用：工具名（OpenAI 里可省，但部分厂商要）。
+	Name string `json:"name,omitempty"`
+}
+
+// aiToolCall 是 OpenAI 形态的工具调用：id + function{name, arguments(JSON 串)}。
+type aiToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
 }
 
 type aiChatResp struct {
-	Reply string `json:"reply"`
-	Model string `json:"model"`
+	Reply     string       `json:"reply"`
+	Model     string       `json:"model"`
+	ToolCalls []aiToolCall `json:"tool_calls,omitempty"` // 文本为空但模型要调工具时带回来
 }
 
 // openAI 兼容的请求/响应结构（只取需要的字段，忽略其余）。
 type openAIChatRequest struct {
-	Model    string          `json:"model"`
-	Messages []openAIMessage `json:"messages"`
-	Stream   bool            `json:"stream"`
+	Model      string          `json:"model"`
+	Messages   []openAIMessage `json:"messages"`
+	Stream     bool            `json:"stream"`
+	Tools      json.RawMessage `json:"tools,omitempty"`
+	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
 }
 
 type openAIMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string       `json:"role"`
+	Content    string       `json:"content"`
+	ToolCalls  []aiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string       `json:"tool_call_id,omitempty"`
+	Name       string       `json:"name,omitempty"`
 }
 
 type openAIChatResponse struct {
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content   string       `json:"content"`
+			ToolCalls []aiToolCall `json:"tool_calls"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -99,19 +126,28 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "messages 不能为空"})
 		return
 	}
-	// 只接受 user/assistant/system 三种角色，content 限长，避免有人把这里当任意转发器。
+	// 接受 user/assistant/tool 三种角色（tool 是 function calling 的工具结果），
+	// content 限长，避免有人把这里当任意转发器。
 	msgs := make([]openAIMessage, 0, len(req.Messages)+1)
 	for _, m := range req.Messages {
 		role := strings.ToLower(strings.TrimSpace(m.Role))
-		if role != "user" && role != "assistant" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role 只能是 user 或 assistant"})
+		if role != "user" && role != "assistant" && role != "tool" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role 只能是 user、assistant 或 tool"})
 			return
 		}
 		if len(m.Content) > 256*1024 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "单条消息太长（上限 256KB）"})
 			return
 		}
-		msgs = append(msgs, openAIMessage{Role: role, Content: m.Content})
+		// tool 消息必须带 tool_call_id；assistant 消息要如实带回 tool_calls。
+		if role == "tool" && strings.TrimSpace(m.ToolCallID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tool 消息缺少 tool_call_id"})
+			return
+		}
+		msgs = append(msgs, openAIMessage{
+			Role: role, Content: m.Content,
+			ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Name: m.Name,
+		})
 	}
 	system := req.System
 	if strings.TrimSpace(system) == "" {
@@ -126,6 +162,12 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		Model:    ai.Model,
 		Stream:   req.Stream, // 按调用方要求：true 走 SSE，false 一次性返回
 		Messages: append([]openAIMessage{{Role: "system", Content: system}}, msgs...),
+	}
+	if len(req.Tools) > 0 {
+		payload.Tools = req.Tools
+		if len(req.ToolChoice) > 0 {
+			payload.ToolChoice = req.ToolChoice
+		}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -181,11 +223,19 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "模型报错：" + trimForClient(out.Error.Message, 500)})
 		return
 	}
-	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
+	if len(out.Choices) == 0 {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "模型没有返回内容"})
 		return
 	}
-	writeJSON(w, http.StatusOK, aiChatResp{Reply: out.Choices[0].Message.Content, Model: ai.Model})
+	tcs := out.Choices[0].Message.ToolCalls
+	// 内容和工具调用都为空才算失败；要调工具时 content 常为空，是正常的。
+	if out.Choices[0].Message.Content == "" && len(tcs) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "模型没有返回内容"})
+		return
+	}
+	writeJSON(w, http.StatusOK, aiChatResp{
+		Reply: out.Choices[0].Message.Content, Model: ai.Model, ToolCalls: tcs,
+	})
 }
 
 // handleAIPrompt 返回能力契约文本（GET /api/ai/prompt）。
@@ -247,6 +297,7 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 	}
 
 	// 逐行读上游 SSE：`data: {json}` 或 `data: [DONE]`
+	var calls []aiToolCall // 流式累积的工具调用（按 index）
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20) // 单行上限 4MB，防超长 chunk
 	for sc.Scan() {
@@ -261,7 +312,16 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
 			Error *struct {
@@ -275,15 +335,41 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 			emit(map[string]string{"error": trimForClient(chunk.Error.Message, 300)})
 			return
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			emit(map[string]string{"delta": chunk.Choices[0].Delta.Content})
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		d := chunk.Choices[0].Delta
+		if d.Content != "" {
+			emit(map[string]string{"delta": d.Content})
+		}
+		// 工具调用按 index 累积：上游把一次调用的 id/name/arguments 拆成多个 chunk 发，
+		// 这里拼回完整调用，等 done 时一次性给前端。
+		for _, tc := range d.ToolCalls {
+			for len(calls) <= tc.Index {
+				calls = append(calls, aiToolCall{})
+			}
+			c := &calls[tc.Index]
+			if tc.ID != "" {
+				c.ID = tc.ID
+			}
+			if tc.Type != "" {
+				c.Type = tc.Type
+			}
+			if tc.Function.Name != "" {
+				c.Function.Name = tc.Function.Name
+			}
+			c.Function.Arguments += tc.Function.Arguments
 		}
 	}
 	if err := sc.Err(); err != nil {
 		emit(map[string]string{"error": "读取模型流失败：" + trimForClient(err.Error(), 200)})
 		return
 	}
-	emit(map[string]any{"done": true, "model": model})
+	done := map[string]any{"done": true, "model": model}
+	if len(calls) > 0 {
+		done["tool_calls"] = calls
+	}
+	emit(done)
 }
 
 // safeUpstreamErr 去掉 URL 里的敏感信息（有些客户端库会把完整 URL 带进错误）。

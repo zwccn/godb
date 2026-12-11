@@ -229,6 +229,61 @@ func TestAIChatStream(t *testing.T) {
 	}
 }
 
+// FC：tools 透传到上游；tool 角色被接受；流式 tool_calls 按 index 拼回。
+func TestAIChatToolCalls(t *testing.T) {
+	var gotTools bool
+	var gotToolRole bool
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Tools    json.RawMessage `json:"tools"`
+			Messages []struct {
+				Role string `json:"role"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(b, &req)
+		gotTools = len(req.Tools) > 0
+		for _, m := range req.Messages {
+			if m.Role == "tool" {
+				gotToolRole = true
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		// 把一个 tool_call 拆成两段 arguments 发，验证拼接
+		_, _ = io.WriteString(w,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"api/"}}]}}]}`+"\n\n"+
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"x.js\"}"}}]}}]}`+"\n\n"+
+				"data: [DONE]\n\n")
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	body := `{"stream":true,"tools":[{"type":"function","function":{"name":"read_file"}}],` +
+		`"messages":[{"role":"user","content":"读文件"},{"role":"tool","tool_call_id":"c1","content":"x"}]}`
+	rec, _ := postAI(t, s, "127.0.0.1:1234", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，得到 %d", rec.Code)
+	}
+	if !gotTools {
+		t.Error("tools 未透传到上游")
+	}
+	if !gotToolRole {
+		t.Error("tool 角色未透传")
+	}
+	out := rec.Body.String()
+	if !strings.Contains(out, `"tool_calls"`) || !strings.Contains(out, `read_file`) {
+		t.Errorf("done 事件缺 tool_calls: %s", out)
+	}
+	// 拼接后的 arguments 应完整（"{\"path\":\"api/x.js\"}"）
+	if !strings.Contains(out, `api/x.js`) {
+		t.Errorf("tool_call arguments 未拼完整: %s", out)
+	}
+}
+
 // 契约只读接口：默认回退到内置 embed；只允许本机。
 func TestAIPromptEmbedFallback(t *testing.T) {
 	s, _, _ := newConfigServer(t)

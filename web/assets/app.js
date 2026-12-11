@@ -8498,6 +8498,20 @@ function renderAIPane(box, d) {
   box.appendChild(setRow('删除确认阈值',
     numInput('setAIDelLimit', dlVal, 1, 500),
     '个/回合（AI 一次对话里累计删除超过它才弹确认；默认 50）'));
+
+  // AI 写入前确认：默认关（保持"直接写入 + diff 只展示"的流畅体验）；打开后每次落盘前弹对比确认。
+  const confirmVal = localStorage.getItem('jsw.aiConfirmWrite') === '1';
+  const confirmChk = checkInput('setAIConfirmWrite', confirmVal);
+  box.appendChild(setRow('写入前确认', confirmChk,
+    '勾选后 AI 每次写/覆盖文件前先弹 diff 让你确认；默认关（直接写入，结果卡给对比）'));
+
+  // 工具调用模式：默认关（走已验证的代码块文本协议）；打开后用 function calling，
+  // AI 能主动 read_file 看现有脚本原文、按需 write/delete。
+  const toolsVal = localStorage.getItem('jsw.aiToolsMode') === '1';
+  const toolsChk = checkInput('setAIToolsMode', toolsVal);
+  box.appendChild(setRow('工具调用模式', toolsChk,
+    '勾选后用 function calling（AI 可主动读现有脚本再改）；默认关（代码块文本协议）。'
+    + ' 需模型支持 tool calls（DeepSeek flash 支持）'));
   box.appendChild(el('div', 'set-hint',
     '地址和模型都填了才算配置好，Key 可以留空（本地模型/代理常不需要）。'
     + ' 支持任何 OpenAI 兼容的 /chat/completions 接口。密钥只存在配置文件里，接口不回显明文。'));
@@ -8814,6 +8828,10 @@ async function saveSettings() {
       const n = Number(dlEl.value);
       if (Number.isFinite(n) && n > 0) localStorage.setItem('jsw.aiDelLimit', String(Math.floor(n)));
     }
+    const cwEl = document.getElementById('setAIConfirmWrite');
+    if (cwEl) localStorage.setItem('jsw.aiConfirmWrite', cwEl.checked ? '1' : '0');
+    const tmEl = document.getElementById('setAIToolsMode');
+    if (tmEl) localStorage.setItem('jsw.aiToolsMode', tmEl.checked ? '1' : '0');
     const afterAddr = res.runtime.httpAddr;
     const moved = beforeAddr && afterAddr && beforeAddr !== afterAddr;
     // 存成功就把弹窗收掉：结果交给 toast，用户接着干活，不用再点一次 ×

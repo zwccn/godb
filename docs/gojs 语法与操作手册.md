@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.30，2026-12-11）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
+> **状态：已实现（v1.31，2026-12-11）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 > 每次改了什么见文末「附录 A · 改动记录」。
@@ -2221,6 +2221,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.31 | 2026-12-11 | AI 四项进阶能力：① **生成前预确认开关**（设置页，默认关；开启后每个文件落盘前弹 diff confirm，可取消跳过）② **多轮上下文压缩**（混合：历史 >40K 字符先调模型摘要老轮次，仍超阈值再硬裁；摘要带「此前对话摘要」标记，失败退化保留最近一半）③ **function calling 后端**（`/api/ai/chat` 透传 `tools`、放开 `tool` 角色、流式按 index 拼接 `tool_calls` delta、非流式回传 tool_calls；新增 `TestAIChatToolCalls`）④ **FC 前端 + read_file**（设置页「工具调用模式」开关，默认文本协议；开启后注册 read_file/write_file/delete_file 工具，AI 可主动读现有脚本原文再改，工具循环上限 8 轮）。真实 DeepSeek flash 实测返回 tool_calls 正常。E2E：FC 6/6 + 预确认 3/3 + 压缩 4/4 全绿 |
 | v1.30 | 2026-12-11 | AI 面板十项完善：① 写入后刷新已打开标签（`jswReloadTab`，防旧内容覆盖新版；有未保存改动时不动并提示）② 历史裁剪（≤24 条，从 user 起头）③ 停止生成（AbortController + 停止按钮）④ schema 带站点/库上下文（`schemaResp.DB` 取 `DB.Name`）⑤ 试运行方法适配（GET 405 → 自动换 POST，区分「脚本不存在」）⑥ 对话历史按站点持久化 localStorage ⑦ 重试按钮（重发上一条 user）⑧ `GET /api/ai/prompt` 只读契约接口（数据目录优先，免编译改契约）⑨ 每轮显示耗时与字符数 ⑩ 多文件部分失败时明确提示已落盘文件。新增 `TestAIPromptEmbedFallback/RemoteRejected`，E2E 10/10 + 标签/停止 6/6 + 历史裁剪 3/3 全绿 |
 | v1.29 | 2026-12-11 | AI 面板三项体验优化：① **流式输出** —— `/api/ai/chat` 支持 `stream:true`，后端把上游 SSE 削平成 `{"delta"}`/`{"done"}`/`{"error"}` 三种事件逐块推，前端 fetch+reader 边收边渲染。**关键修复**：gzip 中间件原本在首次 Flush 时按已攒字节设 `Content-Length`，导致浏览器读完第一块就断流——现对 `text/event-stream` 直通、不缓冲、不设长度（Transfer-Encoding: chunked）。② **diff 预览** —— 覆盖已有文件时结果卡展示行级 `+/-` 对比（只展示不阻塞，朴素 LCS、超 400 行退化摘要）。③ **删除阈值 UI** —— 设置页 AI 分组加「删除确认阈值」输入框（1–500，默认 50），存 localStorage（纯前端偏好，随保存成功落）。CDP+假模型 E2E：流式 7/7、阈值保存 3/3，真实 DeepSeek 流式返回 chunked + delta 正常，全量 go test 绿 |
 | v1.28 | 2026-12-11 | AI 助手面板第二步（落地编排）：解析回复里的 ` ```js:路径 ` / ` ```del:路径 ` 块 → check 校验 → 写入文件 → GET 方式 run 试运行 → 结果卡展示。写入用「GET 探测（判 content）→ 不存在先 POST new → PUT + If-Match 防覆盖」，全部带 `?site=` 走当前站点；run 站点单独走 body.site。校验/试运行错误自动回灌给 AI 修正，最多 3 轮，超了停下展示；本回合删除累计 >50 弹确认（新消息归零，底层进回收站）。能力契约 §9.1 加输出协议（js/del 块），`ai.js` 暴露 `aiPanel` 调试接口。模型配 DeepSeek `deepseek-flash`。假模型 E2E：落地 8/8（写入+试运行返回 count=12）、回灌 5/5（坏→修两轮覆盖写入），全量 go test 绿 |

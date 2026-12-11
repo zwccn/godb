@@ -147,6 +147,21 @@ AI 的回复用带文件名的代码块标识要写哪个文件：
 | 8 | 契约只读接口 | `GET /api/ai/prompt`（数据目录优先、embed 兜底） |
 | 9 | 耗时/用量 | 每轮流式结束显示「用时 Ns · 回复约 N 字符」 |
 | 10 | 多文件事务性提示 | 部分失败时明确列出已落盘文件（无回滚，走回收站/撤销） |
+
+## 9. 第三轮：四项进阶能力（v1.31）
+
+用户决策：FC **并存**（默认文本协议，可切 tools）；压缩 **混合**（摘要→硬裁）；预确认 **开关默认关**；读原文 **走 tool 按需 read**。
+
+| # | 项 | 要点 |
+|---|---|---|
+| 1 | 生成前预确认 | 设置页开关 `jsw.aiConfirmWrite`（默认关）；开启后每个文件落盘前弹 diff confirm，取消则跳过该文件 |
+| 2 | 上下文压缩 | `COMPRESS_CHARS=40000`：超阈值调模型摘要老轮次（保留最近 `KEEP_RECENT=6` 条原文），摘要失败退化保留一半，仍超硬裁；摘要标记「此前对话摘要」 |
+| 3 | FC 后端 | `aiChatReq.Tools/ToolChoice` 透传；放开 `tool` 角色（须带 tool_call_id）；流式按 index 拼 `tool_calls` delta，done 事件带 `tool_calls`；非流式回传 |
+| 4 | FC 前端 | 设置页 `jsw.aiToolsMode`（默认关=文本协议）；tools 模式注册 `read_file`/`write_file`/`delete_file`，工具结果作为 `role:tool` 消息回灌，循环上限 `MAX_TOOL_ROUNDS=8` |
+
+> **注意**：`read_file` 只在 tools 模式可用——文本协议下模型无法主动索取文件内容（这是"并存 + tool 按需读"的必然结果）。
+> 后端 `messages` 角色从 user/assistant 放宽为 user/assistant/tool，仅影响 ai 转发层。
+> 真实 DeepSeek flash 支持 tool calls（实测返回 tool_calls 正常）。
 >
 > 落地实现踩过的坑（v1.28）：`api()` 对 404 返回 `{error}` 不抛异常，GET 探测文件存在性要判 `content` 字段而非靠 catch；
 > `run` 的站点从 JSON body 的 `site` 读（其它接口走 `?site=`），必须单独带；PUT 保存只收已存在文件，新文件要先 `new`。

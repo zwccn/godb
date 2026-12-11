@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-jsw-ai="0">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1029,6 +1029,7 @@ try {
       <button id="btnJSFileRun" class="btn btn-sm" title="保存并运行（Ctrl+Enter）">运行</button>
       <button id="btnJSFileSave" class="btn btn-sm" title="保存（Ctrl+S）">保存</button>
       <button id="btnJSFilePop" class="btn btn-sm" title="在独立标签页里查看上次运行结果（GET 开真实地址，其余开快照页）">↗ 新窗口</button>
+      <button id="btnJswAI" class="btn btn-sm" title="展开 / 收起右侧 AI 助手面板">AI 助手</button>
       <button id="btnJSFileMaybe" class="btn btn-sm hidden" title="工作区里改的其它文件也可以一起保存">全部保存</button>
     </div>
   </div>
@@ -1060,6 +1061,25 @@ try {
         <div id="jswPanelBody" class="jsw-panel-body" aria-live="polite"></div>
       </div>
     </div>
+    <!-- 拖这条改右侧 AI 面板宽度（双击恢复默认） -->
+    <div id="jswAISplit" class="jsw-split jsw-split-v jsw-ai-split" title="拖动改变 AI 面板宽度，双击恢复默认"></div>
+    <aside id="jswAI" class="jsw-ai" aria-label="AI 助手">
+      <div class="jsw-ai-head">
+        <span class="jsw-ai-title">AI 助手</span>
+        <span id="jswAIState" class="jsw-ai-state" title="模型配置状态"></span>
+        <button id="btnJswAIClose" class="jsw-icon" title="收起 AI 面板">×</button>
+      </div>
+      <div id="jswAIMsgs" class="jsw-ai-msgs" aria-live="polite"></div>
+      <div class="jsw-ai-compose">
+        <div id="jswAIConfigHint" class="jsw-ai-config-hint hidden"></div>
+        <textarea id="jswAIInput" class="jsw-ai-input" rows="3" spellcheck="false"
+          placeholder="说一句需求，让 AI 生成 gojs 脚本…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <div class="jsw-ai-actions">
+          <button id="btnJswAIClear" class="btn btn-ghost btn-sm" type="button" title="清空当前对话">清空</button>
+          <button id="btnJswAISend" class="btn btn-primary btn-sm" type="button" title="发送（Ctrl+Enter）">发送</button>
+        </div>
+      </div>
+    </aside>
   </div>
 </section>
 
@@ -1582,6 +1602,7 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 <script src="/sql-format.js"></script>
 <script src="/app.js"></script>
 <script src="/jsapp.js"></script>
+<script src="/ai.js"></script>
 <script src="/nav.js"></script>
 </body>
 </html>

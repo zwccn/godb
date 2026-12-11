@@ -1519,6 +1519,8 @@ async function openWorkspace(path, site) {
     jswRenderEditorEmpty();
   }
   jswRenderPanel();
+  // AI 面板据此刷新模型配置状态（本文件不直接依赖 ai.js，松耦合）
+  window.dispatchEvent(new Event('jsw:workspace-open'));
 }
 
 // 专注模式：藏起顶栏、资源管理器与底部面板，编辑器占满窗口。
@@ -2880,35 +2882,41 @@ window.jswSave = jswSave;
   const panel = document.getElementById('jswPanel');
   const vGrip = document.getElementById('jswSideSplit');
   const hGrip = document.getElementById('jswPanelSplit');
+  const aiBar = document.getElementById('jswAI');
+  const aiGrip = document.getElementById('jswAISplit');
   if (!body || !side || !panel || !vGrip || !hGrip) return;
 
-  const SKEY = 'jsw.sideW', PKEY = 'jsw.panelH';
+  const SKEY = 'jsw.sideW', PKEY = 'jsw.panelH', AKEY = 'jsw.aiW';
   // 存过才写 inline 变量；没存过就留空，让 CSS 默认值生效
   const stored = k => { const n = Number(localStorage.getItem(k)); return Number.isFinite(n) && n > 0 ? n : 0; };
   const refreshCM = () => { for (const t of jsw.tabs) if (t.cm) t.cm.refresh(); };
 
-  let sideW = stored(SKEY), panelH = stored(PKEY);
+  let sideW = stored(SKEY), panelH = stored(PKEY), aiW = stored(AKEY);
   if (sideW) side.style.setProperty('--jsw-side-w', sideW + 'px');
   if (panelH) panel.style.setProperty('--jsw-panel-h', panelH + 'px');
+  if (aiW && aiBar) aiBar.style.setProperty('--jsw-ai-w', aiW + 'px');
 
   // 编辑区至少留 420px 宽 / 190px 高，别把代码区挤没
   const clampSide = w => Math.max(140, Math.min(w, Math.max(180, body.clientWidth - 420)));
   const clampPanel = h => Math.max(96, Math.min(h, Math.max(120, body.clientHeight - 190)));
+  // 右栏：往左拖变宽（vr = 反向 v）；给编辑区+文件树至少留 480px
+  const clampAI = w => Math.max(260, Math.min(w, Math.max(280, body.clientWidth - 480)));
 
-  // 通用拖拽：axis=v 用 X 位移，axis=h 用反向 Y 位移（往上拖面板变高）
+  // 通用拖拽：axis=v 用 X 位移(往右变宽)，vr 用 X 反向(往左变宽)，h 用反向 Y(往上变高)
   function bind(grip, axis, cls, getStart, clamp, apply, save, reset) {
     grip.addEventListener('pointerdown', ev => {
       if (ev.button !== 0) return;
       ev.preventDefault();
-      const startPos = axis === 'v' ? ev.clientX : ev.clientY;
+      const startPos = (axis === 'v' || axis === 'vr') ? ev.clientX : ev.clientY;
       const startSize = getStart();
       let cur = startSize;
       document.body.classList.add('jsw-resizing', cls);
       try { grip.setPointerCapture(ev.pointerId); } catch (e) {}
 
       const move = e => {
-        const pos = axis === 'v' ? e.clientX : e.clientY;
-        const delta = axis === 'v' ? pos - startPos : startPos - pos;
+        const pos = (axis === 'v' || axis === 'vr') ? e.clientX : e.clientY;
+        const delta = axis === 'v' ? pos - startPos
+          : axis === 'vr' ? startPos - pos : startPos - pos;
         cur = clamp(startSize + delta);
         apply(cur);
       };
@@ -2942,6 +2950,15 @@ window.jswSave = jswSave;
     h => localStorage.setItem(PKEY, String(Math.round(h))),
     () => { panelH = 0; panel.style.removeProperty('--jsw-panel-h'); localStorage.removeItem(PKEY); refreshCM(); });
 
+  if (aiBar && aiGrip) {
+    bind(aiGrip, 'vr', 'jsw-resizing-v',
+      () => aiBar.getBoundingClientRect().width,
+      clampAI,
+      w => { aiW = w; aiBar.style.setProperty('--jsw-ai-w', w + 'px'); refreshCM(); },
+      w => localStorage.setItem(AKEY, String(Math.round(w))),
+      () => { aiW = 0; aiBar.style.removeProperty('--jsw-ai-w'); localStorage.removeItem(AKEY); refreshCM(); });
+  }
+
   // 窗口缩小后把记住的尺寸夹回来，别让面板顶到编辑器
   window.addEventListener('resize', () => {
     if (sideW) {
@@ -2951,6 +2968,10 @@ window.jswSave = jswSave;
     if (panelH) {
       const h = clampPanel(panelH);
       if (h !== panelH) { panelH = h; panel.style.setProperty('--jsw-panel-h', h + 'px'); refreshCM(); }
+    }
+    if (aiW && aiBar) {
+      const w = clampAI(aiW);
+      if (w !== aiW) { aiW = w; aiBar.style.setProperty('--jsw-ai-w', w + 'px'); refreshCM(); }
     }
   });
 })();

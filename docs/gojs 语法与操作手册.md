@@ -1,6 +1,6 @@
 # gojs 语法与操作手册
 
-> **状态：已实现（v1.26，2026-12-10）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
+> **状态：已实现（v1.27，2026-12-11）** —— 手册里写的 API 全部可运行，M0~M8 已完成。
 > 逐条进度与"砍掉了什么"看 [gojs 实施任务清单](./gojs%20实施任务清单.md)；
 > 能跑通的完整例子在 [gojs 示例工程](./gojs%20示例工程/)。
 > 每次改了什么见文末「附录 A · 改动记录」。
@@ -2221,6 +2221,7 @@ reply.ok({ count: rows.length, rows: rows });
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
+| v1.27 | 2026-12-11 | 新增「AI 助手面板」（第一步：骨架）：设置页第六个分组「AI」配置 OpenAI 兼容模型（baseUrl / apiKey / model / timeoutSec，密钥脱敏回显末四位、勾选清空）；gojs 工作区右侧新增可拖拽/可收起的 AI 栏，输入需求 → 组装 system（能力契约 `/ai-prompt.md` + `/api/schema` 表结构）→ `POST /api/ai/chat` → 消息区展示回复（`js:路径` 代码块只读渲染）。未配置给可操作提示并一键跳设置。后端中继 `web/ai.go` + 脱敏 `web/config.go`（上一版已提交 `6268ed6`）。**本步只展示不落地**：代码块写入 / 错误回灌循环 / 批量删除护栏留下一步。新增 `web/assets/ai.js` + `ai-prompt.md`，CDP 专项 11/11 + 假模型 E2E 8/8 通过 |
 | v1.26 | 2026-12-10 | §4.13 新增「强制 HTTPS」：站点字段 `forceHttps`（默认关），打开后 `port` 上的 GET/HEAD 301 到 `httpsPort`（路径与查询串原样带过去），带 body 的方法不跳；HTTPS 响应加 `Strict-Transport-Security: max-age=86400`（只给 24 小时，避免把临时关 HTTPS 的人锁死）。字段表补 `httpsPort` / `certSource` / `forceHttps`。控制台「JS 应用 → 站点 → HTTPS」卡片加勾选框，未填端口时禁用。`web/https_policy.go` + 5 个单测 |
 | v1.25 | 2026-12-10 | §4.3.3 新增「模型即表」`db.ensure(model, opts)`：在脚本里写「表名 → 列定义」对象（`{type, primary, required}`）自动建表/加列/改类型，默认只预览不写库、`{apply:true}` 执行；`{sync:true}` 才删多余的列/表（删表进 `.trash`）。主键/自增变更不自动做，给重建 SQL 且整体拒绝执行。注入类型常量让 `{type: text}` 可裸写；d.ts 加 `GojsEnsureModel`/`GojsEnsurePlan` 与类型常量、补全表同步，含单测与端到端验证 |
 | v1.24 | 2026-12-10 | §4.13 新增「一个端口 + Host 分流」：多个站点共用一个端口时，主站点端口按 Host 头把请求转给目标站点，没匹配/IP 直连回落主站点；复用 `hosts` 字段（一字段两用：证书 SAN + 分流），同一域名不许配给两个站点；只在主站点端口分流，副站点端口不变。配套：设置页「域名 / Host 分流」输入框、`Request.FilesOf` 前的上传多文件支持见 v1.23 |

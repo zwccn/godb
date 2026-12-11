@@ -7570,10 +7570,12 @@ function setHint(msg, kind) {
   settingsHint.className = 'modal-hint' + (kind ? ' ' + kind : '');
 }
 
-async function openSettings() {
+async function openSettings(pane) {
   // 设置和监控是同级页面：开一个就收另一个，别让两层 fixed 叠着。
   // 顺序有讲究 —— 先收监控（它没有未保存状态），再显示设置。
   if (!closeOtherViews('settings')) return;
+  // 可选：直接落到某个分组（AI 面板的「去设置」跳到 AI 一栏）
+  if (pane && SET_PANES.some(p => p.id === pane)) setPane = pane;
   settingsPanel.classList.remove('hidden');
   const dbTag = document.getElementById('settingsDB');
   const sel = document.getElementById('dbSelect');
@@ -7657,12 +7659,14 @@ const SET_ICONS = {
   db: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="3"/><path d="M4.5 5v14c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5"/><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>',
+  ai: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z"/><path d="M18.5 15l.8 2.2L21.5 18l-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
   dot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/></svg>',
 };
 const SET_PANES = [
   { id: 'conn', name: '连接', icon: 'plug', card0: '账户', render: renderConnPane },
   { id: 'sec', name: '安全', icon: 'shield', card0: '访问控制', render: renderSecPane },
   { id: 'perf', name: '性能', icon: 'gauge', card0: '', render: renderPerfPane },
+  { id: 'ai', name: 'AI', icon: 'ai', card0: '模型接入', render: renderAIPane },
   { id: 'look', name: '外观', icon: 'palette', card0: '界面偏好', render: renderLookPane },
   { id: 'data', name: '数据', icon: 'db', card0: '', render: renderDataPane },
 ];
@@ -7675,6 +7679,7 @@ function setCardIcon(title) {
   if (/密码|安全|远程|访问/.test(t)) return SET_ICONS.shield;
   if (/计时/.test(t)) return SET_ICONS.clock;
   if (/并发|内存|落盘|性能|脚本|出网|跨域/.test(t)) return SET_ICONS.gauge;
+  if (/AI|模型|密钥|接口地址/.test(t)) return SET_ICONS.ai;
   if (/备份|当前状态|数据/.test(t)) return SET_ICONS.db;
   if (/主题|外观|字号|皮肤/.test(t)) return SET_ICONS.palette;
   return SET_ICONS.dot;
@@ -8451,6 +8456,51 @@ function renderPerfPane(box, d, rt) {
 
 }
 
+/* ---- AI：模型接入 ----
+   密钥不回显明文，只给"有没有"和末四位；留空 = 沿用旧值，勾选清除才显式清空。
+   AI 面板只允许本机调用（密钥在本机），远程填了也用不了 —— 下面明确写出来。 */
+function renderAIPane(box, d) {
+  box.appendChild(el('div', 'set-lead',
+    '配置自带 API Key 的 OpenAI 兼容模型，给 gojs 工作区右侧的 AI 面板用。改完保存立即生效。'));
+
+  const ai = d.ai || {};
+  box.appendChild(el('div', 'set-sec', '模型接入'));
+  box.appendChild(setRow('接口地址',
+    textInput('setAIBaseURL', ai.baseUrl || '', 'https://api.openai.com/v1'),
+    '填到 /v1 为止，末尾斜杠无所谓'));
+  box.appendChild(setRow('模型名',
+    textInput('setAIModel', ai.model || '', 'gpt-4o-mini / qwen-plus')));
+
+  // 密钥：密码框留空 + "已设置·末四位"提示，跟密码框同一套交互。
+  const keyWrap = el('div', 'pw-wrap');
+  const keyTip = ai.hasKey
+    ? ('已设置（末四位 ' + (ai.keyTail || '••••') + '），留空则不修改')
+    : '填写 API Key';
+  const key = textInput('setAIKey', '', keyTip, 'password');
+  keyWrap.appendChild(key);
+  if (ai.hasKey) keyWrap.appendChild(el('span', 'set-badge ok', '已设置'));
+  const clearKey = checkInput('setAIClearKey', false);
+  box.appendChild(setRow('API Key', keyWrap));
+  box.appendChild(setRow('清除已保存的密钥', clearKey,
+    '勾选后保存即清空；优先于上面新填的 Key'));
+  clearKey.addEventListener('change', () => {
+    key.disabled = clearKey.checked;
+    if (clearKey.checked) key.value = '';
+    refreshDirty();
+  });
+
+  box.appendChild(setRow('调用超时', numInput('setAITimeout', ai.timeoutSec || 30, 1, 120), '秒（1–120）'));
+  box.appendChild(el('div', 'set-hint',
+    '地址和模型都填了才算配置好，Key 可以留空（本地模型/代理常不需要）。'
+    + ' 支持任何 OpenAI 兼容的 /chat/completions 接口。密钥只存在配置文件里，接口不回显明文。'));
+  box.appendChild(el('div', 'set-note',
+    '状态：' + (ai.configured ? '已配置，可以用 AI 面板'
+      : (ai.hasKey ? '缺少接口地址或模型名，暂时不可用' : '未配置'))));
+  box.appendChild(el('div', 'set-hint',
+    '安全边界：/api/ai/chat 只接受本机请求 —— 密钥不借给远程；AI 面板也只在本地控制台可用。'
+    + ' 生成的代码由你确认后写入，AI 不会自己动数据库。'));
+}
+
 // timerLine 把后端返回的计时状态说成一句人话。
 function timerLine(tm) {
   if (!tm) return '未知';
@@ -8724,6 +8774,14 @@ async function saveSettings() {
         maxKB: val('setJSFetchMaxKB'),
         timeoutMs: val('setJSFetchTimeout'),
       },
+    },
+    // AI：整段替换；key 留空沿用旧值，clearKey 显式清空（对齐后端 aiReq 语义）。
+    ai: {
+      baseUrl: document.getElementById('setAIBaseURL').value.trim(),
+      model: document.getElementById('setAIModel').value.trim(),
+      apiKey: document.getElementById('setAIKey').value.trim(),
+      timeoutSec: val('setAITimeout'),
+      clearKey: document.getElementById('setAIClearKey').checked,
     },
     // 站点：整份带回去（后端也是整体替换）。漏了这一段，保存一次就把所有站点删光。
     sites: collectSites(),

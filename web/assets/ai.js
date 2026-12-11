@@ -33,6 +33,7 @@
   const MAX_FIX_ROUNDS = 3;               // 校验/运行错误回灌上限
   const MAX_HISTORY_MSGS = 24;            // 对话历史上限（条）；超了丢最旧的，防撑爆上下文
   const MAX_TOOL_ROUNDS = 8;              // tools 模式工具调用循环上限（读/写/删可能多轮）
+  const MAX_TASK_STEPS = 20;              // 任务模式步数上限：不要求走满，AI 按复杂度自己停（done）
   const AKEY_OPEN = '1', AKEY_CLOSED = '0';
   let history = [];      // [{role:'user'|'assistant', content}]
   let contract = '';     // 能力契约文本（优先 /api/ai/prompt，回退 /ai-prompt.md）
@@ -380,6 +381,35 @@
     msgsBox.scrollTop = msgsBox.scrollHeight;
   }
 
+  /* ---- 任务完成收尾：完成卡 + 页面内提示 ----
+     判定口径：改过文件就必须有成功的自测（脚本 run_http 断言 / 页面截图）；
+     只回答不动文件的任务直接算完成。不通过也不假装成功，标红说明。 */
+  function finishTask(doneOut) {
+    const summary = String(doneOut || '').replace(/^DONE:/, '').trim() || '已完成';
+    const st = taskState || { files: [], verified: false, tried: 0, shots: 0 };
+    const uniq = Array.from(new Set(st.files)); // 同一个文件改几次只列一次
+    const changed = uniq.length > 0;
+    const verified = st.verified;
+    const lines = [{ text: '✅ 任务完成', head: true }, { text: summary }];
+    if (changed) {
+      lines.push({ text: '改动文件（' + uniq.length + '）：' + uniq.join('、') });
+      if (verified) {
+        const kind = (st.verifyKind === 'visual') ? '截图验收' : '程序断言';
+        lines.push({ text: '自测：✓ 已通过 · ' + kind });
+      } else if (st.tried > 0) {
+        lines.push({ text: '⚠ 未通过自测（试运行 ' + st.tried + ' 次都没达标）', bad: true });
+      } else {
+        lines.push({ text: '⚠ 改了文件但没跑自测，结果不可信', bad: true });
+      }
+    } else {
+      lines.push({ text: '（本次未改动文件）' });
+    }
+    addResultCard(lines, changed ? verified : true);
+    // 页面内提示（不弹系统通知）
+    if (changed && !verified) toast('任务结束，但未通过自测', true);
+    else toast('任务完成');
+  }
+
   function showEmpty() {
     msgsBox.innerHTML = '';
     const e = el('div', 'jsw-ai-empty',
@@ -602,9 +632,85 @@
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'run_http',
+        description: '试运行某个脚本并检查结果。写完脚本必须用它自测；给 expect 时由程序判定通过与否。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '脚本相对路径，如 api/employees.js' },
+            method: { type: 'string', description: 'GET/POST/PUT/DELETE，默认 GET' },
+            query: { type: 'string', description: '查询串（不带 ?），如 dept=2&kw=张' },
+            body: { type: 'string', description: '请求正文（JSON 或表单串）' },
+            expect: {
+              type: 'object',
+              description: '期望结果，给了就由程序判定：status=期望状态码；bodyHas/bodyNotHas=响应里必须/不得包含的文本',
+              properties: {
+                status: { type: 'number' },
+                bodyHas: { type: 'string' },
+                bodyNotHas: { type: 'string' },
+              },
+            },
+          },
+          required: ['path'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'screenshot',
+        description: '给静态页面截图（服务端渲染真实地址），用来视觉验收写好的页面。只能截 wwwroot 下的 .html。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '页面相对路径，如 wwwroot/index.html' },
+            w: { type: 'number', description: '窗口宽，默认 1280' },
+            h: { type: 'number', description: '窗口高，默认 900' },
+          },
+          required: ['path'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'done',
+        description: '任务完成时调用，报告做了什么。改过文件却没自测就调用会被标记为「未验证」。',
+        parameters: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string', description: '一句话说明这次做了什么' },
+            files: { type: 'array', items: { type: 'string' }, description: '本次涉及的文件路径' },
+          },
+          required: ['summary'],
+        },
+      },
+    },
   ];
 
+  // 任务模式附加指令：交给模型自己判断深浅，但把"必须自测后才能 done"讲死。
+  const TASK_HINT = '\n\n--- 任务模式 ---\n'
+    + '你有工具：read_file / write_file / delete_file / run_http / done。\n'
+    + '1) 先判断任务复杂度：简单的（改一个地方、写一个小接口）直接做，别过度计划。\n'
+    + '2) 写/改脚本后，必须用 run_http 自测，并给 expect（status / bodyHas），由程序判定通过与否；'
+    + '不通过就修，直到通过。\n'
+    + '3) 写/改静态页面后，用 screenshot 看实际效果（若环境没有截图能力，会明确告诉你，按提示降级）。\n'
+    + '4) 全部确认无误后，调用 done 报告 summary 与 files。没调 done 不算完成。\n'
+    + '5) 改不动或需要用户决定的事，直接说明，不要假装完成。\n';
+
   function toolsMode() { return localStorage.getItem('jsw.aiToolsMode') === '1'; }
+
+  // 任务模式：默认开（未设置也算开），AI 按复杂度自己决定深浅。关掉则退回纯文本协议。
+  function taskMode() { return localStorage.getItem('jsw.aiTaskMode') !== '0'; }
+
+  // 一次任务的临时状态：改了哪些文件、是否自测通过过。done 时据此判定"完成质量"。
+  let taskState = null;
+  function resetTaskState() {
+    taskState = { files: [], verified: false, verifyKind: '', tried: 0, shots: 0, lastShot: null };
+  }
 
   // 执行一次工具调用，返回给模型的 tool 消息内容（字符串）。
   async function execToolCall(call) {
@@ -633,6 +739,7 @@
         }
         const put = await putFile(p, content);
         const note = await reloadOpenTab(p);
+        if (taskState) taskState.files.push(p);
         let out = (put.existed ? '已覆盖 ' : '已新建 ') + p + (isJS ? '（语法校验通过' : '');
         if (!isJS) {
           out += '）';
@@ -653,7 +760,60 @@
         if (!p) return '错误：缺少 path';
         if (!(await confirmDeletes([p]))) return '用户取消了删除 ' + p;
         await deleteFile(p);
+        if (taskState) taskState.files.push(p);
         return '已删除 ' + p + '（进回收站）';
+      }
+      if (name === 'run_http') {
+        const p = String(args.path || '').trim();
+        if (!p) return '错误：缺少 path';
+        const method = String(args.method || 'GET').toUpperCase();
+        let site = '';
+        try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
+        const run = await api(jurl('/api/jsapp/run'), {
+          path: p, method: method, query: String(args.query || ''),
+          body: String(args.body || ''), site: site,
+        });
+        if (taskState) { taskState.tried++; }
+        if (!run || run.error) return '试运行失败：' + ((run && run.error) || '无响应');
+        const status = run.status || 0;
+        const body = String(run.body || '');
+        const exp = args.expect || null;
+        if (!exp) {
+          return 'HTTP ' + status + '，响应前 400 字：\n' + body.slice(0, 400)
+            + '\n（未给 expect，仅返回结果；请据此自行判断是否符合需求）';
+        }
+        const problems = [];
+        if (typeof exp.status === 'number' && status !== exp.status) problems.push('期望 status=' + exp.status + '，实际 ' + status);
+        if (exp.bodyHas && body.indexOf(exp.bodyHas) < 0) problems.push('响应里缺少「' + exp.bodyHas + '」');
+        if (exp.bodyNotHas && body.indexOf(exp.bodyNotHas) >= 0) problems.push('响应里不该出现「' + exp.bodyNotHas + '」');
+        if (problems.length) {
+          return '✗ 自测未通过：' + problems.join('；') + '\n实际响应前 300 字：' + body.slice(0, 300)
+            + '\n请修好后重新 run_http。';
+        }
+        if (taskState) taskState.verified = true;
+        return '✓ 自测通过（HTTP ' + status + '）' + (exp.bodyHas ? '，响应含「' + exp.bodyHas + '」' : '');
+      }
+      if (name === 'screenshot') {
+        const p = String(args.path || '').trim();
+        if (!p) return '错误：缺少 path';
+        const r = await api(jurl('/api/jsapp/shot'), {
+          path: p, w: Number(args.w) || 1280, h: Number(args.h) || 900,
+        });
+        if (!r) return '截图失败：无响应';
+        if (r.ok && r.dataUrl) {
+          if (taskState) { taskState.shots++; taskState.lastShot = r.dataUrl; taskState.verified = true; taskState.verifyKind = 'visual'; }
+          return '已截图 ' + (r.w || 1280) + 'x' + (r.h || 900) + '（' + (r.ms || 0) + 'ms）。图已附在下一条消息里，请据此判断页面是否符合需求。';
+        }
+        // 降级说明：把原因和下一步建议都说清楚，AI 好换路子
+        if (r.reason === 'no-chrome') {
+          return '无法截图：本机未安装 Chrome/Edge。' + (r.hint || '')
+            + ' 请改用「读 HTML 源码检查关键元素/文案是否存在」来验收，并在 done 的 summary 里说明"未做视觉验证"。';
+        }
+        if (r.reason === 'bad-path') return '截图失败：' + (r.error || '只能截 wwwroot 下的 .html');
+        return '截图失败：' + (r.error || r.hint || '未知原因') + '（可继续用源码检查降级验收）';
+      }
+      if (name === 'done') {
+        return 'DONE:' + String(args.summary || '已完成');
       }
       return '未知工具：' + name;
     } catch (e) {
@@ -899,6 +1059,12 @@
       });
     }
     if (lines.length) addResultCard(lines, errs.length === 0);
+    // 文本协议下也算一次"自测"：.js 都试运行且无错（或只有 html/css 落盘）视为已验证
+    if (taskState && fixed.length) {
+      taskState.files = taskState.files.concat(fixed.map(f => f.path));
+      const jsFailed = errs.some(e => e.kind === 'run' || e.kind === 'runError');
+      if (!jsFailed) taskState.verified = true;
+    }
     return { errs: errs, blocks: blocks };
   }
 
@@ -970,14 +1136,18 @@
 
     try {
       const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText()]);
-      const system = prompt + '\n\n--- 当前数据库表结构 ---\n' + schema;
+      let system = prompt + '\n\n--- 当前数据库表结构 ---\n' + schema;
+      if (taskMode()) system += TASK_HINT;
       // 上下文压缩：超阈值先把老轮次摘要掉（每回合开头压一次，回灌轮次沿用压缩结果）
       history = await compressHistory(history);
       trimHistory();
       saveHistory();
-      const useTools = toolsMode();
+      const useTask = taskMode();
+      const useTools = useTask || toolsMode();
       const tools = useTools ? TOOL_DEFS : null;
-      const maxRounds = useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS;
+      // 任务模式给足步数（不强制走满，AI 调 done 即结束）；只勾工具模式则沿用较短上限
+      const maxRounds = useTask ? MAX_TASK_STEPS : (useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS);
+      resetTaskState();
 
       for (let round = 0; round <= maxRounds; round++) {
         const stream = startStreamBubble();
@@ -1011,19 +1181,43 @@
           const asstMsg = { role: 'assistant', content: reply, tool_calls: toolCalls };
           history.push(asstMsg);
           const lines = [];
+          let doneCall = null;
           for (const call of toolCalls) {
             const nm = (call.function && call.function.name) || '?';
             const out = await execToolCall(call);
+            if (nm === 'done') doneCall = { out: out, args: call };
             lines.push({ text: '工具 ' + nm + ' → ' + out.split('\n')[0].slice(0, 100) });
             history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: out });
+            // 截图结果：工具消息只能放文本，图片得另发一条 user 消息才看得到
+            if (nm === 'screenshot' && taskState && taskState.lastShot) {
+              const shot = taskState.lastShot;
+              taskState.lastShot = null;
+              history.push({
+                role: 'user',
+                content: [
+                  { type: 'text', text: '这是刚截的页面截图，请对照需求判断是否符合（布局/文案/样式），不符合就说清哪里不对并继续修。' },
+                  { type: 'image_url', image_url: { url: shot } },
+                ],
+              });
+            }
           }
           trimHistory();
           saveHistory();
           // 刷新文件树（write/delete 可能改了文件）
           try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
           addResultCard(lines, true);
+
+          // 任务完成：给完成卡（含"是否自测过"的质量判定），然后收尾
+          if (doneCall) {
+            finishTask(doneCall.out);
+            return;
+          }
           if (round >= maxRounds) {
-            addMessage('assistant', '工具调用轮数已达上限（' + maxRounds + '），停止。请检查结果。', true);
+            addMessage('assistant', '已到步数上限（' + maxRounds + '）仍未完成。当前进展见上方记录，可点「重试」继续。', true);
+            // 到上限也算一次收尾：如有改动，标出未验证
+            if (taskState && taskState.files.length && !taskState.verified) {
+              addResultCard([{ text: '⚠ 有文件改动但未通过自测（达到步数上限）', bad: true }], true);
+            }
             return;
           }
           continue; // 回到流式，让模型看到工具结果后继续
@@ -1036,7 +1230,11 @@
         saveHistory();
 
         const out = await landReply(reply);
-        if (!out.errs.length) return; // 全部通过
+        if (!out.errs.length) {
+          // 任务模式下补一张统一的完成卡（含自测结论），与工具模式口径一致
+          if (useTask) finishTask('DONE:已完成');
+          return; // 全部通过
+        }
         if (round >= MAX_FIX_ROUNDS) {
           addMessage('assistant', '已修正 ' + MAX_FIX_ROUNDS + ' 轮仍有错误，停止自动重试。请手动检查上面列出的问题。', true);
           return;

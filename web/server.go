@@ -168,6 +168,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/jsapp/run", s.handleJSAppRun)
 	// 工作区的文件增删改（只允许本机；删除是挪进回收站，不是真删）
 	mux.HandleFunc("/api/jsapp/new", s.handleJSAppNew)
+	// 静态页面截图（AI 视觉验收用；只本机、只 wwwroot/*.html）
+	mux.HandleFunc("/api/jsapp/shot", s.handleJSAppShot)
 	mux.HandleFunc("/api/jsapp/rename", s.handleJSAppRename)
 	mux.HandleFunc("/api/jsapp/delete", s.handleJSAppDelete)
 	mux.HandleFunc("/api/jsapp/trash", s.handleJSAppTrash)

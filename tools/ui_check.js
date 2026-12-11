@@ -2189,7 +2189,7 @@ class CDP {
 ;
 
     /* 左上角的「导航」（☰ 侧栏开关、库 ▾ 管理）只在工作台出现：只有那一页有侧栏，
-       也只有那一页「当前库」是个真上下文。品牌（图标 + GoDB）在任何一页都在。 */
+       也只有那一页「当前库」是个真上下文。品牌（图标 + SmartDev）在任何一页都在。 */
     const navProbe = () => cdp.eval(`(() => {
       const d = id => { const el = document.getElementById(id); return el ? getComputedStyle(el).display : '-'; };
       const pick = document.querySelector('.db-pick');
@@ -2212,11 +2212,11 @@ class CDP {
     const navWork = await navProbe();
     check('总览：左上角只留品牌（☰ 与库选择收起，品牌本身不变）',
       navHome.view === 'overview' && navHome.side === 'none' && navHome.db === 'none'
-      && navHome.brand !== 'none' && navHome.word === 'GoDB' && navHome.logo && navHome.brandW > 0,
+      && navHome.brand !== 'none' && navHome.word === 'SmartDev' && navHome.logo && navHome.brandW > 0,
       `view=${navHome.view} · ☰ ${navHome.side} · 库 ${navHome.db} · 品牌 ${navHome.word} ${navHome.brandW}px`);
     check('工作台：☰ 与库选择回来，品牌宽度一字未变',
       navWork.view === 'work' && navWork.side !== 'none' && navWork.db !== 'none'
-      && navWork.word === 'GoDB' && navWork.logo && navWork.brandW === navHome.brandW,
+      && navWork.word === 'SmartDev' && navWork.logo && navWork.brandW === navHome.brandW,
       `view=${navWork.view} · ☰ ${navWork.side} · 库 ${navWork.db} · 品牌宽 ${navWork.brandW}/${navHome.brandW}`);
 
     // 2) 设置面板
@@ -2282,7 +2282,7 @@ class CDP {
     check('空闲状态不占顶栏（药丸隐藏，靠圆点表达）', setUi.idlePillHidden,
       setUi.idlePillHidden ? '药丸已隐藏' : '药丸仍显示');
     check('监控圆点够大且有 hover 文字', setUi.dotSize >= 10 && setUi.dotTip.length > 0,
-      setUi.dotSize + 'px / ' + setUi.dotTip)    // 字标：GoDB，「DB」用主色 —— 顶栏里唯一一处有颜色的文字，不许再叠渐变/阴影
+      setUi.dotSize + 'px / ' + setUi.dotTip)    // 字标：SmartDev，「Dev」用主色 —— 顶栏里唯一一处有颜色的文字，不许再叠渐变/阴影
     const brand = await cdp.eval(`(() => {
       const w = document.querySelector('.wordmark');
       const span = w && w.querySelector('span');
@@ -2300,10 +2300,10 @@ class CDP {
         title: document.title,
       };
     })()`);
-    check('品牌字标 GoDB：DB 用主色、无渐变/文字阴影',
-      brand.text === 'GoDB' && brand.dbColor === brand.accent &&
-        brand.shadow === 'none' && brand.bgImage === 'none' && /^GoDB/.test(brand.title),
-      `${brand.text} · DB 色 ${brand.dbColor} · title ${brand.title}`);
+    check('品牌字标 SmartDev：Dev 用主色、无渐变/文字阴影',
+      brand.text === 'SmartDev' && brand.dbColor === brand.accent &&
+        brand.shadow === 'none' && brand.bgImage === 'none' && /^SmartDev/.test(brand.title),
+      `${brand.text} · Dev 色 ${brand.dbColor} · title ${brand.title}`);
 
     /* 品牌区（logo + 字标）也是「回首页」的入口 —— 用户的直觉就是点左上角那个名字。
        它是个 role=button 的 div（里装着 h1，换成 <button> 是非法嵌套），所以
@@ -2361,7 +2361,7 @@ class CDP {
       if (setWasOpen) { document.getElementById('btnSettings').click(); await wait(); await wait(); }
       return out;
     })()`);
-    check('点左上角 logo / GoDB 字标回首页（总览；鼠标和 Enter 都行）',
+    check('点左上角 logo / SmartDev 字标回首页（总览；鼠标和 Enter 都行）',
       brandHome.opened && brandHome.afterClick.hidden && brandHome.afterClick.mon === false &&
         brandHome.afterClick.home === true && brandHome.afterClick.homeHidden === false &&
         brandHome.afterClick.view === 'overview' &&
@@ -2445,7 +2445,7 @@ class CDP {
     check('设置页有字号控件', setUi.fsBtns === 2 && setUi.fsValues === 1 && /%$/.test(setUi.fsText), setUi.fsText);
     check('设置页有载入示例数据 / 清空当前库',
       setUi.hasSample && setUi.hasReset);
-    // 五组 Tab：连接 / 安全 / 性能 / 外观 / 数据。旧版是一条长列滚两屏，找一项得翻半天。
+    // 六组 Tab：连接 / 安全 / 性能 / AI / 外观 / 数据。旧版是一条长列滚两屏，找一项得翻半天。
     const setTabs = await cdp.eval(`(() => {
       const tabs = [...document.querySelectorAll('.set-tab')];
       return {
@@ -2456,8 +2456,8 @@ class CDP {
     })()`);
     /* 站点不再是一组全局配置：它是 JS 应用这个子系统的组成部分，
        新增 / 端口 / 库白名单都在 JS 应用页里管，设置页只留真正全局的几项。 */
-    check('设置页分成五组：连接/安全/性能/外观/数据（站点已归到 JS 应用）',
-      setTabs.names.join('/') === '连接/安全/性能/外观/数据', setTabs.names.join('/'));
+    check('设置页分成六组：连接/安全/性能/AI/外观/数据（站点已归到 JS 应用）',
+      setTabs.names.join('/') === '连接/安全/性能/AI/外观/数据', setTabs.names.join('/'));
     check('设置页默认停在「连接」，一屏只显示一组',
       setTabs.active === '连接' && setTabs.panes.join() === 'conn', setTabs.active + ' / ' + setTabs.panes.join());
 
@@ -7728,6 +7728,55 @@ class CDP {
     await sleep(400);
     check('带 #console 的地址直接进编辑器（不先显示总览）',
       await cdp.eval(`document.getElementById('homePanel').classList.contains('hidden')`));
+
+    // 历史净化：刷新的最大坑是"孤立 tool 消息"发给后端 → 400。这里用合成消息
+    // 验证三种情形：完整工具对原样保留、孤立 tool 丢弃、半对降级成纯文本。
+    const san = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.sanitizeForAPI;
+      if (typeof f !== 'function') return null;
+      const pair = [
+        { role: 'user', content: '做个页面' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'write_file', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'c1', content: '已新建 a.html' },
+      ];
+      return {
+        pair: f(pair),
+        orphan: f([{ role: 'user', content: 'x' }, { role: 'tool', content: '孤立结果' }]),
+        half: f([
+          { role: 'assistant', content: '我要调用工具', tool_calls: [{ id: 'c2' }] },
+          { role: 'user', content: '下一句' },
+        ]),
+      };
+    })()`);
+    check('AI 历史净化：完整工具对原样带回、孤立 tool 丢弃、半对降级不漏 tool_call_id',
+      !!san
+      && san.pair.length === 3 && san.pair[1].tool_calls && san.pair[2].role === 'tool'
+      && san.orphan.length === 1 && san.orphan[0].role === 'user'
+      && san.half.length === 2 && !san.half[0].tool_calls && san.half[0].content === '我要调用工具',
+      san ? JSON.stringify(san) : 'sanitizeForAPI 未暴露');
+
+    // 成本估算：硬编码别家单价，换模型后金额必错。默认只报 tokens；填了按填的估并标注。
+    const cost = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.usageLine;
+      if (typeof f !== 'function') return null;
+      const keys = ['jsw.aiPriceIn', 'jsw.aiPriceOut'];
+      const backup = keys.map(k => localStorage.getItem(k));
+      try {
+        keys.forEach(k => localStorage.removeItem(k));
+        const plain = f('中文输入', '中文输出');
+        localStorage.setItem(keys[0], '2');
+        localStorage.setItem(keys[1], '8');
+        const priced = f('中文输入', '中文输出');
+        return { plain, priced };
+      } finally {
+        keys.forEach((k, i) => backup[i] === null
+          ? localStorage.removeItem(k) : localStorage.setItem(k, backup[i]));
+      }
+    })()`);
+    check('AI 成本估算：无单价只报 tokens，填了按其标注、不硬编码别家模型',
+      !!cost && /未设单价/.test(cost.plain) && !/¥/.test(cost.plain)
+        && /¥/.test(cost.priced) && /¥2\/8/.test(cost.priced),
+      cost ? JSON.stringify(cost) : 'usageLine 未暴露');
 
     const bad = results.filter(r => !r.ok);
     console.log(`\n${results.length - bad.length}/${results.length} 通过`);

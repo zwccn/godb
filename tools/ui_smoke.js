@@ -408,8 +408,8 @@ async function segSettings(cdp) {
     tabs: [...document.querySelectorAll('.set-tab')].map(t => t.textContent.trim()),
     panes: document.querySelectorAll('.set-pane').length,
   }))()`);
-  check('设置：五组页签（连接/安全/性能/外观/数据）',
-    d.tabs.join('/') === '连接/安全/性能/外观/数据', d.tabs.join('/'));
+  check('设置：六组页签（连接/安全/性能/AI/外观/数据）',
+    d.tabs.join('/') === '连接/安全/性能/AI/外观/数据', d.tabs.join('/'));
   check('设置：站点页签已移出', !d.tabs.includes('站点'));
 }
 

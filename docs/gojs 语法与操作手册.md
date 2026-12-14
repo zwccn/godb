@@ -1498,6 +1498,18 @@ web/default/wwwroot/img/logo.png →  /wwwroot/img/logo.png
 web/default/wwwroot/video/a.mp4  →  /wwwroot/video/a.mp4
 ```
 
+**副站点的简写地址**：副站点没有控制台（根 `/` 不是单页应用），所以静态文件
+可以直接挂在站点根上，地址省掉 `/wwwroot`：
+
+```
+web/test/wwwroot/recursive.html  →  /recursive.html   （也可 /wwwroot/recursive.html）
+web/test/wwwroot/css/app.css     →  /css/app.css
+```
+
+两种写法指向同一份文件、同一套规则（类型/Range/缓存/越界 403 全都一样）；
+`/wwwroot/*` 保留是为了兼容老地址。**主站点不支持简写** —— 它的 `/` 是控制台，
+给了静态就会把控制台路由顶掉；主站点只能用 `/wwwroot/*`。
+
 | 行为 | 说明 |
 |---|---|
 | 目录 | 访问目录只找 `index.html`，**不列目录**（不把"这里有什么文件"告诉所有人） |

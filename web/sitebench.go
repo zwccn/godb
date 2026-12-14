@@ -124,17 +124,25 @@ func (r *siteBenchRunner) status() *siteBenchState {
 }
 
 // siteBenchPathOK 判断路径是否是允许压测的本站相对路径。
-// /app、/wwwroot、站点根 "/" 都允许；其它前缀是控制台/管理接口，不压。
+//
+// 放行：/app/*（脚本）、/wwwroot/*（老静态地址）、站点根 "/"，以及副站点的
+// 根静态路径（如 /recursive.html → wwwroot/recursive.html，见 handleSiteRoot）。
+// 拦住：控制台/登录接口（/api、/login、/logout）—— 这些压了也没意义，而且
+// 副站点对它们是 404，只会污染统计。
 func siteBenchPathOK(p string) bool {
 	if p == "" || !strings.HasPrefix(p, "/") {
 		return false
 	}
 	if strings.HasPrefix(p, "//") || strings.Contains(p, "://") ||
-		strings.ContainsAny(p, "\\\r\n\t ") || strings.Contains(p, "..") {
+		strings.ContainsAny(p, "\\\x00\r\n\t ") || strings.Contains(p, "..") {
 		return false
 	}
-	return p == "/" || p == "/app" || p == "/wwwroot" ||
-		strings.HasPrefix(p, "/app/") || strings.HasPrefix(p, "/wwwroot/")
+	for _, reserved := range []string{"/api", "/login", "/logout"} {
+		if p == reserved || strings.HasPrefix(p, reserved+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 // validateSiteBench 校验入参，返回拼好的 baseURL（不带路径）。
@@ -189,7 +197,7 @@ func (s *Server) validateSiteBench(cfg *siteBenchCfg) (string, error) {
 
 	p := strings.TrimSpace(cfg.Path)
 	if !siteBenchPathOK(p) {
-		return "", fmt.Errorf("path 只能是以 / 开头的本站路径（如 /app/index、/wwwroot/index.html），不接受完整网址或 ..")
+		return "", fmt.Errorf("path 只能是以 / 开头的本站路径（如 /app/index、/index.html），不接受完整网址或 ..")
 	}
 
 	conc := cfg.Concurrency

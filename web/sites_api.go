@@ -1,7 +1,9 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"godb/config"
 	"godb/gojs"
@@ -91,6 +94,10 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet {
+		if strings.EqualFold(r.URL.Query().Get("action"), "export") {
+			s.handleSitesExport(w, r)
+			return
+		}
 		s.writeSiteList(w)
 		return
 	}
@@ -98,14 +105,14 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	// POST：启动 / 停止
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	action := strings.TrimSpace(r.URL.Query().Get("action"))
-	if name == "" {
+	if name == "" && action != "import" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 name 参数"})
 		return
 	}
 	conf := s.Config.Get()
 	site, ok := conf.SiteByName(name)
-	// create 要的是「还不存在的站点」，所以不能在这被 404 挡掉
-	if !ok && action != "create" {
+	// create 要的是「还不存在的站点」，import 不带 name，都不能在这被 404 挡掉
+	if !ok && action != "create" && action != "import" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有站点 " + name})
 		return
 	}
@@ -200,7 +207,26 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		if s.Net != nil {
 			_ = s.Net.Apply(next.Network)
 		}
-		s.writeSiteList(w)
+		// cleanFiles=1：把站点目录整体挪进回收站（可恢复），不硬删。
+		// 只在显式勾选时做；失败不回滚配置（站点已从配置移除，目录留给用户手动处理）。
+		trashed := ""
+		if r.URL.Query().Get("cleanFiles") == "1" {
+			if p, err := s.trashSiteDir(site); err != nil {
+				log.Printf("清理站点 %s 目录失败: %v", site.Name, err)
+			} else {
+				trashed = p
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok": true, "deleted": site.Name,
+			"trashed": trashed,
+			"hint": func() string {
+				if trashed != "" {
+					return "站点已删除，内容移入回收站：" + trashed
+				}
+				return "站点已删除，内容目录保留（未清理）"
+			}(),
+		})
 		return
 	}
 
@@ -461,6 +487,127 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// changemain：把一个副站点提升为主站（控制台载体），原主站降级为普通站点。
+	// 主站的端口/监听范围由 network 派生，所以要把 network 同步成目标站点的端口与 remote；
+	// 同时交换两站的 hosts —— 否则降级站若留着 localhost/127.0.0.1 这类域名，
+	// 会在新控制台端口上被 Host 分发劫持，导致新控制台打不开（hostRouteTable 命中降级站）。
+	if action == "changemain" {
+		if strings.EqualFold(site.Name, conf.MainSite) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "它已经是主站点了"})
+			return
+		}
+		oldMain, hadMain := conf.SiteByName(conf.MainSite)
+		if !hadMain {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "当前主站点配置缺失，无法切换"})
+			return
+		}
+		next := conf
+		next.Sites = append([]config.Site(nil), conf.Sites...)
+		next.MainSite = site.Name
+		next.Network.HTTPPort = site.Port
+		next.Network.HTTPRemote = site.Remote
+		// 通用域名跟着控制台走；降级站拿走目标站原来的域名（通常是空的）。
+		for i := range next.Sites {
+			st := &next.Sites[i]
+			switch {
+			case strings.EqualFold(st.Name, site.Name):
+				st.Hosts = append([]string(nil), oldMain.Hosts...)
+			case strings.EqualFold(st.Name, conf.MainSite):
+				st.Hosts = append([]string(nil), site.Hosts...)
+			}
+		}
+		next.Normalize()
+		if err := next.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		saved, err := s.Config.Save(next)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.Net != nil {
+			if err := s.Net.Apply(saved.Network); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error": "主站点已切换，但监听没起来：" + err.Error(),
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok": true, "mainSite": saved.MainSite, "port": saved.Network.HTTPPort,
+			"hint": "主站点已切换，页面将跳到新控制台地址；若站点启用了 HTTPS，请重新签发证书以匹配新域名。",
+		})
+		return
+	}
+
+	// clone：复制一个站点（配置 + 内容目录 + db.js），新站点用默认布局与建议端口。
+	// 不复制 hosts/HTTPS —— 证书和域名分流是逐站点的，复制过去必然冲突。
+	if action == "clone" {
+		to := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("to")))
+		if to == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 to 参数（新站点名）"})
+			return
+		}
+		if _, exists := conf.SiteByName(to); exists {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "已经有站点 " + to + " 了"})
+			return
+		}
+		port, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
+		if err != nil || port < 1 || port > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "端口要在 1~65535 之间"})
+			return
+		}
+		if err := checkPortFree(port, 0, false); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		next := conf
+		next.Sites = append([]config.Site(nil), conf.Sites...)
+		next.Sites = append(next.Sites, config.Site{
+			Name: to, Port: port, // Dir 留空 = 默认布局，避免与原站点共用目录
+		})
+		next.Normalize()
+		if err := next.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		saved, err := s.Config.Save(next)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		// 复制内容：源目录 → 新站点默认目录。db.js 在里面，一起复制过去。
+		src := site.Root(s.dataRoot())
+		dst := config.SiteRoot(s.dataRoot(), to)
+		if src != dst {
+			if st, e := os.Stat(src); e == nil && st.IsDir() {
+				if e := copyDir(src, dst); e != nil {
+					log.Printf("克隆站点 %s → %s 目录复制失败: %v", site.Name, to, e)
+				}
+			}
+		}
+		if s.Net != nil {
+			if err := s.Net.Apply(saved.Network); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error": "站点已克隆但监听没起来：" + err.Error(),
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok": true, "cloned": site.Name, "to": to, "port": port,
+			"hint": "站点已从 " + site.Name + " 克隆到 " + to + "（域名与 HTTPS 未复制，需单独配置）",
+		})
+		return
+	}
+
+	// import：批量导入站点配置（只导配置，不导脚本文件）。重名跳过。
+	if action == "import" {
+		s.handleSitesImport(w, r)
+		return
+	}
+
 	switch action {
 	case "start":
 		if err := s.Net.StartSite(site.Name); err != nil {
@@ -681,4 +828,221 @@ func (s *Server) countSiteScripts(name string) int {
 		return nil
 	})
 	return n
+}
+
+// trashSiteDir 把站点内容目录整体挪进回收站，返回相对数据目录的可读路径。
+// 只处理默认布局（web/<name>）：自定义目录可能在数据目录任意位置，整体挪走
+// 风险太大，那种情况宁可不动，让用户在文件管理器里自己处理。
+func (s *Server) trashSiteDir(st config.Site) (string, error) {
+	root := s.siteRootOf(st.Name)
+	if root == "" {
+		return "", fmt.Errorf("数据目录未配置")
+	}
+	if strings.TrimSpace(st.Dir) != "" {
+		return "", fmt.Errorf("自定义内容目录不自动清理，请手动删除")
+	}
+	stt, err := os.Stat(root)
+	if err != nil || !stt.IsDir() {
+		return "", fmt.Errorf("站点目录不存在：%s", root)
+	}
+	dataRoot := s.dataRoot()
+	base := filepath.Join(dataRoot, ".jsapp-trash", st.Name)
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return "", err
+	}
+	stamp := time.Now().Format("20060102-150405")
+	dst := filepath.Join(base, stamp)
+	// 同秒重复删同名站点时加后缀，避免覆盖上一次的回收副本
+	for i := 2; ; i++ {
+		if _, e := os.Stat(dst); e != nil {
+			break
+		}
+		dst = filepath.Join(base, stamp+"-"+strconv.Itoa(i))
+	}
+	if err := os.Rename(root, dst); err != nil {
+		// 跨盘或占用时 Rename 会失败，退回复制+删除
+		if e := copyDir(root, dst); e != nil {
+			return "", e
+		}
+		if e := os.RemoveAll(root); e != nil {
+			return "", e
+		}
+	}
+	rel, _ := filepath.Rel(dataRoot, dst)
+	return filepath.ToSlash(rel), nil
+}
+
+// siteExport 是导出的一行：只含可跨机搬运的配置。
+// 不含证书私钥（安全）、不含脚本内容（那是用户数据，跨机复制走文件而不是 API）。
+type siteExport struct {
+	Name       string   `json:"name"`
+	Port       int      `json:"port"`
+	Remote     bool     `json:"remote"`
+	Enabled    bool     `json:"enabled"`
+	Hosts      []string `json:"hosts,omitempty"`
+	AllowDBs   []string `json:"allowDbs,omitempty"`
+	DefaultDB  string   `json:"defaultDB,omitempty"`
+	HTTPSPort  int      `json:"httpsPort,omitempty"`
+	CertSource string   `json:"certSource,omitempty"`
+	ForceHTTPS bool     `json:"forceHttps,omitempty"`
+	Main       bool     `json:"main,omitempty"`
+}
+
+// handleSitesExport 导出所有站点的配置（GET /api/sites?action=export）。
+// 本机限定 —— 配置里含监听地址与域名，不该被远程拉走。
+func (s *Server) handleSitesExport(w http.ResponseWriter, r *http.Request) {
+	if !isLocalRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "站点配置导出只允许本机操作"})
+		return
+	}
+	if s.Config == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "这个实例没有配置文件"})
+		return
+	}
+	conf := s.Config.Get()
+	out := make([]siteExport, 0, len(conf.Sites))
+	for _, st := range conf.Sites {
+		dbs, defDB := s.siteDBView(st)
+		out = append(out, siteExport{
+			Name: st.Name, Port: st.Port, Remote: st.Remote, Enabled: st.EnabledOn(),
+			Hosts: append([]string(nil), st.Hosts...), AllowDBs: dbs, DefaultDB: defDB,
+			HTTPSPort: st.HTTPSPort, CertSource: st.CertSource, ForceHTTPS: st.ForceHTTPS,
+			Main: strings.EqualFold(st.Name, conf.MainSite),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"version": 1, "mainSite": conf.MainSite, "sites": out,
+		"note": "只含站点配置，不含脚本与证书私钥；导入时按站点名去重、端口冲突的站点会跳过。",
+	})
+}
+
+// handleSitesImport 批量导入站点配置（POST /api/sites?action=import）。
+// 只导配置不导文件；重名跳过、端口冲突跳过，返回逐条结果。主站点的端口/remote
+// 由 network 派生，导入时跳过它的这两项，避免把控制台端口改掉。
+func (s *Server) handleSitesImport(w http.ResponseWriter, r *http.Request) {
+	if !isLocalRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "站点配置导入只允许本机操作"})
+		return
+	}
+	if s.Config == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "这个实例没有配置文件"})
+		return
+	}
+	var req struct {
+		Sites []siteExport `json:"sites"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "导入数据格式错误：" + err.Error()})
+		return
+	}
+	conf := s.Config.Get()
+	next := conf
+	next.Sites = append([]config.Site(nil), conf.Sites...)
+	type result struct {
+		Name   string `json:"name"`
+		Status string `json:"status"` // added / skipped
+		Why    string `json:"why,omitempty"`
+	}
+	results := make([]result, 0, len(req.Sites))
+	for _, in := range req.Sites {
+		name := strings.ToLower(strings.TrimSpace(in.Name))
+		if name == "" {
+			results = append(results, result{in.Name, "skipped", "站点名为空"})
+			continue
+		}
+		if _, exists := next.SiteByName(name); exists {
+			results = append(results, result{name, "skipped", "站点已存在"})
+			continue
+		}
+		if in.Port < 1 || in.Port > 65535 {
+			results = append(results, result{name, "skipped", "端口非法"})
+			continue
+		}
+		if err := checkPortFree(in.Port, 0, false); err != nil {
+			results = append(results, result{name, "skipped", "端口不可用"})
+			continue
+		}
+		hosts := make([]string, 0, len(in.Hosts))
+		for _, h := range in.Hosts {
+			if h = strings.TrimSpace(strings.ToLower(h)); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+		st := config.Site{
+			Name: name, Port: in.Port, Remote: in.Remote,
+			Hosts: hosts, HTTPSPort: in.HTTPSPort, CertSource: in.CertSource, ForceHTTPS: in.ForceHTTPS,
+		}
+		if in.Enabled {
+			on := true
+			st.Enabled = &on
+		}
+		next.Sites = append(next.Sites, st)
+		// 试探校验：加了这条之后若整份配置非法，回滚这一条并记原因。
+		probe := next
+		probe.Sites = append([]config.Site(nil), next.Sites...)
+		probe.Normalize()
+		if err := probe.Validate(); err != nil {
+			next.Sites = next.Sites[:len(next.Sites)-1]
+			results = append(results, result{name, "skipped", err.Error()})
+			continue
+		}
+		// db.js：在站点目录建好之前先记下，ensureSiteDirs 会铺默认文件，随后覆盖。
+		results = append(results, result{name, "added", ""})
+	}
+	next.Normalize()
+	saved, err := s.Config.Save(next)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "保存失败：" + err.Error()})
+		return
+	}
+	for _, in := range req.Sites {
+		name := strings.ToLower(strings.TrimSpace(in.Name))
+		for _, r := range results {
+			if r.Name == name && r.Status == "added" {
+				root := config.SiteRoot(s.dataRoot(), name)
+				if err := s.ensureSiteDirs(name); err == nil {
+					_ = config.SaveSiteDB(root, config.SiteDBCfg{AllowDBs: in.AllowDBs, DefaultDB: in.DefaultDB})
+				}
+				break
+			}
+		}
+	}
+	if s.Net != nil {
+		if err := s.Net.Apply(saved.Network); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error": "站点已导入，但监听没起来：" + err.Error(),
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok": true, "results": results,
+		"hint": "配置已导入；脚本文件与证书需单独复制/签发。",
+	})
+}
+
+// copyDir 递归复制目录（trashSiteDir 的跨盘兜底）。保留文件权限位。
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, e := filepath.Rel(src, p)
+		if e != nil {
+			return e
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		b, e := os.ReadFile(p)
+		if e != nil {
+			return e
+		}
+		info, e := d.Info()
+		if e != nil {
+			return e
+		}
+		return os.WriteFile(target, b, info.Mode().Perm())
+	})
 }

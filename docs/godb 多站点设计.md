@@ -105,9 +105,31 @@ db.name;                                   // 当前库名
 | 站点类型 | 挂载 |
 |---|---|
 | 主站点（`mainSite`） | 全部：控制台 SPA、`/api/*`、`/app/*`、`/wwwroot/*`、`/` |
-| 其它站点 | 只有 `/app/*`、`/wwwroot/*`、`/`（该站点 wwwroot 里的 index.html；没有就 404） |
+| 其它站点 | `/app/*`、`/wwwroot/*`，且 `/` 兜底到静态：任意路径按 `wwwroot/<路径>` 解析（简写地址 `/recursive.html`）；首页没有 index.html 就 404 |
+
+副站点的静态可以用简写 `/xxx.html`（等价 `/wwwroot/xxx.html`，两种都指向
+`wwwroot/xxx.html`、同一套静态规则）；主站点的 `/` 是控制台 SPA，不支持简写，
+只能用 `/wwwroot/*`。
 
 非主站点访问 `/api/*` → **404**（不是 403）：不暴露“这里本来有个控制台”。
+根兜底不会绕过这条 —— `handleSiteRoot` 先挡 `/api` 再走静态。
+
+## 三·补、站点管理操作（控制台工坊）
+
+站点管理只在主站点的工坊里（`Web 站点`），后端都在 `web/sites_api.go`，仅本机、只对主站开放：
+
+| action | 作用 | 关键点 |
+|---|---|---|
+| `create` / `delete` | 增删站点 | delete 默认只删配置保目录；加 `cleanFiles=1` 才把 `web/<名>/` 移入 `.jsapp-trash/<名>/<时间戳>/`（可恢复，自定义目录不自动清） |
+| `rename` | 改名 | 默认布局连目录和回收站一起搬；自定义目录不搬 |
+| `set` | 改端口/远程/启用/HTTPS/域名/库白名单 | 一次只动一组字段；主站端口跟「连接」页走，不在这里改 |
+| `start` / `stop` | 临时启停（只本次进程） | 主站不能停；与持久化的 `enabled` 分开 |
+| `changemain` | 把副站提升为主站 | 控制台随之迁移：`network.httpPort` 跟随新主站端口、两站 hosts 对调（防降级站域名在新控制台端口劫持 Host 分发）；前端跳到新端口。切换后 HTTPS 证书要重签以匹配新域名 |
+| `clone` | 克隆站点 | 复制配置 + 内容目录 + db.js，新站用默认布局与指定端口；不复制域名/HTTPS（避免冲突） |
+| `export` / `import` | 站点配置整体导出/导入 | 只搬配置（端口/hosts/库白名单/HTTPS 开关），**不含脚本与证书私钥**；导入按名去重、端口冲突跳过，逐条回报 |
+
+主站切换要触发监听层重绑：`netsrv.siteSig` 把「是否主站」计入指纹，否则地址/证书没变时
+`Apply` 会误判"无需重绑"，两端口的 handler 角色（控制台 vs 纯站点）不会互换。
 
 ## 四、库绑定
 
@@ -158,7 +180,7 @@ db.name;                                   // 当前库名
 |---|---|
 | 配置 | 老配置无 `sites` → 派生单站点；端口重复/等于 pgPort → 拒绝；老 `dbs`/`defaultDB` 迁进 `db.js` 后从 JSON 清掉；`db.js` 里 `defaultDB` 越界 → 拒绝且 fail-closed |
 | 迁移 | 老布局 `web/index.js` + `wwwroot/` → 自动进 `web/default/`；再启动一次不重复搬 |
-| 路由 | 主站点 `/api/config` 200；副站点 `/api/config` **404**；副站点 `/app/x`、`/wwwroot/a.png` 正常 |
+| 路由 | 主站点 `/api/config` 200；副站点 `/api/config` **404**；副站点 `/app/x`、`/wwwroot/a.png` 正常；副站点 `/a.png` = `/wwwroot/a.png`（简写） |
 | 隔离 | 两个站点各有 `api/x.js`，返回各自内容；静态各取各自 `wwwroot` |
 | 库 | 副站点 `?db=blog` 200；`?db=shop` 400；cookie 切库在副站点无效 |
 | 监听 | 两站点各起一个端口；B 端口被占时 A 仍可用，`State()` 里 B 标记失败 |

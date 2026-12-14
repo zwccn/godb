@@ -430,13 +430,15 @@ function renderJSAppNav(d, sites) {
 }
 
 // suggestSitePort 给新站点的建议端口：现有最大端口 + 1（不碰用户已填的值）。
-// 站点端口按 18001 起逐个往上加，这里只负责"接着往下排"，用户随时可改。
+// 基准取实际站点的最大端口，不写死 18000 —— 老配置端口都小于它时会平白跳号。
+// 只有完全没有站点时才用 18000 兜底。用户随时可改。
 function suggestSitePort(sites) {
-  let max = 18000;
+  let max = 0;
   for (const s of (sites || [])) {
     const p = parseInt(s.port, 10);
     if (p > max && p < 65535) max = p;
   }
+  if (max === 0) max = 18000; // 空站点表：给个 sane 的起点
   return max + 1;
 }
 
@@ -501,8 +503,8 @@ function openSiteAddModal() {
 }
 
 /* ---- 右侧：站点主页（IIS 那种「点站点 → 出来一堆功能」） ----
-   端口可以直接改（走 /api/sites?action=set，只动这一个字段）；
-   SSL 目前只有 PG 协议支持，HTTP 站点还没有 —— 这里如实写出来，不做假开关。 */
+   端口、HTTPS、域名、库白名单都能在这里改（走 /api/sites?action=set，一次只动一组字段）。
+   HTTPS 是站点独立端口 + 独立证书（系统根证书签发或自有证书），跟 PG 的 SSL 是两套。 */
 /* renderScriptsFor 是站点主页的主体：进来一个站点，最该看见的是
    「有哪些接口、怎么调」，而不是端口和 SSL 那些一年改一次的东西。
    当前站点直接用已加载的数据；别的站点要单独拉一次（?site=）。 */
@@ -655,6 +657,53 @@ function jsaSiteCard(site) {
   return card;
 }
 
+// exportSitesConfig 把站点配置导出成 JSON 文件下载。只含配置，不含脚本/证书私钥。
+async function exportSitesConfig() {
+  try {
+    const res = await fetch('/api/sites?action=export');
+    const data = await res.json();
+    if (data.error) { toast(data.error, true); return; }
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'godb-sites-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(a.href);
+    toast('站点配置已导出（' + (data.sites || []).length + ' 个站点）');
+  } catch (e) { toast('导出失败：' + e.message, true); }
+}
+
+// importSitesConfig 选一个 JSON 文件导入站点配置。重名/端口冲突由后端跳过并回报。
+function importSitesConfig() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.addEventListener('change', async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    let payload;
+    try {
+      payload = JSON.parse(await f.text());
+    } catch (e) { toast('不是合法的 JSON：' + e.message, true); return; }
+    if (!payload || !Array.isArray(payload.sites)) { toast('缺少 sites 数组（请用导出的文件）', true); return; }
+    if (!window.confirm('从 ' + f.name + ' 导入 ' + payload.sites.length + ' 个站点配置？\n\n'
+      + '· 重名或端口冲突的会跳过，不影响现有站点\n'
+      + '· 只导配置，脚本与证书要单独复制/签发')) return;
+    try {
+      const res = await fetch('/api/sites?action=import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sites: payload.sites }),
+      });
+      const dd = await res.json().catch(() => ({}));
+      if (dd.error) { toast(dd.error, true); return; }
+      const added = (dd.results || []).filter((x) => x.status === 'added').length;
+      const skipped = (dd.results || []).length - added;
+      toast('导入完成：新增 ' + added + ' 个，跳过 ' + skipped + ' 个');
+      await jsaReloadSites();
+    } catch (e) { toast('导入失败：' + e.message, true); }
+  });
+  inp.click();
+}
+
 /* renderSitesOverview 是「站点管理」自己的主页：所有站点一张表。
    运行统计（调用 / 错误 / 趋势）是全进程合计、跨所有站点的，放它下面才说得通；
    放在某个站点页里，看的人会以为那是这个站点的数字。 */
@@ -693,6 +742,19 @@ function renderSitesOverview(body) {
   clear.title = '清空运行统计（不影响脚本）';
   clear.addEventListener('click', () => resetJsStats());
   hd.appendChild(clear);
+
+  // 站点配置导出/导入：只搬配置，不搬脚本与证书私钥。
+  const exp = el('button', 'btn btn-sm', '导出配置');
+  exp.type = 'button';
+  exp.title = '把所有站点的配置导出成 JSON（不含脚本和证书私钥）';
+  exp.addEventListener('click', exportSitesConfig);
+  hd.appendChild(exp);
+
+  const imp = el('button', 'btn btn-sm', '导入配置');
+  imp.type = 'button';
+  imp.title = '从 JSON 导入站点配置；重名与端口冲突的站点会跳过';
+  imp.addEventListener('click', importSitesConfig);
+  hd.appendChild(imp);
 
   wrap.appendChild(hd);
 
@@ -983,6 +1045,48 @@ function renderSiteHome(body, d) {
       } catch (e) { toast('改名失败：' + e.message, true); ren.disabled = false; }
     });
     ops.appendChild(ren);
+
+    const toMain = el('button', 'btn btn-sm', '设为主站');
+    toMain.type = 'button';
+    toMain.title = '把这个站点设为控制台载体；原主站降为普通站点。页面会跳到新控制台端口';
+    toMain.addEventListener('click', async () => {
+      if (!window.confirm('把站点 ' + cur.name + ' 设为主站？\n\n'
+        + '· 控制台会移到端口 ' + cur.port + '，当前页面随后跳过去\n'
+        + '· 原主站降为普通站点，域名配置会对调\n'
+        + '· 若两边开了 HTTPS，证书要重新签发以匹配新域名')) return;
+      toMain.disabled = true;
+      try {
+        const res = await fetch('/api/sites?action=changemain&name=' + encodeURIComponent(cur.name),
+          { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); toMain.disabled = false; return; }
+        toast('主站点已切换到 ' + cur.name + '，正在跳转…');
+        // 换端口 = 换会话与当前库，用整页跳转重新建立上下文（不是 SPA 内部刷新）。
+        const proto = location.protocol || 'http:';
+        window.location.href = proto + '//' + location.hostname + ':' + dd.port + '/';
+      } catch (e) { toast('切换失败：' + e.message, true); toMain.disabled = false; }
+    });
+    ops.appendChild(toMain);
+
+    const clone = el('button', 'btn btn-sm', '克隆');
+    clone.type = 'button';
+    clone.title = '复制这个站点的配置和内容目录，建一个新站点';
+    clone.addEventListener('click', async () => {
+      const to = window.prompt('新站点名（小写字母 / 数字 / 下划线）', cur.name + '_copy');
+      if (!to) return;
+      const port = window.prompt('新端口', String(suggestSitePort(jsaSites)));
+      if (!port) return;
+      clone.disabled = true;
+      try {
+        const res = await fetch('/api/sites?action=clone&name=' + encodeURIComponent(cur.name)
+          + '&to=' + encodeURIComponent(to) + '&port=' + encodeURIComponent(port), { method: 'POST' });
+        const dd = await res.json().catch(() => ({}));
+        if (dd.error) { toast(dd.error, true); clone.disabled = false; return; }
+        toast(dd.hint || ('已克隆到 ' + to));
+        await jsaReloadSites();
+      } catch (e) { toast('克隆失败：' + e.message, true); clone.disabled = false; }
+    });
+    ops.appendChild(clone);
   }
 
   if (cur.running && String(cur.port) !== String(location.port)) {
@@ -1324,14 +1428,17 @@ function renderSiteHome(body, d) {
     del.type = 'button';
     del.title = '只从配置里移除；web/' + cur.name + '/ 里的脚本不会删';
     del.addEventListener('click', async () => {
-      if (!window.confirm('从配置里删除站点 ' + cur.name
-        + '？\n\n脚本目录 web/' + cur.name + '/ 会保留，可以之后再建回来。')) return;
+      if (!window.confirm('从配置里删除站点 ' + cur.name + '？\n\n默认只删配置、保留脚本目录。')) return;
+      // 可选清理：明确问一次，勾不勾由用户决定 —— 不默认删文件。
+      const clean = window.confirm('要同时清理内容目录 web/' + cur.name + '/ 吗？\n\n'
+        + '· 确定 = 目录移进回收站（可恢复），配置一并删除\n'
+        + '· 取消 = 只删配置，文件原地保留');
       try {
-        const res = await fetch('/api/sites?action=delete&name=' + encodeURIComponent(cur.name),
-          { method: 'POST' });
+        const res = await fetch('/api/sites?action=delete&name=' + encodeURIComponent(cur.name)
+          + (clean ? '&cleanFiles=1' : ''), { method: 'POST' });
         const dd = await res.json().catch(() => ({}));
         if (dd.error) { toast(dd.error, true); return; }
-        toast('站点 ' + cur.name + ' 已删除');
+        toast(dd.hint || ('站点 ' + cur.name + ' 已删除'));
         jsaSel = '';
         await jsaReloadSites();
       } catch (e) { toast('删除失败：' + e.message, true); }

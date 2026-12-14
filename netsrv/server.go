@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -218,7 +219,9 @@ func (m *Manager) applySitesLocked(c config.Config) error {
 	}
 	var errs []string
 	for name, s := range want {
-		sig := m.siteSig(s)
+		// 主站角色也算进指纹：主站 handler 带控制台+Host 分发，副站只有接口。
+		// 切换主站后两个端口的 handler 要互换，光看地址/证书会发现"没变"而跳过重绑。
+		sig := m.siteSig(s) + "|main=" + strconv.FormatBool(strings.EqualFold(name, c.MainSite))
 		if cur, ok := m.sites[name]; ok {
 			if cur.sig == sig {
 				continue // 地址与证书都没变，什么都不用做
@@ -393,7 +396,8 @@ func (m *Manager) StartSite(name string) error {
 	if _, running := m.sites[key]; running {
 		return nil // 已经在跑
 	}
-	httpErr, httpsErr := m.startSiteLocked(key, s, m.siteSig(s))
+	sig := m.siteSig(s) + "|main=" + strconv.FormatBool(strings.EqualFold(key, c.MainSite))
+	httpErr, httpsErr := m.startSiteLocked(key, s, sig)
 	if httpErr != nil {
 		m.siteErrs[key] = fmt.Sprintf("端口 %s 无法监听：%v", s.Addr(), httpErr)
 		return fmt.Errorf("站点 %s 的端口 %s 无法监听: %w", s.Name, s.Addr(), httpErr)

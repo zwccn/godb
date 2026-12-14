@@ -133,6 +133,55 @@ func TestSiteHome(t *testing.T) {
 	}
 }
 
+// 副站点静态挂在根上：/recursive.html → wwwroot/recursive.html，
+// 老的 /wwwroot/* 仍兼容；主站点根仍是控制台，不受影响。
+func TestSiteRootStatic(t *testing.T) {
+	s, dir := siteServer(t)
+	blogRoot := gojs.SiteRoot(dir, "blog")
+	writeFile(t, filepath.Join(blogRoot, "wwwroot"), "recursive.html", "<h1>blog page</h1>")
+
+	// 新地址：根路径直接当静态根
+	if rr := serveSite(s, "blog", "GET", "/recursive.html"); rr.Code != 200 || rr.Body.String() != "<h1>blog page</h1>" {
+		t.Errorf("副站点 /recursive.html = %d %q", rr.Code, rr.Body.String())
+	}
+	// 站点隔离：同名文件取 blog 自己那份（siteServer 给两个站点都写了 who.txt）
+	if rr := serveSite(s, "blog", "GET", "/who.txt"); rr.Body.String() != "blog" {
+		t.Errorf("副站点 /who.txt = %q，期望 blog", rr.Body.String())
+	}
+	// 老地址仍可用
+	if rr := serveSite(s, "blog", "GET", "/wwwroot/recursive.html"); rr.Code != 200 || rr.Body.String() != "<h1>blog page</h1>" {
+		t.Errorf("副站点 /wwwroot/recursive.html = %d %q", rr.Code, rr.Body.String())
+	}
+	// 主站点根是控制台，不能被副站点的静态文件顶掉
+	if rr := serveSite(s, "default", "GET", "/recursive.html"); rr.Code == 200 && strings.Contains(rr.Body.String(), "blog page") {
+		t.Errorf("主站点根不该发出副站点的静态文件")
+	}
+	// 根兜底不能给控制台接口开后门：/api/* 仍然 404（TestSiteConsoleOnlyOnMain 之外再确认一次）
+	if rr := serveSite(s, "blog", "GET", "/api/config"); rr.Code != 404 {
+		t.Errorf("副站点 /api/config 应当 404，实际 %d", rr.Code)
+	}
+	// 首页语义不变：没有 index.html 就 404，不列目录
+	if rr := serveSite(s, "blog", "GET", "/"); rr.Code != 404 {
+		t.Errorf("副站点 / 没有 index.html 应当 404，实际 %d", rr.Code)
+	}
+}
+
+// 根静态的越界判断和 /wwwroot/* 走同一套，不能因为换了前缀就松。
+func TestSiteRootStaticTraversal(t *testing.T) {
+	s, _ := siteServer(t)
+	for _, p := range []string{"/../config.json", "/..%2fconfig.json", "/a/../../config.json"} {
+		req := httptest.NewRequest("GET", p, nil)
+		rr := httptest.NewRecorder()
+		s.serveStatic(rr, req, "")
+		if rr.Code != http.StatusForbidden && rr.Code != http.StatusNotFound {
+			t.Errorf("根静态 %s = %d，期望 403/404（不能读到目录外）", p, rr.Code)
+		}
+		if strings.Contains(rr.Body.String(), "passwordHash") {
+			t.Errorf("根静态 %s 把配置文件泄出去了", p)
+		}
+	}
+}
+
 // 迁移：老布局（web/*.js + wwwroot/）搬进 web/default/，且第二次调用不再动。
 func TestEnsureSiteLayout(t *testing.T) {
 	dir := t.TempDir()

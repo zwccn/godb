@@ -264,10 +264,18 @@ func (c *staticBodyCache) put(full string, st os.FileInfo, data []byte) {
 }
 
 // handleStatic 处理 /wwwroot/*。
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	s.serveStatic(w, r, staticPrefix)
+}
+
+// serveStatic 发一个静态文件。prefix 是 URL 里代表静态根的那段：
+//   - "/wwwroot"：主/副站点的 /wwwroot/*（老地址，保留兼容）；
+//   - ""：副站点根路径兜底（新地址，/recursive.html → wwwroot/recursive.html）。
 //
+// 两种前缀共用同一套路径校验、缓存、Range 和 CORS，区别只有剥掉哪段前缀。
 // 路径安全沿用 ResolveScript 的三层思路（原始串检查 → 规范化后仍在根内 →
 // 符号链接解析后再查一次），只是这里不补 .js、也不执行任何东西。
-func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, prefix string) {
 	// 静态文件也要：跨域引用字体（@font-face）必须有 CORS 头，否则浏览器直接拦掉
 	if s.applyCORS(w, r) {
 		return
@@ -278,7 +286,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rel := strings.TrimPrefix(r.URL.Path, staticPrefix)
+	rel := strings.TrimPrefix(r.URL.Path, prefix)
 	rel = strings.TrimPrefix(rel, "/")
 	if err := checkStaticPath(rel); err != nil {
 		log.Printf("[static] %s %s 403 %v", r.Method, r.URL.Path, err)
@@ -320,7 +328,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			serveDirListing(w, r, full, rel)
+			serveDirListing(w, r, full, rel, prefix)
 			return
 		}
 	}
@@ -373,13 +381,19 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 //
 // 只读、只列一层：不做上传、不做搜索、不在服务端拼复杂排序。
 // 文件名全部转义 —— 目录里可能有 `a<b>.html` 这种，直接拼 HTML 就成了 XSS。
-func serveDirListing(w http.ResponseWriter, r *http.Request, dir, rel string) {
+//
+// prefix 是静态根的 URL 前缀（"/wwwroot" 或 ""，见 serveStatic），列表里的
+// 链接按它拼：老地址列出 /wwwroot/...，副站点根路径列出 /...。
+func serveDirListing(w http.ResponseWriter, r *http.Request, dir, rel, prefix string) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	base := "/wwwroot/"
+	base := "/"
+	if prefix != "" {
+		base = prefix + "/"
+	}
 	shown := base
 	if rel != "" {
 		shown = base + strings.TrimPrefix(rel, "/")

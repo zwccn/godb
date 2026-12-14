@@ -105,9 +105,14 @@ db.name;                                   // 当前库名
 | 站点类型 | 挂载 |
 |---|---|
 | 主站点（`mainSite`） | 全部：控制台 SPA、`/api/*`、`/app/*`、`/wwwroot/*`、`/` |
-| 其它站点 | 只有 `/app/*`、`/wwwroot/*`、`/`（该站点 wwwroot 里的 index.html；没有就 404） |
+| 其它站点 | `/app/*`、`/wwwroot/*`，且 `/` 兜底到静态：任意路径按 `wwwroot/<路径>` 解析（简写地址 `/recursive.html`）；首页没有 index.html 就 404 |
+
+副站点的静态可以用简写 `/xxx.html`（等价 `/wwwroot/xxx.html`，两种都指向
+`wwwroot/xxx.html`、同一套静态规则）；主站点的 `/` 是控制台 SPA，不支持简写，
+只能用 `/wwwroot/*`。
 
 非主站点访问 `/api/*` → **404**（不是 403）：不暴露“这里本来有个控制台”。
+根兜底不会绕过这条 —— `handleSiteRoot` 先挡 `/api` 再走静态。
 
 ## 四、库绑定
 
@@ -158,7 +163,7 @@ db.name;                                   // 当前库名
 |---|---|
 | 配置 | 老配置无 `sites` → 派生单站点；端口重复/等于 pgPort → 拒绝；老 `dbs`/`defaultDB` 迁进 `db.js` 后从 JSON 清掉；`db.js` 里 `defaultDB` 越界 → 拒绝且 fail-closed |
 | 迁移 | 老布局 `web/index.js` + `wwwroot/` → 自动进 `web/default/`；再启动一次不重复搬 |
-| 路由 | 主站点 `/api/config` 200；副站点 `/api/config` **404**；副站点 `/app/x`、`/wwwroot/a.png` 正常 |
+| 路由 | 主站点 `/api/config` 200；副站点 `/api/config` **404**；副站点 `/app/x`、`/wwwroot/a.png` 正常；副站点 `/a.png` = `/wwwroot/a.png`（简写） |
 | 隔离 | 两个站点各有 `api/x.js`，返回各自内容；静态各取各自 `wwwroot` |
 | 库 | 副站点 `?db=blog` 200；`?db=shop` 400；cookie 切库在副站点无效 |
 | 监听 | 两站点各起一个端口；B 端口被占时 A 仍可用，`State()` 里 B 标记失败 |

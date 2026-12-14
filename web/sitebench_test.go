@@ -165,7 +165,11 @@ func TestSiteBenchPathRules(t *testing.T) {
 			t.Errorf("坏路径 %q 不该通过", p)
 		}
 	}
-	good := []string{"/", "/app", "/app/index", "/app/api/crud", "/wwwroot/index.html", "/wwwroot/css/a.css"}
+	good := []string{
+		"/", "/app", "/app/index", "/app/api/crud",
+		"/wwwroot/index.html", "/wwwroot/css/a.css",
+		"/index.html", "/recursive.html", "/css/a.css", // 副站点根静态（简写地址）
+	}
 	for _, p := range good {
 		if !siteBenchPathOK(p) {
 			t.Errorf("好路径 %q 该通过", p)

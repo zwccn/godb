@@ -212,7 +212,7 @@ func (s *Server) siteRoutes() *http.ServeMux {
 	mux.HandleFunc("/app", s.handleJSApp)
 	mux.HandleFunc("/wwwroot/", s.handleStatic)
 	mux.HandleFunc("/wwwroot", s.handleStatic)
-	mux.HandleFunc("/", s.handleSiteHome)
+	mux.HandleFunc("/", s.handleSiteRoot)
 	// 登录页与登录接口：远程访问副站点时 withAuth 会跳到 /login，
 	// 不挂这两条就是死路（用户只能跑去主站点登录，还得知道主站点的端口）。
 	// 暴露登录页本身没有额外风险 —— 它只认密码，不含任何配置。
@@ -223,20 +223,33 @@ func (s *Server) siteRoutes() *http.ServeMux {
 	return mux
 }
 
-// handleSiteHome 是副站点的首页：有 wwwroot/index.html 就发它，没有就 404。
-func (s *Server) handleSiteHome(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+// handleSiteRoot 是副站点 "/" 的兜底路由：静态文件挂在站点根上。
+//
+// 副站点没有控制台（没有 "/" 单页应用），所以可以直接把根当静态目录：
+// /recursive.html → <站点>/wwwroot/recursive.html，地址不用再带 /wwwroot。
+// 老的 /wwwroot/* 仍由 siteRoutes 里那条更精确的规则处理，保持兼容。
+//
+// 但 /api/* 例外：副站点刻意不挂控制台接口（404，不暴露"这里本来有个控制台"）。
+// 根兜底不能把这些路径变成"去 wwwroot 找同名文件"——那等于给 /api/jsapp/run
+// 之类的口子开了个后门。先挡掉再走静态。
+func (s *Server) handleSiteRoot(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api") {
 		http.NotFound(w, r)
 		return
 	}
 	root := s.siteStaticRoot(r)
-	if root != "" {
-		if st, err := os.Stat(filepath.Join(root, "index.html")); err == nil && !st.IsDir() {
-			s.handleStatic(w, r)
+	if root == "" {
+		http.NotFound(w, r)
+		return
+	}
+	// 首页保持原语义：没有 index.html 就 404，不列目录。
+	if r.URL.Path == "/" {
+		if st, err := os.Stat(filepath.Join(root, "index.html")); err != nil || st.IsDir() {
+			http.NotFound(w, r)
 			return
 		}
 	}
-	http.NotFound(w, r)
+	s.serveStatic(w, r, "")
 }
 
 // Handler 是主站点挂到监听上的入口：路由外面套一层登录检查，并打上站点标记。

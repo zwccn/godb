@@ -8029,7 +8029,13 @@ function renderSitePane(box, d, rt) {
   const add = el('button', 'btn btn-sm', '+ 新增站点');
   add.type = 'button';
   add.addEventListener('click', () => {
-    const card = siteCard({ name: '', port: '', dbs: [], enabled: true, isNew: true }, d, rt);
+    // 建议端口 = 现有最大端口 + 1（18001 起逐个往上加），用户可改。
+    let maxPort = 18000;
+    for (const s of sites) {
+      const p = Number(s.port);
+      if (p > maxPort && p < 65535) maxPort = p;
+    }
+    const card = siteCard({ name: '', port: String(maxPort + 1), dbs: [], enabled: true, isNew: true }, d, rt);
     list.appendChild(card);
     // 新行的初值也要记下来，否则「几处未保存」数不准
     for (const n of card.querySelectorAll('input')) {
@@ -8153,7 +8159,7 @@ function siteCard(site, d, rt) {
     pi.min = '1';
     pi.max = '65535';
     pi.value = site.port ? String(site.port) : '';
-    pi.placeholder = '8081';
+    pi.placeholder = '18002';
     pi.dataset.f = 'port';
     portWrap.appendChild(pi);
   }

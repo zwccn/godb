@@ -429,6 +429,17 @@ function renderJSAppNav(d, sites) {
   box.appendChild(add);
 }
 
+// suggestSitePort 给新站点的建议端口：现有最大端口 + 1（不碰用户已填的值）。
+// 站点端口按 18001 起逐个往上加，这里只负责"接着往下排"，用户随时可改。
+function suggestSitePort(sites) {
+  let max = 18000;
+  for (const s of (sites || [])) {
+    const p = parseInt(s.port, 10);
+    if (p > max && p < 65535) max = p;
+  }
+  return max + 1;
+}
+
 /* 新增站点弹窗：三个字段摊开在居中卡片里，不再是左栏里挤成一列的小表单。
    和 askText 同一套 modal 骨架，但这里字段多，单独一个 modal 不复用它。 */
 function openSiteAddModal() {
@@ -439,7 +450,7 @@ function openSiteAddModal() {
   const hint = document.getElementById('siteAddHint');
   const ok = document.getElementById('btnSiteAddOk');
   if (!modal) return;
-  ni.value = ''; pi.value = ''; di.value = '';
+  ni.value = ''; pi.value = String(suggestSitePort(jsaSites)); di.value = '';
   hint.textContent = ''; hint.className = 'modal-hint';
   ok.disabled = false;
   modal.classList.remove('hidden');

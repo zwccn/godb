@@ -427,6 +427,12 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 				dbChange = &cur
 			}
 			if r.URL.Query().Has("enabled") {
+				// 主站点（v5 起是专用 console 站点）永远在跑：停了它控制台就没入口了。
+				// 前端虽然不渲染它的启用开关，这里仍要挡住直接调 API 的情况。
+				if strings.EqualFold(site.Name, conf.MainSite) && r.URL.Query().Get("enabled") != "1" {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "主站点不能停用：控制台就在它上面"})
+					return
+				}
 				on := r.URL.Query().Get("enabled") == "1"
 				st.Enabled = &on
 			}

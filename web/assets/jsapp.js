@@ -337,6 +337,17 @@ let jsaSel = '';
 let jsaData = null;
 let jsaBenchTimer = 0; // 站点压测 status 轮询句柄；切站点/重渲染时清掉
 
+// v5 起控制台独占一个专用站点（console），它跟 network.httpPort 走，
+// 不是用户管理的网站。站点管理里一律不显示它：用户看到的站点从 18001 起排，
+// default 就是个普通网站站点，点「打开」看到的是网站首页而不是控制台。
+// 所有 jsaSites 赋值都走 jsaSetSites，别在别处直接塞原始数据。
+function jsaVisibleSites(raw) {
+  return (raw || []).filter(s => !s.main);
+}
+function jsaSetSites(raw) {
+  jsaSites = jsaVisibleSites(raw);
+}
+
 // 站点总览的视图：卡片（默认，信息密度低、一眼看清每个站点）/ 表格（紧凑、便于横向比对）。
 // 选择记在本地，下次打开还是上次那种；键名带 jsa 前缀，别和编辑器的 jsw.* 混。
 const JSA_VIEW_KEY = 'jsa.siteView';
@@ -359,7 +370,7 @@ function jsaSelSite() {
 async function jsaReloadSites() {
   try {
     const sd = await api('/api/sites');
-    if (sd && sd.sites) { jsaSites = sd.sites; jsaPaint(); }
+    if (sd && sd.sites) { jsaSetSites(sd.sites); jsaPaint(); }
   } catch (e) { /* 拉不到就保持现状 */ }
 }
 
@@ -987,7 +998,7 @@ function renderSiteHome(body, d) {
   const refresh = async () => {
     try {
       const sd = await api('/api/sites');
-      if (sd && sd.sites) { jsaSites = sd.sites; jsaPaint(); }
+      if (sd && sd.sites) { jsaSetSites(sd.sites); jsaPaint(); }
     } catch (e) { /* 拉不到就保持现状 */ }
   };
 
@@ -1046,27 +1057,9 @@ function renderSiteHome(body, d) {
     });
     ops.appendChild(ren);
 
-    const toMain = el('button', 'btn btn-sm', '设为主站');
-    toMain.type = 'button';
-    toMain.title = '把这个站点设为控制台载体；原主站降为普通站点。页面会跳到新控制台端口';
-    toMain.addEventListener('click', async () => {
-      if (!window.confirm('把站点 ' + cur.name + ' 设为主站？\n\n'
-        + '· 控制台会移到端口 ' + cur.port + '，当前页面随后跳过去\n'
-        + '· 原主站降为普通站点，域名配置会对调\n'
-        + '· 若两边开了 HTTPS，证书要重新签发以匹配新域名')) return;
-      toMain.disabled = true;
-      try {
-        const res = await fetch('/api/sites?action=changemain&name=' + encodeURIComponent(cur.name),
-          { method: 'POST' });
-        const dd = await res.json().catch(() => ({}));
-        if (dd.error) { toast(dd.error, true); toMain.disabled = false; return; }
-        toast('主站点已切换到 ' + cur.name + '，正在跳转…');
-        // 换端口 = 换会话与当前库，用整页跳转重新建立上下文（不是 SPA 内部刷新）。
-        const proto = location.protocol || 'http:';
-        window.location.href = proto + '//' + location.hostname + ':' + dd.port + '/';
-      } catch (e) { toast('切换失败：' + e.message, true); toMain.disabled = false; }
-    });
-    ops.appendChild(toMain);
+    // v5 起控制台固定在专用站点（18000），不再提供「设为主站」：把网站站点
+    // 提升为控制台会让端口语义倒退回「站点即控制台」，但 API 层仍保留
+    // changemain 供配置文件/高级场景使用，UI 这里不再暴露。
 
     const clone = el('button', 'btn btn-sm', '克隆');
     clone.type = 'button';
@@ -1458,12 +1451,13 @@ function renderJSApp(d) {
   const rootEl = document.getElementById('jsappRoot');
   if (rootEl) rootEl.textContent = '脚本目录：' + (d.webRoot || '未知');
   api('/api/sites').then(sd => {
-    const sites = (sd && sd.sites) || [];
+    // 控制台专用站点不进站点管理：port 匹配不到它，cur 落到 {}（总览）。
+    const sites = jsaVisibleSites(sd && sd.sites);
     const port = String(location.port || (location.protocol === 'https:' ? '443' : '80'));
-    const cur = sites.find(x => String(x.port) === port) || sites.find(x => x.main) || {};
+    const cur = sites.find(x => String(x.port) === port) || {};
     // 站点名与端口在右边抬头里已经有了，副标题只留脚本目录 ——
     // 那是这行唯一别处看不到的信息（文件到底躺在哪个磁盘目录）。
-    jsaSites = sites;
+    jsaSetSites(sites);
     jsaData = d;
     // 进来先落在「全部站点」：统计是所有站点合计的，放某站点下面会误导。
     if (jsaSel && !sites.some(x => x.name === jsaSel)) jsaSel = '';
@@ -3003,11 +2997,11 @@ window.openJSAppOverview = async () => {
   jsaSel = '';
   await openJSApp();
 };
-// 工作台：左栏列出所有站点，右边先给控制台那个站点（当前端口，找不到就主站点）
+// 工作台：左栏列出所有网站站点（控制台专用站点不在这里），右边先给当前端口
+// 对应的那个站点；从控制台端口进来时匹配不到，落到第一个网站站点（default）。
 window.openJSAppWork = async () => {
   const port = String(location.port || '80');
-  const first = jsaSites.find(x => String(x.port) === port)
-    || jsaSites.find(x => x.main) || jsaSites[0];
+  const first = jsaSites.find(x => String(x.port) === port) || jsaSites[0];
   jsaSel = first ? first.name : '';
   await openJSApp();
 };

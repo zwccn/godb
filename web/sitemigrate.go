@@ -52,6 +52,19 @@ func EnsureSiteLayout(dataRoot, mainSite string) ([]string, error) {
 	if len(entries) == 0 && !hasStatic {
 		return nil, nil // 全新安装：交给 EnsureSiteWorkspace 建
 	}
+	// v5 防重复迁移：web/ 下只要有一个子目录已带 db.js（站点标志），就说明
+	// 这里已经是「web/<站点>/」的新布局，老迁移不能把别的站点目录整个搬进
+	// defDir。踩过的坑：v5 把 mainSite 换成 console 后，web/console/ 还没建，
+	// 老迁移把 web/default/ 当普通条目搬成了 web/console/default/，污染了
+	// 控制台目录，编辑器文件树里凭空多出一层 default/。
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == mainSite {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(webDir, e.Name(), "db.js")); err == nil {
+			return nil, nil // 已是站点布局，什么都不搬
+		}
+	}
 
 	if err := os.MkdirAll(defDir, 0o755); err != nil {
 		return nil, err

@@ -31,7 +31,11 @@ import (
 // 默认打开等于替用户做决定。
 //
 // v4：缓冲池默认从 1024 页（8MB）提到 4096 页（32MB）。
-const Version = 4
+//
+// v5：控制台从 default 站点里拆出来，独占一个专用站点（console）；
+// default 降为普通网站站点，端口从 18000 让到 18001。这样 18000 只服务
+// 控制台，站点管理里的站点从 18001 起排，用户看到的 default 就是个网站。
+const Version = 5
 
 // Storage 控制 checkpoint（落盘）的触发策略。
 //
@@ -563,7 +567,50 @@ func (c *Config) Normalize() {
 		if c.Storage.BufferPoolPages == 1024 {
 			c.Storage.BufferPoolPages = 4096
 		}
-		c.Version = Version
+		c.Version = 4
+	}
+	if c.Version < 5 {
+		// v4 → v5：把控制台从 default 站点里拆出来，让两个身份各占一个端口。
+		//
+		// 老配置里 default 身兼两职：它既是网站站点，又是控制台（/ 是控制台
+		// 首页，网站静态只能挂在 /wwwroot/ 下）。用户在站点管理里点"打开"
+		// 看到的还是控制台，跟标注的 wwwroot/index.html 对不上，很困惑。
+		//
+		// 现在控制台独占一个专用站点 console（跟 network.httpPort 走，前端
+		// 站点管理里不显示它），default 降级成普通网站站点，端口让到 18001
+		// —— 它的 / 直接就是网站首页，"打开站点"看到的就是网站内容。
+		//
+		// 和 v3/v4 一样只认"看起来没动过"的形状：单站点、mainSite=default、
+		// 主站端口是 18000。已经加过站点或改过端口的，一行都不碰。
+		if len(c.Sites) == 1 &&
+			strings.EqualFold(c.MainSite, DefaultSiteName) &&
+			c.Network.HTTPPort == 18000 && c.Sites[0].Port == 18000 {
+			old := c.Sites[0]
+			// console 接手 18000、HTTPS 端口和通用域名：Host 分流与证书 SAN
+			// 都要跟着控制台走。mainSite 必须指到它 —— normalizeSites 会把
+			// 主站端口覆盖成 network 的，降级后 default 自己带的 18001 才会
+			// 被保留。
+			// HTTPS 不跟着搬：证书文件名按站点名走（tls/sites/<name>.crt），
+			// console 是新名字，没有它的证书，继承 httpsPort 会让启动时
+			// 证书加载失败、整个服务起不来。想给控制台上 HTTPS 的话，
+			// 在站点管理里单独开一次，会自动签发 console 的证书。
+			// Hosts 要跟着控制台（Host 分流与证书 SAN 都归它）；同一个域名
+			// 不能配到两个站点，所以 default 的交出去。
+			console := Site{
+				Name:    ConsoleSiteName,
+				Port:    c.Network.HTTPPort,
+				Remote:  c.Network.HTTPRemote,
+				Hosts:   append([]string(nil), old.Hosts...), // 复制，别和老切片共底
+				Enabled: Bool(true),
+			}
+			c.Sites[0].Port       = 18001
+			c.Sites[0].HTTPSPort  = 0
+			c.Sites[0].CertSource = ""
+			c.Sites[0].Hosts      = nil
+			c.Sites              = append(c.Sites, console)
+			c.MainSite           = ConsoleSiteName
+		}
+		c.Version = 5
 	}
 	c.Auth.User = strings.TrimSpace(c.Auth.User)
 	// 老配置文件里没有这个字段（nil）：补成「开」。不能补成 false ——

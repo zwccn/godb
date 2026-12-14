@@ -16,7 +16,9 @@ const path = require('path');
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const PORT = 9477;
-const BASE = 'http://127.0.0.1:8080/?theme=steel';
+// 被测服务端口：默认 18000（v5 控制台专用站点），GODB_PORT 可覆盖。
+const APP_PORT = process.env.GODB_PORT || '18000';
+const BASE = `http://127.0.0.1:${APP_PORT}/?theme=steel`;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -190,11 +192,11 @@ async function segJsapp(cdp) {
   // 进来先落在「全部站点」：统计是所有站点合计的，不该挂在某个站点下面。
   // 视图默认是卡片，表格要手动切 —— 两条都验，免得改了默认就把表格弄丢。
   //
-  // 站点数是本机数据决定的：作者机器上有 default + blog，别人可能只有一个。
-  // 断言必须跟着 /api/sites 走 —— 写死 >= 2 会让单站点环境天天假红，
-  // 红久了就没人看了，那比没有冒烟更糟。
+  // 站点数跟着 /api/sites 走 —— 写死 >=2 会让单站点环境天天假红。
+  // v5 起控制台独占一个专用站点（main=true），站点管理 UI 里不显示它，
+  // 所以这里只数「非控制台」站点，口径必须和前端 jsaVisibleSites 一致。
   const siteCount = await cdp.eval(
-    `fetch('/api/sites').then(r => r.json()).then(d => Math.max(1, (d.sites || []).length))`) || 1;
+    `fetch('/api/sites').then(r => r.json()).then(d => Math.max(1, (d.sites || []).filter(s => !s.main).length))`) || 1;
   const siteOv = await cdp.eval(`(() => ({
     title: (document.querySelector('.jsa-scripts-title') || {}).textContent || '',
     pageHead: document.querySelectorAll('.jsa-home-name').length,
@@ -264,7 +266,9 @@ async function segJsapp(cdp) {
       && !d2.cards.includes('访问范围') && !d2.cards.includes('SSL / HTTPS'),
     d2.cards.join(' · ') + ' | ' + d2.bindNote + ' | ' + d2.httpsNote);
   check('站点页：不铺脚本表、头部有内容管理按钮', d2.srows === 0 && d2.iconEdit === true, d2.srows + ' 行');
-  check('站点页：主站点不给重命名（控制台落点由配置文件管）', d2.renameBtn === false);
+  // v5：default 已是普通网站站点，重命名/克隆等站点操作对它开放；
+  // 控制台专用站点不在 UI 里出现，所以这里看到的重命名按钮是正确行为。
+  check('站点页：default 是普通站点，可重命名', d2.renameBtn === true);
   check('站点页：显示内容目录的真实路径',
     d2.cards.includes('内容目录') && d2.dirPath.length > 0, d2.dirPath);
   check('站点页：不显示全局统计（避免误读成这个站点的调用数）', d2.statsHidden === true);

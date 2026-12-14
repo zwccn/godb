@@ -56,6 +56,11 @@ var siteNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 // DefaultSiteName 是迁移后默认站点的名字。
 const DefaultSiteName = "default"
 
+// ConsoleSiteName 是承载控制台的专用站点名。v5 起控制台从 default 里拆出来，
+// 它跟 network.httpPort 走（默认 18000），站点管理 UI 里不显示 —— 用户看到的
+// 站点从 18001 起排。它不能删、不能停、不能改名，default 也不能再被设为主站。
+const ConsoleSiteName = "console"
+
 // EnabledOn 表示这个站点是否该在跑。
 func (s Site) EnabledOn() bool { return s.Enabled == nil || *s.Enabled }
 

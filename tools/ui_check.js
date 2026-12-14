@@ -12,6 +12,9 @@ const http = require('http');
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const PORT = 9333;
+// 被测服务的 HTTP 端口：默认 18000（v5 起控制台专用站点占这个端口），
+// 也可用 GODB_PORT 覆盖。CDP 的 PORT 是另一回事，别混。
+const APP_PORT = process.env.GODB_PORT || '18000';
 // 默认落地页改成「总览」之后，回归仍然从编辑器起步：#console 深链就是干这个的。
 // 三百多条断言都是「编辑器在前台」写的，全改成「先点控制台」既啰嗦又容易漏。
 // 总览自己那一段在文件末尾单独导航过去测。
@@ -19,7 +22,7 @@ const PORT = 9333;
 // BASE 和 URL 分开，是因为后面有几条断言要在查询串上加参数（?pmblock=64）。
 // 直接对 URL 拼 '&pmblock=64' 会拼到 # 后面 —— 那个位置是 hash，服务端收不到，
 // 块视图静默退回自适应，断言就莫名其妙地红了。
-const BASE = 'http://127.0.0.1:8080/?theme=sky';
+const BASE = `http://127.0.0.1:${APP_PORT}/?theme=sky`;
 const URL = BASE + '#console';
 
 function get(path) {
@@ -1839,7 +1842,7 @@ class CDP {
     const assets = await cdp.eval(`[...document.querySelectorAll('script[src],link[rel=stylesheet]')]
       .map(e => e.src || e.href)`);
     check('前端资源全部本地（无 CDN）',
-      assets.length > 0 && assets.every(u => u.indexOf('127.0.0.1:8080') >= 0),
+      assets.length > 0 && assets.every(u => u.indexOf('127.0.0.1:' + APP_PORT) >= 0),
       assets.length + ' 个资源');
 
     // 别名点号：列名 + 类型（说明 FAR 列来自 /api/schema，不是写死的）
@@ -2060,7 +2063,7 @@ class CDP {
 
     // 深链 #help 一进页面就打开帮助：此时 schema 可能还没加载完，
     // 页脚不能因此误报「没有示例表」（实测踩过：两张截图字节完全一样）
-    await cdp.send('Page.navigate', { url: 'http://127.0.0.1:8080/?theme=sky#help' });
+    await cdp.send('Page.navigate', { url: `${BASE}#help` });
     await waitFor(cdp, `(() => { const m = document.getElementById('helpModal');
       return !!m && !m.classList.contains('hidden'); })()`, { label: '#help 深链打开帮助' });
     const deepLink = await cdp.eval(`(() => ({
@@ -3531,6 +3534,23 @@ class CDP {
         && siteNavUi.files === 0 && /新增站点/.test(siteNavUi.foot),
       siteNavUi ? `站点 ${siteNavUi.sites.join(' / ')}（当前 ${siteNavUi.cur || '全部'}）· 左栏文件 ${siteNavUi.files} 个`
         : '没有左栏');
+
+    // v5：控制台独占一个专用站点（mainSite），站点管理里不显示它 —— 用户
+    // 看到的都是网站站点。main 站点名从 /api/sites 拿，不写死 console。
+    const consoleHidden = await cdp.eval(`fetch('/api/sites').then(r => r.json()).then(d => {
+      const main = (d.sites || []).find(s => s.main);
+      const names = [...document.querySelectorAll('#jsaNav .jsa-site .jsa-site-nm')]
+        .map(x => x.textContent.trim());
+      const nav = names.join(' ');
+      return {
+        main: main ? main.name : '',
+        hasMain: !!main && names.some(n => n === main.name || /控制台/.test(n)),
+        labels: nav,
+      };
+    })`);
+    check('JS 应用：控制台专用站点不出现在站点管理里',
+      !!consoleHidden && !!consoleHidden.main && consoleHidden.hasMain === false,
+      consoleHidden ? `控制台站点 ${consoleHidden.main} · 左栏 ${consoleHidden.labels}` : '读不到站点');
 
     /* 右侧站点主页：站点信息（端口 / 访问控制 / HTTPS / 访问控制）收在底部折叠里，
        主体是运行统计与脚本表。HTTPS 卡片里除端口 / 证书来源 / 域名外，还有
@@ -7084,7 +7104,7 @@ class CDP {
     /* ---------------- 总览（大屏） ----------------
        这一段放最后：它会导航到**不带 #console** 的地址（模拟「打开控制台第一眼」），
        而前面三百多条断言全都依赖编辑器在前台 —— 中途跳会把它们全带红。 */
-    await cdp.send('Page.navigate', { url: 'http://127.0.0.1:8080/?theme=sky' });
+    await cdp.send('Page.navigate', { url: BASE });
     await waitFor(cdp, `document.querySelectorAll('.home-kpi').length === 3`,
       { label: '总览渲染', timeout: 15000 });
     await sleep(600); // 等第一趟 /api/monitor 回来填数字
@@ -7723,7 +7743,7 @@ class CDP {
       JSON.stringify(backConsole));
 
     // #console 深链：存了书签的人打开就该直接写 SQL，不该先看到总览
-    await cdp.send('Page.navigate', { url: 'http://127.0.0.1:8080/?theme=sky#console' });
+    await cdp.send('Page.navigate', { url: URL });
     await waitFor(cdp, `!!document.querySelector('.CodeMirror')`, { label: '编辑器就绪', timeout: 15000 });
     await sleep(400);
     check('带 #console 的地址直接进编辑器（不先显示总览）',
@@ -7777,6 +7797,40 @@ class CDP {
       !!cost && /未设单价/.test(cost.plain) && !/¥/.test(cost.plain)
         && /¥/.test(cost.priced) && /¥2\/8/.test(cost.priced),
       cost ? JSON.stringify(cost) : 'usageLine 未暴露');
+
+    // 断流兜底：mock fetch 喂 SSE，验证「无 done 抛错、有 done 正常返回」。
+    // 这条能抓到 node --check 抓不到的运行时 ReferenceError（如 sawDone 未定义）。
+    const streamCase = await cdp.eval(`(async () => {
+      const f = window.aiPanel && window.aiPanel.chatStream;
+      if (typeof f !== 'function') return { err: 'chatStream 未暴露' };
+      const realFetch = window.fetch;
+      const mkFetch = payload => () => Promise.resolve({
+        ok: true, status: 200,
+        body: { getReader() {
+          let sent = false;
+          return { read() {
+            if (sent) return Promise.resolve({ done: true });
+            sent = true;
+            return Promise.resolve({ done: false, value: new TextEncoder().encode(payload) });
+          } };
+        } },
+      });
+      try {
+        const cut = 'data: {"delta":"写了一半"}\\n\\n';
+        window.fetch = mkFetch(cut);
+        let threw = '';
+        try { await f('', [], () => {}, null, null); } catch (e) { threw = e.message; }
+        const full = 'data: {"delta":"ok"}\\n\\ndata: {"done":true}\\n\\n';
+        window.fetch = mkFetch(full);
+        let reply = '';
+        try { const r = await f('', [], () => {}, null, null); reply = r.reply; }
+        catch (e) { reply = 'ERR:' + e.message; }
+        return { threw, reply };
+      } finally { window.fetch = realFetch; }
+    })()`);
+    check('AI 断流兜底：无 done 抛「连接中断」、有 done 正常返回（防半截当成功）',
+      !!streamCase && /连接中断/.test(streamCase.threw || '') && streamCase.reply === 'ok',
+      streamCase ? JSON.stringify(streamCase) : '无返回');
 
     const bad = results.filter(r => !r.ok);
     console.log(`\n${results.length - bad.length}/${results.length} 通过`);

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // v1 配置文件（早期版本生成）升级到最新版时：并发上限要补齐成出厂默认
 // （比的是 Default()，不是写死的数字 —— 默认值调过一次，钉死会让这条测试变成
@@ -105,6 +108,85 @@ func TestMigrateV3BufferPool(t *testing.T) {
 	c.Normalize()
 	if c.Storage.BufferPoolPages != 2048 {
 		t.Errorf("用户显式设置的页数被改写了：%d", c.Storage.BufferPoolPages)
+	}
+}
+
+// v4 → v5：控制台从 default 里拆出来独占 18000，default 降为 18001 的
+// 普通站点。只认"看起来没动过"的形状，用户加过站点/改过端口的一行不碰。
+func TestMigrateV4SplitConsoleSite(t *testing.T) {
+	c := Config{
+		Version: 4,
+		Network: Network{HTTPPort: 18000},
+		MainSite: DefaultSiteName,
+		Sites: []Site{{
+			Name: DefaultSiteName, Port: 18000, HTTPSPort: 18443,
+			CertSource: "ca", Hosts: []string{"localhost", "127.0.0.1"},
+		}},
+	}
+	c.Normalize()
+	if c.Version != Version {
+		t.Errorf("版本 = %d，期望 %d", c.Version, Version)
+	}
+	if !strings.EqualFold(c.MainSite, ConsoleSiteName) {
+		t.Errorf("mainSite = %q，期望 %q", c.MainSite, ConsoleSiteName)
+	}
+	if len(c.Sites) != 2 {
+		t.Fatalf("应有 console + default 两个站点，实际 %d", len(c.Sites))
+	}
+	var def, con *Site
+	for i := range c.Sites {
+		switch {
+		case c.Sites[i].Name == DefaultSiteName:
+			def = &c.Sites[i]
+		case c.Sites[i].Name == ConsoleSiteName:
+			con = &c.Sites[i]
+		}
+	}
+	if def == nil || con == nil {
+		t.Fatalf("console/default 站点缺失: %+v", c.Sites)
+	}
+	if def.Port != 18001 {
+		t.Errorf("default 端口 = %d，期望 18001", def.Port)
+	}
+	if def.HTTPSPort != 0 || len(def.Hosts) != 0 {
+		t.Errorf("default 应交出 HTTPS/hosts，实际 https=%d hosts=%v", def.HTTPSPort, def.Hosts)
+	}
+	if con.Port != 18000 {
+		t.Errorf("console 端口 = %d，期望 18000", con.Port)
+	}
+	if con.HTTPSPort != 0 {
+		t.Errorf("console 不该继承 HTTPS（新站点没有证书），实际 %d", con.HTTPSPort)
+	}
+	if len(con.Hosts) != 2 {
+		t.Errorf("console 应继承通用域名，实际 %v", con.Hosts)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("迁移后的配置不合法: %v", err)
+	}
+}
+
+// 用户已经加过站点或改过端口：形状不匹配，v5 迁移不能动它。
+func TestMigrateV4SkipsCustomizedSites(t *testing.T) {
+	c := Config{
+		Version: 4,
+		Network: Network{HTTPPort: 9000},
+		MainSite: DefaultSiteName,
+		Sites: []Site{
+			{Name: DefaultSiteName, Port: 9000},
+			{Name: "blog", Port: 9001},
+		},
+	}
+	c.Normalize()
+	if len(c.Sites) != 2 {
+		t.Fatalf("自定义站点被改动: %+v", c.Sites)
+	}
+	if !strings.EqualFold(c.MainSite, DefaultSiteName) {
+		t.Errorf("mainSite 不应被改: %q", c.MainSite)
+	}
+	for _, s := range c.Sites {
+		if s.Name == ConsoleSiteName {
+			t.Errorf("不该凭空插入 console 站点: %+v", c.Sites)
+		}
 	}
 }
 

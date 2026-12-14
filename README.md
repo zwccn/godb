@@ -2487,15 +2487,18 @@ Response.Json({ rows: rows });
 ## 多站点（一个进程，多个 HTTP 站点）
 
 一个 `godb.exe` 可以同时跑多个站点：**每个站点一个端口、一套脚本、一套静态资源、
-一组能访问的库**。控制台只在主站点上，其余站点只有 `/app/*` 与 `/wwwroot/*`。
+一组能访问的库**。v5 起控制台独占一个专用站点（`console`，默认 18000），
+它不在站点管理里显示；其余站点（从 18001 起）都是纯网站站点，只有 `/app/*`
+与 `/wwwroot/*`，它们的 `/` 直接就是 `wwwroot/index.html`。
 
 ```
 godb-data/
   config.json
   web/
-    default/                    ← 主站点（控制台就在它上面）
+    console/                    ← 控制台专用站点（mainSite，默认 18000，不显示在站点管理）
+    default/                    ← 第一个网站站点（默认 18001）
       index.js  api/  lib/  cors.json  jsconfig.json  gojs.d.ts
-      wwwroot/                  ← 这个站点的静态文件
+      wwwroot/                  ← 这个站点的静态文件，/ 直接指向这里的 index.html
     blog/                       ← 第二个站点
       api/posts.js
       wwwroot/index.html
@@ -2503,10 +2506,11 @@ godb-data/
 
 ```json
 {
-  "mainSite": "default",
+  "mainSite": "console",
   "sites": [
-    { "name": "default", "port": 8080, "dbs": ["*"] },
-    { "name": "blog",    "port": 8081, "dbs": ["blog"], "defaultDB": "blog" }
+    { "name": "default", "port": 18001, "dbs": ["*"] },
+    { "name": "blog",    "port": 18002, "dbs": ["blog"], "defaultDB": "blog" },
+    { "name": "console", "port": 18000 }
   ]
 }
 ```
@@ -2514,24 +2518,31 @@ godb-data/
 | 字段 | 说明 |
 |---|---|
 | `name` | 同时是目录名（`web/<name>/`），`[a-z0-9_]`、不以数字开头；**建好之后不能改名** |
-| `port` | 该站点端口。主站点的这个值跟着 `network.httpPort`（设置页「连接」里的控制台端口） |
-| `remote` | 是否对外监听；主站点跟着 `network.httpRemote` |
+| `port` | 该站点端口。控制台站点（`mainSite`）的这个值跟着 `network.httpPort`（设置页「连接」里的控制台端口）；其它站点自己带端口 |
+| `remote` | 是否对外监听；控制台站点跟着 `network.httpRemote` |
 | `dbs` | **已废弃**：启动时迁进站点 `db.js` 的 `allowDbs`；空或 `["*"]` 表示全部 |
 | `defaultDB` | 没带 `?db=` 时用哪个库；空表示全局默认库 |
 | `enabled` | 默认 `true`；`false` 表示启动时不监听 |
 
-在控制台里管：**设置 → 站点**。能看每个站点的端口与运行状态、增删站点、
+在控制台里管：**工作台 → 站点管理**。能看每个站点的端口与运行状态、增删站点、
 **临时停止 / 启动**（只改本次进程的监听，不写配置 —— 重启后按「启用」走）。
-主站点不能停用也不能停止：控制台在它上面。
+控制台专用站点不在列表里；主站点不能停用也不能停止：控制台在它上面。
 
-四条要记住的：
+五条要记住的：
 
-- **老配置不用改**：没有 `sites` 段的配置会自动派生成单个 `default` 站点，端口与监听范围不变。
+- **老配置自动升级到 v5**：v4 及更早的「default 身兼控制台与网站（18000）」配置，启动时
+  自动拆成 `console`（18000，控制台）+ `default`（18001，网站），脚本/静态/db.js 都留在
+  `web/default/` 不动。只在「单站点 + mainSite=default + 端口 18000」这个出厂形状上迁移，
+  加过站点或改过端口的一律不动。
+- **没有 `sites` 段的配置**：自动派生成单个 `default` 网站站点 + 一个控制台站点，端口与监听
+  范围不变（`default` 从 `network.httpPort` 派生的旧值起）。
 - **老目录会自动迁移**：启动时把 `<data>/web/*.js` 与 `<data>/wwwroot/` 搬进 `web/default/`
   （复制 → 校验 → 删原件，幂等；失败拒绝启动）。手工搬过就不用管。
-- **cookie 按站点分名**：浏览器不区分端口，「当前库」记成 `godb_db_<站点>`（主站点保持原名），
-  否则「在 A 站点切了库，B 站点跟着变」。会话不再用 cookie（见「会话与事务保持」），
+- **cookie 按站点分名**：浏览器不区分端口，「当前库」记成 `godb_db_<站点>`（控制台站点保持
+  原名），否则「在 A 站点切了库，B 站点跟着变」。会话不再用 cookie（见「会话与事务保持」），
   改成前端生成的 `X-Godb-Session` 头，天然不跨站点携带。
+- **HTTPS 不跟着控制台站点搬**：自动迁移不给 console 继承 httpsPort（证书按站点名存，新
+  站点没有证书）；要给控制台上 HTTPS，在站点管理里单独开一次，会自动签发。
 - **站点不是安全边界**：PG 端口仍然是一个端口服务所有库，`allowDbs` 只是「这个站点的脚本
   能碰哪些库」，不是授权体系。
 

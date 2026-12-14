@@ -1,7 +1,9 @@
 # godb 多站点设计（待确认后实现）
 
 > 目标：**一个进程、多个站点、每个站点一个端口、各自一套脚本与静态资源、各自绑定数据库**。
-> 控制台只在主站点；PG 协议不参与站点划分（仍是一个端口服务所有库）。
+> v5 起控制台独占一个专用站点（`console`，默认 18000，站点管理里不显示）；其余站点是
+> 纯网站站点，从 18001 起排，它们的 `/` 就是 `wwwroot/index.html`。PG 协议不参与站点
+> 划分（仍是一个端口服务所有库）。
 
 ## 一、目录布局
 
@@ -11,10 +13,11 @@
   catalog.json  tables/  wal.log …    默认库 godb（**保持不变**，不搬进 db/）
   db/<库名>/                          其它库（不变）
   web/
-    default/                  默认站点 = 主站点
+    console/                  控制台专用站点（mainSite，默认 18000，不在站点管理显示）
+    default/                  第一个网站站点（默认 18001）
       jsconfig.json  gojs.d.ts
       index.js  api/  lib/
-      wwwroot/                该站点的静态资源
+      wwwroot/                该站点的静态资源，/ 直接指向这里的 index.html
     blog/                     用户新建的站点（同样结构）
       api/  wwwroot/
 ```
@@ -34,14 +37,19 @@
 
 ```json
 {
-  "network": { "httpPort": 8080, "httpRemote": false, "pgPort": 6432, ... },
+  "network": { "httpPort": 18000, "httpRemote": false, "pgPort": 6432, ... },
   "sites": [
-    { "name": "default", "port": 8080, "remote": false },
-    { "name": "blog",    "port": 8081, "remote": true }
+    { "name": "default", "port": 18001, "remote": false },
+    { "name": "blog",    "port": 18002, "remote": true },
+    { "name": "console", "port": 18000 }
   ],
-  "mainSite": "default"
+  "mainSite": "console"
 }
 ```
+
+> v5 迁移：v4 的「单站点 default 占 18000 且身兼控制台」配置，启动时自动拆成上面
+> 的结构（脚本与静态仍留在 `web/default/`）。只在出厂形状上迁移；已改过端口或
+> 加过站点的配置不动。控制台站点不继承 httpsPort（新站点没证书），要 HTTPS 单独开。
 
 | 字段 | 规则 |
 |---|---|

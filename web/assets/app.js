@@ -8600,8 +8600,9 @@ async function saveSettings() {
       clearKey: document.getElementById('setAIClearKey').checked,
     },
     // 站点不在这页保存：站点管理已搬到工坊（/api/sites），设置页不再渲染站点卡片。
-    // 省略 sites 字段，后端读到 nil 就「不动站点」—— 别传空数组，那会被当成删光。
-    mainSite: (settingsData && settingsData.mainSite) || 'default',
+    // 省略 sites 和 mainSite：后端读到 nil/空就「不动站点」—— 别传空数组，那会被
+    // 当成删光；也别把 mainSite 兜底成 'default'（v5 起控制台在专用 console 站点，
+    // 那个兜底会在特殊情况下把控制台载体错误地改回 default）。
     // 超时开关不在这页改（在「监控」面板），但后端是按整体替换的，
     // 不原样带回去就会把用户已开的超时清成 0。
     timeouts: settingsData.timeouts || {},

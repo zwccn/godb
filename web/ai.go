@@ -5,13 +5,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// aiStreamIdle 是流式生成的空闲超时：连续这么久没收到上游 chunk 就判卡死。
+// 注意这不是「整条流的总时长」—— 模型持续输出时再久也不打断，只在真安静下来时才生效。
+// 傍晚上游排队、网络抖动时 silence 会变长，60s 足够宽容，又不会让真卡死无限挂着。
+// 两个值做成变量是为了测试能把 60s 压到毫秒级，生产路径不会改。
+var (
+	aiStreamIdle      = 60 * time.Second
+	aiStreamWatchTick = 2 * time.Second
 )
 
 // AI 自动编程的模型中继：把对话转发到用户配置的 OpenAI 兼容 chat/completions 接口。
@@ -189,7 +202,20 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), ai.Timeout())
+	// 超时策略：流式和非流式必须分开。
+	// 非流式是一次性响应，ai.Timeout() 掐总时长没问题。
+	// 流式不能用总超时 —— http.Client.Timeout / context.WithTimeout 会把「读完整条流」
+	// 也算进去，模型写长脚本常常超过 30s，傍晚上游排队更慢，于是生成到一半被硬掐。
+	// 流式改为：连接/收响应头用 ai.Timeout()，之后交空闲守护（见 streamUpstream），
+	// 只要持续有 chunk 就不限时，连续 aiStreamIdle（60s）没输出才判为卡死。
+	streaming := req.Stream
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if streaming {
+		ctx, cancel = context.WithCancel(r.Context()) // 客户端断开仍会自动取消
+	} else {
+		ctx, cancel = context.WithTimeout(r.Context(), ai.Timeout())
+	}
 	defer cancel()
 	endpoint := strings.TrimRight(ai.BaseURL, "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -202,7 +228,17 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		httpReq.Header.Set("Authorization", "Bearer "+ai.APIKey)
 	}
 
-	client := &http.Client{Timeout: ai.Timeout()}
+	var client *http.Client
+	if streaming {
+		// 不设 Client.Timeout：它会计入读 body 的时间，把长流掐断。
+		// ResponseHeaderTimeout 只覆盖「发出请求 → 收到响应头」，等于等待模型开始输出。
+		client = &http.Client{Transport: &http.Transport{
+			ResponseHeaderTimeout: ai.Timeout(),
+			DialContext:           (&net.Dialer{Timeout: ai.Timeout()}).DialContext,
+		}}
+	} else {
+		client = &http.Client{Timeout: ai.Timeout()}
+	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "调用模型失败：" + safeUpstreamErr(err)})
@@ -211,8 +247,8 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	// 流式：上游 SSE 逐块转给前端（自己解析成 delta，前端不用懂 OpenAI 的 chunk 格式）
-	if req.Stream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		s.streamUpstream(w, resp, ai.Model)
+	if streaming && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		s.streamUpstream(w, resp, ai.Model, cancel)
 		return
 	}
 
@@ -293,7 +329,7 @@ func (s *Server) handleAIPrompt(w http.ResponseWriter, r *http.Request) {
 // 为什么不直接把上游的 chunk 原样透传：不同厂商的 chunk 结构细节不一
 // （有的带 usage、有的 reasoning_content），统一在这层削平，前端只处理
 // 一种形状。reconcile 失败时也不能改 HTTP 状态码了（头已发），所以用 error 事件。
-func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, model string) {
+func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, model string, cancel context.CancelFunc) {
 	// SSE 的头：禁缓冲、长连接。http.Flusher 由 gzip 中间件透传（它有 Flush）。
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -310,17 +346,44 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 		}
 	}
 
+	// 空闲守护：lastChunk 每次收到上游数据就刷新。隔一段时间看一次，静默太久就 cancel
+	// 整个请求 ctx —— 正在阻塞的 sc.Scan() 会因此返回错误并退出。持续输出则完全不受限。
+	var lastChunk atomic.Int64
+	lastChunk.Store(time.Now().UnixNano())
+	var idleFired atomic.Bool
+	watchStop := make(chan struct{})
+	defer close(watchStop)
+	go func() {
+		tk := time.NewTicker(aiStreamWatchTick)
+		defer tk.Stop()
+		for {
+			select {
+			case <-watchStop:
+				return
+			case <-tk.C:
+				if time.Since(time.Unix(0, lastChunk.Load())) >= aiStreamIdle {
+					idleFired.Store(true)
+					cancel() // 掐断上游请求，让 sc.Scan() 醒来
+					return
+				}
+			}
+		}
+	}()
+
 	// 逐行读上游 SSE：`data: {json}` 或 `data: [DONE]`
 	var calls []aiToolCall // 流式累积的工具调用（按 index）
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20) // 单行上限 4MB，防超长 chunk
+	sawDone := false
 	for sc.Scan() {
+		lastChunk.Store(time.Now().UnixNano()) // 任何一行都算「还活着」（含注释/心跳行）
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || !strings.HasPrefix(line, "data:") {
 			continue
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			sawDone = true
 			break
 		}
 		var chunk struct {
@@ -376,7 +439,19 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 		}
 	}
 	if err := sc.Err(); err != nil {
-		emit(map[string]string{"error": "读取模型流失败：" + trimForClient(err.Error(), 200)})
+		if idleFired.Load() {
+			emit(map[string]string{"error": fmt.Sprintf("模型超过 %.0f 秒没有输出，已中断（可在设置里调大调用超时，或重试）", aiStreamIdle.Seconds())})
+		} else if errors.Is(err, context.Canceled) {
+			emit(map[string]string{"error": "生成已中断（连接断开），请重试"})
+		} else {
+			emit(map[string]string{"error": "读取模型流失败：" + trimForClient(err.Error(), 200)})
+		}
+		return
+	}
+	// 上游提前关连接（EOF）却没发 [DONE]：这是"生成到一半停了"的典型形态，
+	// 绝不能当成功 emit done —— 必须让前端知道回复不完整。
+	if !sawDone {
+		emit(map[string]string{"error": "模型连接中断，回复可能不完整，请重试"})
 		return
 	}
 	done := map[string]any{"done": true, "model": model}

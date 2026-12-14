@@ -1020,7 +1020,12 @@
         if (ev.done) return { reply: full, toolCalls: ev.tool_calls || [] };
       }
     }
-    return { reply: full, toolCalls: [] };
+    // 能走到这里说明流结束了却没收到 done —— 上游提前断流/被掐。
+    // 别把半截文本当成功返回，否则会拿着不完整的脚本去 check/write，用户还以为生成完了。
+    // 明确抛错让 send 提示重试。（ev.done 分支已 return，所以这里必然是没 done。）
+    throw new Error(full
+      ? '连接中断，回复可能不完整（已收到 ' + full.length + ' 字），请点「重试」'
+      : '连接中断，模型未返回内容，请点「重试」');
   }
 
   /* ---- 行级 diff（给结果卡展示，不阻塞）----
@@ -1560,5 +1565,6 @@
   window.aiPanel = { setOpen, isOpen, refreshState, parseBlocks, feedbackFromCheck,
     getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
     getContract: () => contract, reviewScript: reviewScript,
-    sanitizeForAPI: sanitizeForAPI, usageLine: usageLine }; // 供 ui_check / 手动调试
+    sanitizeForAPI: sanitizeForAPI, usageLine: usageLine,
+    chatStream: chatStream }; // 供 ui_check / 手动调试
 })();

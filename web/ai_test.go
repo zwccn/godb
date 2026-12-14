@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"godb/config"
 )
@@ -226,6 +227,73 @@ func TestAIChatStream(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
 		t.Errorf("Content-Type 应为 event-stream，得到 %q", ct)
+	}
+}
+
+// 上游发了半截 delta 就关连接（没 [DONE]）：必须回 error 事件，绝不能当成功 emit done。
+// 这正是"生成到一半停了却没报错"的形态；前端靠这条 error 提示用户重试。
+func TestAIChatStreamTruncatedWithoutDone(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w,
+			"data: {\"choices\":[{\"delta\":{\"content\":\"写了一半\"}}]}\n\n")
+		// 不写 [DONE]，直接结束响应
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	rec, _ := postAI(t, s, "127.0.0.1:1234",
+		`{"stream":true,"messages":[{"role":"user","content":"写"}]}`)
+	body := rec.Body.String()
+	if !strings.Contains(body, `"error"`) || !strings.Contains(body, "中断") {
+		t.Errorf("截流应回中文 error 事件，得到: %s", body)
+	}
+	if strings.Contains(body, `"done":true`) {
+		t.Errorf("截流不能当成功 emit done: %s", body)
+	}
+}
+
+// 空闲守护：上游发一段后就卡住不发，超过空闲阈值应中断并回中文错误（不是无限挂、也不是假 done）。
+// 把阈值/巡检间隔临时压到毫秒级，避免测试真等 60 秒。
+func TestAIChatStreamIdleGuard(t *testing.T) {
+	oldIdle, oldTick := aiStreamIdle, aiStreamWatchTick
+	aiStreamIdle, aiStreamWatchTick = 300*time.Millisecond, 50*time.Millisecond
+	defer func() { aiStreamIdle, aiStreamWatchTick = oldIdle, oldTick }()
+
+	blocked := make(chan struct{})
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"开头\"}}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done() // 等客户端（守护 cancel）断开
+		close(blocked)
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	rec, _ := postAI(t, s, "127.0.0.1:1234",
+		`{"stream":true,"messages":[{"role":"user","content":"写"}]}`)
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("空闲守护没有掐断上游请求")
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "没有输出") || !strings.Contains(body, `"error"`) {
+		t.Errorf("应回中文空闲超时错误，得到: %s", body)
+	}
+	if strings.Contains(body, `"done":true`) {
+		t.Errorf("卡死不能当成功 emit done: %s", body)
 	}
 }
 

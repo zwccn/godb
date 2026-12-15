@@ -3,7 +3,8 @@
    解析回复里的文件块 → check 校验 → 写入文件 → run 试运行 → 结果回灌。
 
    依赖 app.js 已定义的全局：el / api / toast；jsapp.js 的 jsaUrl / jswSite /
-   jswRefresh（本文件在其后加载）。对话历史只在内存里，切站点/刷新即丢。
+   jswRefresh（本文件在其后加载）。对话历史按站点持久化在 localStorage（图片不存），
+   切站点会写回旧 key 再载新 key（见 switchSiteHistory）；同站点刷新能接着聊。
 
    安全：
    - AI 文本一律用 textContent 进 DOM，绝不 innerHTML。
@@ -47,28 +48,65 @@
   let deleteCount = 0;   // 本回合累计删除数（用户发新消息时归零）
   let stopCtl = null;    // 当前流式的 AbortController（点「停止」时 abort）
   let toolCtl = null;    // 整轮工具执行的 AbortController（工具阶段点「停止」也要能掐断）
+  let toolRepeat = new Map(); // 工具签名 → 连续调用次数（原地打转检测，跨轮次累积）
 
   // 对话历史按站点隔离持久化：切站点/刷新能接着看，不同站点互不串。
-  function histKey() {
-    let site = '';
-    try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
+  // 关键：记录 history 当前属于哪个站点（historySite），不要每次 save 都读 jswSite ——
+  // 切站点时 jswSite 先变、loadHistory 后跑，中间若有 saveHistory 会把 A 的历史写进 B 的 key。
+  let historySite = '';
+  function currentSite() {
+    try { return (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) { return ''; }
+  }
+  function histKey(site) {
     return 'jsw.aiHistory:' + (site || 'default');
   }
   function loadHistory() {
+    historySite = currentSite();
     try {
-      const s = localStorage.getItem(histKey());
+      const s = localStorage.getItem(histKey(historySite));
       const arr = s ? JSON.parse(s) : [];
       // 兼容旧数据：以前把 tool / tool_calls 原样存了下来，刷新后发给后端会 400。
       history = Array.isArray(arr) ? sanitizeForAPI(arr) : [];
     } catch (e) { history = []; }
+  }
+  // 切站点：先把当前内存历史写回「它真正属于的」key，再载新站点的历史。
+  function switchSiteHistory() {
+    const now = currentSite();
+    if (now === historySite) return false; // 同站点事件（如刷新状态），不动历史
+    try {
+      const slim = sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) }));
+      localStorage.setItem(histKey(historySite), JSON.stringify(slim));
+    } catch (e) {}
+    loadHistory();
+    // 站点级会话状态一并重置：摘要、任务锚点、任务进度、删除预算都不跨站点。
+    lastSummary = '';
+    taskAnchor = null;
+    taskState = null;
+    deleteCount = 0;
+    rerenderMessages();
+    return true;
   }
   function saveHistory() {
     try {
       // 图片 base64 太大不进 localStorage：只存文本（图片仅本次会话内存里有）。
       // 同时把 tool / tool_calls 降级，别让"半成品对话"进持久化（见 sanitizeForAPI）。
       const slim = sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) }));
-      localStorage.setItem(histKey(), JSON.stringify(slim));
-    } catch (e) {}
+      // 写到 history 归属的站点 key，而不是此刻的 jswSite（切站点瞬间可能不一致）。
+      const target = historySite || currentSite();
+      const str = JSON.stringify(slim);
+      // 字节预算：localStorage 通常 5MB，历史最多给 2MB；超了丢最旧的消息再存。
+      if (str.length > 2 * 1024 * 1024 && slim.length > 2) {
+        let cut = slim.slice(-Math.max(2, Math.floor(slim.length / 2)));
+        localStorage.setItem(histKey(target), JSON.stringify(cut));
+        history = history.slice(history.length - cut.length);
+        toast('对话历史较大，已丢弃较旧部分以节省本地空间');
+      } else {
+        localStorage.setItem(histKey(target), str);
+      }
+    } catch (e) {
+      // QuotaExceeded 等：让用户知道历史没存上，别静默丢。
+      try { toast('保存对话历史失败（本地空间不足？），刷新后可能丢失', true); } catch (e2) {}
+    }
   }
   // 裁剪：保留最近 N 条，且尽量从 user 消息起头（别让第一条是孤立的 assistant）
   function trimHistory() {
@@ -78,7 +116,8 @@
     const anchor = (taskAnchor && history.indexOf(taskAnchor) >= 0) ? taskAnchor : null;
     const keep = anchor ? MAX_HISTORY_MSGS - 1 : MAX_HISTORY_MSGS;
     let cut = history.slice(history.length - keep);
-    if (anchor) cut.unshift(anchor);
+    // 锚点若已在 cut 里就别再 unshift，否则会给模型重复发同一条 user 消息。
+    if (anchor && cut.indexOf(anchor) < 0) cut.unshift(anchor);
     // 没锚点时尽量从 user 起头；但**绝不能删到空**（空数组会被后端 400 拒掉）。
     if (!anchor) {
       const start = cut.findIndex(m => m.role === 'user');
@@ -115,6 +154,12 @@
        - 一对完整（assistant.tool_calls 的每个 id 都有对应 tool 消息）→ 原样保留；
        - 不成对（缺 tool_call_id / 被裁剪切断）→ assistant 降级成纯文本、tool 丢弃。
      这样刷新恢复、历史裁剪、以及工具循环中途都能安全调用。 */
+  // 判断一条消息是不是「截图附带的用户消息」：工具循环里 screenshot 后会在 tool
+  // 消息之后插一条 user（文字+图片），它属于同一轮工具结果，配对扫描时要能穿过去。
+  function isShotFollowup(m) {
+    if (!m || m.role !== 'user' || !Array.isArray(m.content)) return false;
+    return m.content.some(p => p && p.type === 'image_url');
+  }
   function sanitizeForAPI(list) {
     const out = [];
     const src = list || [];
@@ -125,17 +170,29 @@
       if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
         const want = new Set(m.tool_calls.map(c => c && c.id).filter(Boolean));
         const tools = [];
+        const extras = []; // 夹在 tool 之间的截图 user 消息，配对完整时一并保留
         let j = i + 1;
-        while (j < src.length && src[j] && src[j].role === 'tool') { tools.push(src[j]); j++; }
+        while (j < src.length && src[j]) {
+          if (src[j].role === 'tool') { tools.push(src[j]); j++; continue; }
+          // 只有「截图附带消息」允许穿过配对扫描；其它 user/assistant 都算下一轮，停下。
+          if (isShotFollowup(src[j])) { extras.push(src[j]); j++; continue; }
+          break;
+        }
         const got = new Set(tools.map(t => t && t.tool_call_id).filter(Boolean));
-        const complete = want.size > 0 && Array.from(want).every(id => got.has(id));
+        // want ⊆ got（每个 tool_call 都有回执）且 got ⊆ want（没有幻觉/多余的 id）。
+        const complete = want.size > 0
+          && Array.from(want).every(id => got.has(id))
+          && Array.from(got).every(id => want.has(id));
         if (complete) {
           out.push(m);                              // 完整的一对：原样带回
           for (const t of tools) out.push(t);
+          for (const e of extras) out.push(e);      // 截图消息紧跟其后，别弄丢
         } else {
-          out.push({ role: 'assistant', content: contentToText(m.content) }); // 降级
+          // 降级：工具对不完整，assistant 变纯文本；tools 和截图消息都丢掉，
+          // 避免把孤立 tool（或多于的 id）发给后端触发 400。
+          out.push({ role: 'assistant', content: contentToText(m.content) });
         }
-        i = j - 1; // 跳过已处理的 tool 消息
+        i = j - 1; // 跳过已处理的 tool / 截图消息
         continue;
       }
       out.push({ role: m.role, content: m.content });
@@ -146,9 +203,10 @@
   // 粗略估算 token：中文约 1 字≈1 token，英文约 4 字符≈1 token。只做数量级提示。
   function estTokens(text) {
     const s = String(text || '');
+    const chars = Array.from(s); // 按码点数，别用 s.length（emoji 等增补平面会多算）
     let cjk = 0;
-    for (const ch of s) { const c = ch.codePointAt(0); if (c > 0x2e80) cjk++; }
-    const other = s.length - cjk;
+    for (const ch of chars) { const c = ch.codePointAt(0); if (c > 0x2e80) cjk++; }
+    const other = chars.length - cjk;
     return Math.round(cjk + other / 4);
   }
   // 金额按本机填的单价估（元/百万 tokens，设置页 AI 段），随模型自己改。
@@ -157,15 +215,22 @@
     const v = Number(localStorage.getItem(key));
     return Number.isFinite(v) && v > 0 ? v : 0;
   }
-  function usageLine(inText, outText) {
-    const tin = estTokens(inText);
-    const tout = estTokens(outText);
-    const base = '输入约 ' + tin + ' / 输出约 ' + tout + ' tokens';
+  // usage 是上游真实用量（{prompt_tokens, completion_tokens}），有就用它；
+  // 没有（老接口/不带 usage）才退回文本粗估。金额同理，单价缺一端就只报 tokens。
+  function usageLine(inText, outText, usage) {
+    let tin, tout, real = false;
+    if (usage && Number.isFinite(usage.prompt_tokens) && Number.isFinite(usage.completion_tokens)) {
+      tin = usage.prompt_tokens; tout = usage.completion_tokens; real = true;
+    } else {
+      tin = estTokens(inText); tout = estTokens(outText);
+    }
+    const base = (real ? '输入 ' + tin + ' / 输出 ' + tout + ' tokens'
+      : '输入约 ' + tin + ' / 输出约 ' + tout + ' tokens');
     const pin = unitPrice(PRICE_IN_KEY), pout = unitPrice(PRICE_OUT_KEY);
     if (!pin || !pout) return base + '（未设单价，不估金额）';
     const cost = tin / 1e6 * pin + tout / 1e6 * pout;
     const costStr = cost >= 0.01 ? cost.toFixed(3) : cost.toFixed(4);
-    return base + ' · 约 ¥' + costStr + '（按 ¥' + pin + '/' + pout + ' 每百万 tokens 估）';
+    return base + ' · 约 ¥' + costStr + '（按 ¥' + pin + '/' + pout + ' 每百万 tokens' + (real ? '' : ' 估') + '）';
   }
 
   function histChars(list) {
@@ -187,6 +252,10 @@
     const oldMsgs = list.slice(0, Math.max(0, list.length - KEEP_RECENT));
     const recent = list.slice(Math.max(0, list.length - KEEP_RECENT));
     if (!oldMsgs.length) return list;
+    // 任务锚点（本轮原始需求）绝不能被摘要掉：模型忘了目标就会瞎试/假装完成。
+    // 若它在被摘要的老消息里，摘要后原样钉回最前；若已在 recent 里则不动，别重复插。
+    const anchorKept = taskAnchor && recent.indexOf(taskAnchor) < 0 && oldMsgs.indexOf(taskAnchor) >= 0
+      ? taskAnchor : null;
     let summary = '';
     try {
       // 非流式、短回复；未配置/失败会抛，走下面的硬裁兜底
@@ -210,6 +279,8 @@
       merged = merged.slice(Math.max(0, merged.length - Math.ceil(merged.length * 0.6)));
       while (merged.length && merged[0].role !== 'user') merged.shift();
     }
+    // 锚点被摘要/硬裁挤出去了 → 钉回最前；trimHistory 还会再保护它一次。
+    if (anchorKept && merged.indexOf(anchorKept) < 0) merged.unshift(anchorKept);
     return merged;
   }
 
@@ -264,10 +335,10 @@
   }
 
   /* ---- 消息渲染 ----
-     AI 回复里的 ```js:路径 / ```del:路径 代码块用 <pre><code> 展示。
-     文本部分 textContent 填入，绝不用 innerHTML。 */
+     AI 回复里的 ```js:/html:/css:路径 / ```del:路径 代码块用 <pre><code> 展示，
+     带一个「复制」按钮。文本一律 textContent 进 DOM，绝不用 innerHTML。 */
   function renderBubbleText(container, text) {
-    const re = /```(js|del):([^\n`]+)\n([\s\S]*?)```/g;
+    const re = /```(js|html|css|del):([^\n`]+)\n([\s\S]*?)```/g;
     let last = 0, m;
     const pushText = s => {
       if (!s) return;
@@ -277,20 +348,49 @@
     };
     while ((m = re.exec(text)) !== null) {
       pushText(text.slice(last, m.index));
-      const label = el('div', '', (m[1] === 'del' ? '删除 ' : '文件 ') + m[2].trim());
+      const kind = m[1];
+      const label = el('div', '', (kind === 'del' ? '删除 ' : '文件 ') + m[2].trim());
       label.style.cssText = 'font-size:calc(10px * var(--fs));color:var(--text-3);margin-top:6px;';
       container.appendChild(label);
-      if (m[1] === 'js') {
+      if (kind !== 'del') {
+        const body = m[3].replace(/\n$/, '');
         const pre = document.createElement('pre');
         const code = document.createElement('code');
-        code.textContent = m[3].replace(/\n$/, '');
+        code.textContent = body;
         pre.appendChild(code);
         container.appendChild(pre);
+        // 复制按钮：用 DOM 构造，点击时把原文写进剪贴板。
+        const copy = el('button', 'btn btn-sm', '复制');
+        copy.type = 'button';
+        copy.style.cssText = 'font-size:calc(10px * var(--fs));margin:2px 0 6px;';
+        copy.addEventListener('click', async () => {
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(body);
+            else {
+              const ta = document.createElement('textarea');
+              ta.value = body; document.body.appendChild(ta); ta.select();
+              document.execCommand('copy'); document.body.removeChild(ta);
+            }
+            toast('已复制 ' + m[2].trim());
+          } catch (e) { toast('复制失败，请手动选中', true); }
+        });
+        container.appendChild(copy);
       }
       last = re.lastIndex;
     }
     pushText(text.slice(last));
     if (!text) container.appendChild(document.createTextNode('（空回复）'));
+  }
+
+  // 元信息行（耗时/token/成本）：不是错误，别用红色 .err 样式，走低调的 meta 样式。
+  function addMetaLine(text) {
+    const empty = msgsBox.querySelector('.jsw-ai-empty');
+    if (empty) empty.remove();
+    const wrap = el('div', 'jsw-ai-msg meta');
+    const bubble = el('div', 'bubble', text);
+    wrap.appendChild(bubble);
+    msgsBox.appendChild(wrap);
+    msgsBox.scrollTop = msgsBox.scrollHeight;
   }
 
   function addMessage(role, text, isErr, histMsg) {
@@ -409,8 +509,23 @@
     wrap.appendChild(bubble);
     msgsBox.appendChild(wrap);
     msgsBox.scrollTop = msgsBox.scrollHeight;
+    // 增量渲染：update 拿到的是累积全文，只追加新增的那段，别每次都把全文重新
+    // 赋给 textContent（长回复下 O(n²) 卡顿）。滚动用 rAF 节流，一帧最多滚一次。
+    let shownLen = 0;
+    let scrollQueued = false;
+    const queueScroll = () => {
+      if (scrollQueued) return;
+      scrollQueued = true;
+      requestAnimationFrame(() => { scrollQueued = false; msgsBox.scrollTop = msgsBox.scrollHeight; });
+    };
     return {
-      update: t => { live.textContent = t; msgsBox.scrollTop = msgsBox.scrollHeight; },
+      update: t => {
+        if (t.length > shownLen) {
+          live.appendChild(document.createTextNode(t.slice(shownLen)));
+          shownLen = t.length;
+          queueScroll();
+        }
+      },
       finish: t => {
         bubble.textContent = '';
         renderBubbleText(bubble, t || '（空回复）');
@@ -650,7 +765,7 @@
   }
 
   /* ---- 写文件：先 GET 探测存在性 → 存在则 PUT(带 If-Match)，不存在则先 new 再 PUT ---- */
-  async function putFile(path, content) {
+  async function putFile(path, content, signal) {
     let etag = '', exists = false, oldContent = '';
     // api() 对 404 不抛异常，直接返回 {error:"gojs: 脚本不存在"}。
     // 所以只要 GET 没拿到 content，就当"不存在"→ 先 new 再 PUT。
@@ -673,7 +788,7 @@
     const headers = { 'Content-Type': 'text/plain; charset=utf-8' };
     if (etag) headers['If-Match'] = etag;
     const res = await fetch(jurl('/api/jsapp/file?path=' + encodeURIComponent(path)), {
-      method: 'PUT', headers: headers, body: content,
+      method: 'PUT', headers: headers, body: content, signal: signal,
     });
     const text = await res.text();
     let data = {};
@@ -694,8 +809,8 @@
     return null;
   }
 
-  async function checkFile(path, content) {
-    const d = await api(jurl('/api/jsapp/check'), { path: path, content: content });
+  async function checkFile(path, content, signal) {
+    const d = await api(jurl('/api/jsapp/check'), { path: path, content: content }, signal);
     if (d && d.error && !('ok' in d)) throw new Error(d.error);
     return d; // {ok:true} | {ok:false, error:{line,col,message}}
   }
@@ -862,12 +977,12 @@
         if (p === 'db.js') return '错误：db.js 是配置，禁止 AI 修改';
         const isJS = /\.js$/i.test(p);
         if (isJS) {
-          const chk = await checkFile(p, content);
+          const chk = await checkFile(p, content, signal);
           if (chk && chk.ok === false && chk.error) {
             return '语法错误：第 ' + chk.error.line + ' 行第 ' + chk.error.col + ' 列 ' + chk.error.message + '。请修改后重新 write_file。';
           }
         }
-        const put = await putFile(p, content);
+        const put = await putFile(p, content, signal);
         const note = await reloadOpenTab(p);
         if (taskState) taskState.files.push(p);
         let out = (put.existed ? '已覆盖 ' : '已新建 ') + p + (isJS ? '（语法校验通过' : '');
@@ -889,7 +1004,7 @@
         const p = String(args.path || '').trim();
         if (!p) return '错误：缺少 path';
         if (!(await confirmDeletes([p]))) return '用户取消了删除 ' + p;
-        await deleteFile(p);
+        await deleteFile(p, signal);
         if (taskState) taskState.files.push(p);
         return '已删除 ' + p + '（进回收站）';
       }
@@ -1005,21 +1120,24 @@
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
-      // SSE 以空行分隔事件；逐条取出 `data:` 后的 JSON
-      let idx;
-      while ((idx = buf.indexOf('\n\n')) >= 0) {
+      // SSE 以空行分隔事件：兼容 \n\n 与 \r\n\r\n（代理可能注入 CRLF）。
+      let idx, sep = 2;
+      while ((idx = buf.indexOf('\n\n')) >= 0 || (idx = buf.indexOf('\r\n\r\n')) >= 0) {
+        sep = buf.slice(idx, idx + 2) === '\r\n' ? 4 : 2;
         const rawEvent = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        const line = rawEvent.split('\n').find(l => l.startsWith('data:'));
-        if (!line) continue;
-        const payload = line.slice(5).trim();
+        buf = buf.slice(idx + sep);
+        // 多行 data: 按规范要用 \n 拼起来（后端目前是单行紧凑 JSON，这里顺手兼容）。
+        const lines = rawEvent.split(/\r?\n/).filter(l => l.startsWith('data:'));
+        if (!lines.length) continue;
+        const payload = lines.map(l => l.slice(5).trim()).join('\n');
         let ev;
         try { ev = JSON.parse(payload); } catch (e) { continue; }
         if (ev.error) throw new Error(ev.error);
         if (ev.delta) { full += ev.delta; onDelta(full); }
-        if (ev.done) return { reply: full, toolCalls: ev.tool_calls || [] };
+        if (ev.done) return { reply: full, toolCalls: ev.tool_calls || [], usage: ev.usage || null };
       }
     }
+    buf += decoder.decode(); // flush 残留的多字节字符，别丢最后一个字
     // 能走到这里说明流结束了却没收到 done —— 上游提前断流/被掐。
     // 别把半截文本当成功返回，否则会拿着不完整的脚本去 check/write，用户还以为生成完了。
     // 明确抛错让 send 提示重试。（ev.done 分支已 return，所以这里必然是没 done。）
@@ -1103,8 +1221,8 @@
     return ok;
   }
 
-  async function deleteFile(path) {
-    const d = await api(jurl('/api/jsapp/delete'), { path: path });
+  async function deleteFile(path, signal) {
+    const d = await api(jurl('/api/jsapp/delete'), { path: path }, signal);
     if (d && d.error) throw new Error(d.error);
     return d;
   }
@@ -1282,6 +1400,7 @@
     if (!text && !imgs.length) return; // 纯图也能发（"照着这个画"）
     setBusy(true);
     deleteCount = 0; // 新回合，删除预算归零
+    toolRepeat = new Map(); // 新回合，工具原地打转计数归零
     aborted = false;
     toolCtl = new AbortController(); // 覆盖整轮（含所有工具调用），点「停止」时一并掐断
     // 历史里存多模态 content；图片 base64 很大，持久化时会被剥成占位（见 saveHistory）
@@ -1319,7 +1438,7 @@
         }
         updateTaskBar({ step: round + 1, cur: '等待模型回复' });
         const stream = startStreamBubble();
-        let res = { reply: '', toolCalls: [] };
+        let res = { reply: '', toolCalls: [], usage: null };
         stopCtl = new AbortController();
         const t0 = (window.performance && performance.now) ? performance.now() : Date.now();
         try {
@@ -1351,7 +1470,7 @@
         const dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
         // 输入估算 = system + 已发历史；输出 = 本轮回复
         const inText = system + '\n' + history.map(m => contentToText(m.content)).join('\n');
-        addMessage('assistant', '用时 ' + (dt / 1000).toFixed(1) + 's · ' + usageLine(inText, reply), true);
+        addMetaLine('用时 ' + (dt / 1000).toFixed(1) + 's · ' + usageLine(inText, reply, res.usage));
 
         // ---- tools 模式：模型返回的是工具调用，执行后把结果回灌，再让它继续 ----
         if (useTools && toolCalls.length) {
@@ -1359,13 +1478,32 @@
           history.push(asstMsg);
           const lines = [];
           let doneCall = null;
+          // 原地打转检测：同一工具 + 同一参数连续重复 ≥3 次就回灌提醒，避免模型反复
+          // read_file(同一路径) 把步数烧光。签名跨轮次累积（放 send 级，见 toolRepeat）。
           for (const call of toolCalls) {
             if (aborted) break; // 工具阶段点了停止：不再启动后续工具
             const nm = (call.function && call.function.name) || '?';
+            if (nm === 'done') {
+              // done 一到就停：同一批里排在 done 后面的工具不再执行（以前会照跑不误）。
+              const doneOut = await execToolCall(call, toolCtl && toolCtl.signal);
+              doneCall = { out: doneOut, args: call };
+              lines.push({ text: '工具 done → ' + doneOut.split('\n')[0].slice(0, 100) });
+              history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: doneOut });
+              break;
+            }
+            const sig = nm + '|' + String((call.function && call.function.arguments) || '');
+            toolRepeat.set(sig, (toolRepeat.get(sig) || 0) + 1);
+            if (toolRepeat.get(sig) >= 3) {
+              const hint = '你已连续 ' + toolRepeat.get(sig) + ' 次用完全相同的参数调用 ' + nm
+                + '。请在下一条回复里换一种做法，或直接用 done(summary) 说明卡在哪里——不要再用相同参数重试。';
+              history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: hint });
+              lines.push({ text: '工具 ' + nm + ' → ⚠ 检测到原地打转，已提醒 AI 换思路' });
+              toolRepeat.set(sig, 0); // 提醒过就清零，给模型一次改过的机会
+              continue;
+            }
             updateTaskBar({ cur: '执行 ' + nm });
             const out = await execToolCall(call, toolCtl && toolCtl.signal);
             if (aborted) break; // 工具执行中点了停止：结果不回灌，直接收尾
-            if (nm === 'done') doneCall = { out: out, args: call };
             lines.push({ text: '工具 ' + nm + ' → ' + out.split('\n')[0].slice(0, 100) });
             history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: out });
             // 截图结果：工具消息只能放文本，图片得另发一条 user 消息才看得到
@@ -1511,11 +1649,16 @@
     saveHistory();
     hideTaskBar();
     input.value = contentToText(lastUser.content);
+    // 图片不能从历史还原（持久化只存文本）：明确告知，别让用户以为重试还带着图。
+    if (Array.isArray(lastUser.content) && lastUser.content.some(p => p && p.type === 'image_url')) {
+      toast('这条消息原有的图片不会随重试带回，请重新贴图', true);
+    }
     send();
   });
   // 编辑上一条：把最后一条 user 放回输入框（不立即发），便于改一改再发
   clearBtn.addEventListener('click', () => {
     if (busy) return;
+    if (history.length && !window.confirm('清空当前站点的全部对话历史？此操作不可撤销。')) return;
     hideTaskBar();
     history = [];
     deleteCount = 0;
@@ -1526,7 +1669,12 @@
     if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
   });
 
-  window.addEventListener('jsw:workspace-open', refreshState);
+  window.addEventListener('jsw:workspace-open', () => {
+    // 切站点先切历史（写回旧 key、载新 key、重画），再刷新配置状态。
+    // 以前只 refreshState：内存里还是 A 的对话，发一条就把 A 写进 B 的 key —— 串味。
+    switchSiteHistory();
+    refreshState();
+  });
   document.addEventListener('click', ev => {
     if (ev.target === toggleBtn && isOpen()) refreshState();
   });
@@ -1564,6 +1712,7 @@
 
   window.aiPanel = { setOpen, isOpen, refreshState, parseBlocks, feedbackFromCheck,
     getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
+    getHistorySite: () => historySite, switchSiteHistory: switchSiteHistory,
     getContract: () => contract, reviewScript: reviewScript,
     sanitizeForAPI: sanitizeForAPI, usageLine: usageLine,
     chatStream: chatStream }; // 供 ui_check / 手动调试

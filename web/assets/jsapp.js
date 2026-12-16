@@ -3049,8 +3049,9 @@ window.jswReloadTab = jswReloadTab;
   // 编辑区至少留 420px 宽 / 190px 高，别把代码区挤没
   const clampSide = w => Math.max(140, Math.min(w, Math.max(180, body.clientWidth - 420)));
   const clampPanel = h => Math.max(96, Math.min(h, Math.max(120, body.clientHeight - 190)));
-  // 右栏：往左拖变宽（vr = 反向 v）；给编辑区+文件树至少留 480px
-  const clampAI = w => Math.max(260, Math.min(w, Math.max(280, body.clientWidth - 480)));
+  // 右栏：往左拖变宽（vr = 反向 v）；给编辑区+文件树至少留 480px。
+  // 下限 320 对齐 CSS min-width —— 再窄底部图标按钮就该挤爆了。
+  const clampAI = w => Math.max(320, Math.min(w, Math.max(340, body.clientWidth - 480)));
 
   // 通用拖拽：axis=v 用 X 位移(往右变宽)，vr 用 X 反向(往左变宽)，h 用反向 Y(往上变高)
   function bind(grip, axis, cls, getStart, clamp, apply, save, reset) {

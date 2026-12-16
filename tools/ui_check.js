@@ -2464,6 +2464,50 @@ class CDP {
     check('设置页默认停在「连接」，一屏只显示一组',
       setTabs.active === '连接' && setTabs.panes.join() === 'conn', setTabs.active + ' / ' + setTabs.panes.join());
 
+    /* AI 模型接入：服务商预设下拉。选一项自动填地址+模型；手改后回退"自定义"。
+       测试内部恢复初值，避免污染后面靠 dirty 计数做的断言。 */
+    const aiPreset = await cdp.eval(`(() => {
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'ai').click();
+      const sel = document.getElementById('setAIPreset');
+      const url = document.getElementById('setAIBaseURL');
+      const model = document.getElementById('setAIModel');
+      const opts = sel ? [...sel.options].map(o => o.value) : [];
+      // 下拉美化：隐藏原生箭头 + 自绘 chevron + 非白底 + label 仍关联
+      const scs = sel ? getComputedStyle(sel) : null;
+      const swrap = sel && sel.closest('.set-sel');
+      const look = { appearance: scs ? scs.appearance : '',
+        arrow: !!swrap && !!swrap.querySelector('.set-sel-arrow svg'),
+        white: !!scs && /rgb\\(255,\\s*255,\\s*255\\)/.test(scs.backgroundColor),
+        labelFor: (document.querySelector('.set-row label[for="setAIPreset"]') || {}).htmlFor || '' };
+      const oldUrl = url.value, oldModel = model.value, oldSel = sel.value;
+      sel.value = 'deepseek';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const deep = { url: url.value, model: model.value };
+      // 手改模型 → 下拉应回退自定义
+      model.value = 'my-own-model';
+      model.dispatchEvent(new Event('input', { bubbles: true }));
+      const afterEdit = sel.value;
+      // 恢复
+      sel.value = oldSel; url.value = oldUrl; model.value = oldModel;
+      model.dispatchEvent(new Event('input', { bubbles: true }));
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
+      return { opts, deep, afterEdit, look };
+    })()`);
+    check('AI 接入有服务商预设下拉（8 家 + 自定义）',
+      aiPreset.opts.length === 9 && aiPreset.opts.includes('deepseek')
+      && aiPreset.opts.includes('qwen') && aiPreset.opts[0] === '__custom__',
+      aiPreset.opts.join('/'));
+    check('AI 预设选 DeepSeek 自动填地址与模型',
+      aiPreset.deep.url === 'https://api.deepseek.com/v1'
+      && aiPreset.deep.model === 'deepseek-v4-flash',
+      aiPreset.deep.url + ' / ' + aiPreset.deep.model);
+    check('AI 手改模型后预设回退自定义', aiPreset.afterEdit === '__custom__', aiPreset.afterEdit);
+    const presetLook = aiPreset.look || {};
+    check('AI 服务商下拉已美化：隐藏原生箭头 + 自绘 chevron，非白底，label 仍关联',
+      presetLook.appearance === 'none' && presetLook.arrow && !presetLook.white
+      && presetLook.labelFor === 'setAIPreset',
+      JSON.stringify(presetLook));
+
     /* 站点页签已经从这里搬走：站点是 JS 应用这个子系统的组成部分，
        新增 / 端口 / 库白名单 / 删除都在 JS 应用页里（那里的断言在 jsa 段）。 */
     /* 正文/底栏/标题/tab 统一贴主区左右各 20px（--set-gut），四条左边界
@@ -7873,6 +7917,33 @@ class CDP {
     check('AI 批量队列/任务记录 UI：按钮、进度条、弹窗、驱动接口齐全',
       qUI.batch && qUI.tasks && qUI.qbar && qUI.qmodal && qUI.tmodal && qUI.driver,
       JSON.stringify(qUI));
+
+    // 底部按钮改图标 + 面板最小宽度/默认 1/3：窄面板下文字按钮会挤到溢出。
+    const aiLayout = await cdp.eval(`(() => {
+      const ids = ['btnJswAIImage','btnJswAIClear','btnJswAITasks','btnJswAIQueue',
+        'btnJswAIRetry','btnJswAIStop','btnJswAISend'];
+      const btns = ids.map(id => document.getElementById(id)).filter(Boolean);
+      const icons = btns.filter(b => b.querySelector('svg')).length;
+      const toolCls = btns.filter(b => b.classList.contains('jsw-ai-tool')).length;
+      const labels = btns.filter(b => b.getAttribute('aria-label') || b.textContent.trim()).length;
+      const ai = document.getElementById('jswAI');
+      // 清掉可能存过的拖拽宽度，量的是「默认」而不是用户调过的状态
+      if (ai) { ai.style.removeProperty('--jsw-ai-w'); }
+      const cs = ai ? getComputedStyle(ai) : null;
+      return { count: btns.length, icons, toolCls, labels,
+        sendText: (document.getElementById('btnJswAISend') || {}).textContent || '',
+        minW: cs ? cs.minWidth : '', basis: cs ? cs.flexBasis : '',
+        vw: window.innerWidth };
+    })()`);
+    check('AI 底部按钮用图标（SVG + 无障碍名），发送仍带文字',
+      aiLayout.count === 7 && aiLayout.icons === 7 && aiLayout.toolCls === 6
+      && aiLayout.labels === 7 && /发送/.test(aiLayout.sendText),
+      JSON.stringify(aiLayout));
+    const wantBasis = Math.max(320, Math.min(aiLayout.vw / 3, 600));
+    check('AI 面板设最小宽度 320px，默认宽度为屏幕 1/3（320–600 夹逼）',
+      aiLayout.minW === '320px'
+      && Math.abs(parseFloat(aiLayout.basis) - wantBasis) <= 2,
+      `${aiLayout.minW} / ${aiLayout.basis} / 期望 ${wantBasis.toFixed(1)} / vw=${aiLayout.vw}`);
 
     // v1.36：步骤轨迹/补充指示、程序断言加硬、describe_table/query_db、schema 摘要、后端存储
     const v136 = await cdp.eval(`(() => {

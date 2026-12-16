@@ -8234,17 +8234,82 @@ function renderPerfPane(box, d, rt) {
 /* ---- AI：模型接入 ----
    密钥不回显明文，只给"有没有"和末四位；留空 = 沿用旧值，勾选清除才显式清空。
    AI 面板只允许本机调用（密钥在本机），远程填了也用不了 —— 下面明确写出来。 */
+
+// 主流 OpenAI 兼容服务商预设：选中即填接口地址 + 模型名。
+// 单价刻意不预填 —— 各家价格会变，拿快照价冒充账单不如留空让用户自己填。
+// baseUrl 填到版本段为止（各家 v1/v4/v3 不一），后端统一拼 /chat/completions。
+const AI_PRESETS = [
+  { id: 'openai',   name: 'OpenAI',             baseUrl: 'https://api.openai.com/v1',                       model: 'gpt-4o-mini' },
+  { id: 'deepseek', name: 'DeepSeek',           baseUrl: 'https://api.deepseek.com/v1',                     model: 'deepseek-v4-flash' },
+  { id: 'qwen',     name: '阿里百炼 · 通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3-coder-plus' },
+  { id: 'glm',      name: '智谱 GLM',            baseUrl: 'https://open.bigmodel.cn/api/paas/v4',            model: 'glm-4.5' },
+  { id: 'kimi',     name: 'Moonshot Kimi',      baseUrl: 'https://api.moonshot.cn/v1',                      model: 'kimi-k2.5' },
+  { id: 'doubao',   name: '豆包 · 火山方舟',     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',        model: '' },
+  { id: 'hunyuan',  name: '腾讯混元',            baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1',        model: 'hunyuan-turbo' },
+  { id: 'ollama',   name: '本地 Ollama',         baseUrl: 'http://localhost:11434/v1',                      model: '' },
+];
+const AI_MODEL_PH = 'gpt-4o-mini / qwen-plus';
+
 function renderAIPane(box, d) {
   box.appendChild(el('div', 'set-lead',
     '配置自带 API Key 的 OpenAI 兼容模型，给 gojs 工作区右侧的 AI 面板用。改完保存立即生效。'));
 
   const ai = d.ai || {};
   box.appendChild(el('div', 'set-sec', '模型接入'));
-  box.appendChild(setRow('接口地址',
-    textInput('setAIBaseURL', ai.baseUrl || '', 'https://api.openai.com/v1'),
-    '填到 /v1 为止，末尾斜杠无所谓'));
-  box.appendChild(setRow('模型名',
-    textInput('setAIModel', ai.model || '', 'gpt-4o-mini / qwen-plus')));
+
+  // 服务商预设：选一项自动填好地址和模型，省得用户去各家文档抄 URL。
+  // 选中"自定义"时保持现有值不动；已保存的自定义配置也能正确回显为"自定义"。
+  const presetSel = document.createElement('select');
+  presetSel.id = 'setAIPreset';
+  const customOpt = document.createElement('option');
+  customOpt.value = '__custom__';
+  customOpt.textContent = '自定义（手工填写）';
+  presetSel.appendChild(customOpt);
+  for (const p of AI_PRESETS) {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = p.name;
+    presetSel.appendChild(o);
+  }
+  const normURL = s => (s || '').replace(/\/+$/, '').toLowerCase();
+  const hit = AI_PRESETS.find(p => normURL(p.baseUrl) === normURL(ai.baseUrl));
+  presetSel.value = hit ? hit.id : '__custom__';
+  // 原生 select 各皮肤下都是白底黑字，跟设置页格格不入。包一层画 currentColor 箭头，
+  // 收起态的配色和边框跟旁边的输入框一致；id 仍是 setAIPreset，逻辑/测试照旧绑定。
+  const presetWrap = el('div', 'set-sel');
+  presetWrap.appendChild(presetSel);
+  const presetArrow = el('span', 'set-sel-arrow');
+  presetArrow.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+  presetWrap.appendChild(presetArrow);
+  const presetRow = el('div', 'set-row');
+  const presetLab = el('label', '', '服务商预设');
+  presetLab.htmlFor = 'setAIPreset';
+  presetRow.appendChild(presetLab);
+  presetRow.appendChild(presetWrap);
+  presetRow.appendChild(el('span', 'unit', '选中主流厂商自动填地址和模型；单价按自己账单填'));
+  box.appendChild(presetRow);
+
+  const baseUrlIn = textInput('setAIBaseURL', ai.baseUrl || '', 'https://api.openai.com/v1');
+  const modelIn = textInput('setAIModel', ai.model || '', AI_MODEL_PH);
+  presetSel.addEventListener('change', () => {
+    const p = AI_PRESETS.find(x => x.id === presetSel.value);
+    if (p) {
+      baseUrlIn.value = p.baseUrl;
+      modelIn.value = p.model || '';
+    }
+    refreshDirty();
+  });
+  // 手改地址或模型、和当前预设对不上时，下拉回退到“自定义”，免得名不对板。
+  const syncPreset = () => {
+    const p = AI_PRESETS.find(x => x.id === presetSel.value);
+    if (p && (normURL(baseUrlIn.value) !== normURL(p.baseUrl) || modelIn.value !== p.model)) {
+      presetSel.value = '__custom__';
+    }
+  };
+  baseUrlIn.addEventListener('input', syncPreset);
+  modelIn.addEventListener('input', syncPreset);
+  box.appendChild(setRow('接口地址', baseUrlIn, '填到 /v1 为止，末尾斜杠无所谓'));
+  box.appendChild(setRow('模型名', modelIn));
 
   // 密钥：密码框留空 + "已设置·末四位"提示，跟密码框同一套交互。
   const keyWrap = el('div', 'pw-wrap');

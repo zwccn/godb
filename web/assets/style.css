@@ -7602,67 +7602,30 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   margin: 6px 12px 10px;
 }
 
-/* ---- 试运行条 ----
-   夹在编辑器和提示条之间：改完代码视线不用离开这一页，点「运行」就能看到
-   状态码和返回体。三个控件宽度各自固定比例，窄屏下也不会把「运行」挤出去。 */
-#jsfilePanel .jsf-run {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  /* 允许换行：结果区（预览/源码）要独占一行。不换行的话它会被挤在
-     方法/查询串/按钮后面，变成右下角一个小方块。 */
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-2);
-}
-#jsfilePanel .jsf-out-wrap { flex: 1 1 100%; margin-top: 4px; }
+/* ---- 结果标签里的请求栏 ----
+   请求方法 / 查询串 / 请求体 / 运行 / 状态 / 视图切换并成一条，
+   取代旧的底部「输出」面板 —— 请求和结果第一次在同一屏。 */
 #jsfilePanel .jsf-run-method,
 #jsfilePanel .jsf-run-input {
-  padding: 5px 8px;
+  padding: 4px 8px;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 5px;
   color: var(--text);
   font-family: var(--mono);
-  font-size: calc(12px * var(--fs));
+  font-size: calc(11.5px * var(--fs));
   outline: none;
 }
-#jsfilePanel .jsf-run-method { flex: 0 0 auto; width: 86px; }
-#jsfilePanel .jsf-run-input { flex: 1 1 0; min-width: 0; }
+#jsfilePanel .jsf-run-method { flex: 0 0 auto; width: 78px; }
+#jsfilePanel .jsf-run-input { flex: 1 1 0; min-width: 70px; }
 /* 请求体比查询串长得多，给它多一倍宽度 */
 #jsfilePanel .jsf-run-body { flex: 1.6 1 0; }
 #jsfilePanel .jsf-run-method:focus,
 #jsfilePanel .jsf-run-input:focus { border-color: var(--accent); }
-#jsfilePanel .jsf-run-meta {
-  flex: 0 0 auto;
-  font-family: var(--mono);
-  font-size: calc(11.5px * var(--fs));
-  color: var(--text-3);
-  white-space: nowrap;
-}
-/* 2xx/3xx 用主色、4xx/5xx 用危险色：一眼分开"跑通了"和"脚本报错了" */
-#jsfilePanel .jsf-run-meta.ok { color: var(--accent); }
-#jsfilePanel .jsf-run-meta.bad { color: var(--danger); }
 
-/* 结果面板：占剩下的空间里的一块，超长自己滚，不把编辑器挤没 */
-#jsfilePanel .jsf-run-out {
-  flex: 0 1 auto;
-  max-height: 34%;
-  overflow: auto;
-  margin: 0 12px 8px;
-  padding: 9px 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: calc(12px * var(--fs));
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
+/* 静态网页预览：方法/查询串/请求体对 html 没意义，收起来 */
+#jsfilePanel .jsw-result-bar.static-mode .jsf-run-method,
+#jsfilePanel .jsw-result-bar.static-mode .jsf-run-input { display: none; }
 
 /* true / false / null 用数字色（和 JS 主题的习惯一致，也区别于关键字） */
 .cm-s-godb .cm-atom { color: var(--warn-text); }
@@ -7938,6 +7901,69 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   cursor: pointer;
 }
 .jsw-icon:hover { background: var(--hint-active-bg); color: var(--text); }
+
+/* 问题角标：平时是灰的 0，有语法错才变红，点开是浮层列表 */
+.jsw-prob-btn { position: relative; display: inline-flex; align-items: center; gap: 3px; padding: 1px 4px; }
+.jsw-prob-btn svg { width: 13px; height: 13px; }
+.jsw-prob-count {
+  font-family: var(--mono);
+  font-size: calc(10px * var(--fs));
+  color: var(--text-3);
+}
+.jsw-prob-count.has-prob {
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: var(--on-accent);
+  text-align: center;
+}
+
+/* 侧栏浮层：问题列表 / 回收站共用一个壳，绝对定位贴在按钮或鼠标处 */
+.jsw-side { position: relative; }
+.jsw-side-pop {
+  position: absolute;
+  z-index: 40;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  max-height: 60vh;
+  overflow: auto;
+  padding: 5px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-1);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .18);
+  font-size: calc(11.5px * var(--fs));
+}
+.jsw-side-pop.hidden { display: none; }
+.jsw-pop-head {
+  padding: 4px 12px 7px;
+  color: var(--text-2);
+  font-size: calc(10.5px * var(--fs));
+  letter-spacing: .5px;
+  border-bottom: 1px solid var(--border-soft);
+  margin-bottom: 4px;
+}
+.jsw-pop-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  width: 100%;
+  padding: 5px 12px;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: calc(11px * var(--fs));
+  color: var(--text-2);
+  cursor: pointer;
+}
+.jsw-pop-row:hover { background: var(--hint-active-bg); }
+.jsw-pop-row .jsw-prob-file { color: var(--text); flex: 1 1 100%; }
+.jsw-pop-row .jsw-prob-pos { color: var(--danger); flex: 0 0 auto; }
+.jsw-pop-row .jsw-prob-msg { color: var(--text-2); flex: 1 1 auto; }
+
 .jsw-tree {
   flex: 1 1 auto;
   min-height: 0;
@@ -8038,59 +8064,64 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 .jsw-ed { position: absolute; inset: 0; display: none; }
 .jsw-ed.on { display: block; }
 .jsw-ed .CodeMirror { height: 100%; }
+/* 运行结果标签：用一个小标记跟普通文件区分 */
+.jsw-tab.jsw-tab-result .jsw-tab-name::before {
+  content: '▷';
+  color: var(--accent);
+  margin-right: 5px;
+}
+.jsw-tab.jsw-tab-result { background: var(--bg-2); }
+/* 结果面板占满编辑区：顶栏 + 预览/源码 */
+.jsw-ed.jsw-result.on { display: flex; flex-direction: column; }
+.jsw-result-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--fs));
+  color: var(--text-3);
+}
+.jsw-result-bar .grow { flex: 1 1 8px; }
+.jsw-result-bar .btn-sm { flex: 0 0 auto; }
+.jsw-result-meta { color: var(--text-2); font-family: var(--mono); white-space: nowrap; }
+.jsw-result-meta.ok { color: var(--accent); }
+.jsw-result-meta.bad { color: var(--danger); }
+/* 静态预览时请求控件收起、运行按钮隐藏，grow 会把状态与视图按钮推到左边 */
+.jsw-result-bar.static-mode .grow { flex-basis: 1px; }
+.jsw-result-view {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 4px;
+  padding: 2px 9px;
+  font: inherit;
+  cursor: pointer;
+}
+.jsw-result-view:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-border); }
+.jsw-result-view.hidden { display: none; }
+.jsw-result-frame, .jsw-result-out { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; }
+.jsw-result-frame { background: #fff; }
+.jsw-result-out {
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: calc(12px * var(--fs))/1.6 var(--mono);
+}
+.jsw-result-frame.hidden, .jsw-result-out.hidden { display: none; }
 .jsw-welcome { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; }
 .jsw-welcome-title { font-size: calc(13px * var(--fs)); color: var(--text-2); }
 .jsw-welcome-body { font-size: calc(11.5px * var(--fs)); color: var(--text-3); white-space: pre-line; text-align: center; line-height: 1.7; }
 
-.jsw-panel {
-  /* 176px ≈ 6 行输出。再高会挤编辑器，再矮放不下一条报错 + 结论行。
-     --jsw-panel-h 由拖拽写入 inline style；没拖过则落回 176px。 */
-  flex: 0 0 var(--jsw-panel-h, 176px);
-  min-height: 96px;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--border);
-  background: var(--bg-2);
-}
-.jsw-panel-head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px 6px;
-  border-bottom: 1px solid var(--border-soft);
-}
-.jsw-ptab {
-  appearance: none;
-  border: 0;
-  background: none;
-  padding: 3px 9px;
-  border-radius: 4px;
-  color: var(--text-3);
-  font-family: inherit;
-  font-size: calc(11px * var(--fs));
-  cursor: pointer;
-}
-.jsw-ptab:hover { color: var(--text); }
-.jsw-ptab.on { background: var(--hint-active-bg); color: var(--text); }
-.jsw-pcount {
-  display: inline-block;
-  min-width: 14px;
-  margin-left: 2px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--tint-strong);
-  font-family: var(--mono);
-  font-size: calc(10px * var(--fs));
-  color: var(--text-3);
-}
-.jsw-pcount.bad { background: var(--danger); color: var(--on-accent); }
-.jsw-panel-actions { margin-left: auto; font-size: calc(10.5px * var(--fs)); color: var(--text-3); }
-.jsw-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 8px 10px; }
-
 /* ---- 面板拖拽条 ----
-   竖条压在「文件树 | 编辑区」的分界上，改 --jsw-side-w；
-   横条压在「编辑区 / 输出面板」的分界上，改 --jsw-panel-h。
+   竖条压在「文件树 | 编辑区」的分界上，改 --jsw-side-w。
    负 margin 让它们盖在原有边框上、不额外吃掉布局宽度；z-index 保证点得到。 */
 .jsw-split {
   position: relative;
@@ -8100,7 +8131,6 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   touch-action: none;
 }
 .jsw-split-v { width: 8px; margin-left: -4px; margin-right: -4px; cursor: col-resize; }
-.jsw-split-h { height: 8px; margin-top: -4px; margin-bottom: -4px; cursor: row-resize; }
 
 /* 中线：常态透明，鼠标移上或拖拽中才亮起（绝对定位，不参与布局） */
 .jsw-split::before {
@@ -8112,7 +8142,6 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
   pointer-events: none;
 }
 .jsw-split-v::before { top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); }
-.jsw-split-h::before { left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%); }
 .jsw-split:hover::before,
 body.jsw-resizing .jsw-split::before { opacity: .7; }
 
@@ -8130,44 +8159,12 @@ body.jsw-resizing .jsw-split::before { opacity: .7; }
   pointer-events: none;
 }
 .jsw-split-v::after { width: 2px; height: 30px; }
-.jsw-split-h::after { width: 30px; height: 2px; }
 .jsw-split:hover::after,
 body.jsw-resizing .jsw-split::after { opacity: 1; background: var(--accent); }
 
 /* 拖拽期间禁掉选中文字；光标锁在对应方向 */
 body.jsw-resizing { user-select: none; }
-body.jsw-resizing.jsw-resizing-h * { cursor: row-resize !important; }
 body.jsw-resizing.jsw-resizing-v * { cursor: col-resize !important; }
-
-.jsw-prob {
-  display: flex;
-  gap: 9px;
-  padding: 3px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-family: var(--mono);
-  font-size: calc(11.5px * var(--fs));
-  color: var(--text-2);
-}
-.jsw-prob:hover { background: var(--hint-active-bg); }
-.jsw-prob-file { color: var(--text); flex: 0 0 auto; }
-.jsw-prob-pos { color: var(--danger); flex: 0 0 auto; }
-.jsw-prob-msg { color: var(--text-2); }
-
-.jsw-out-meta { font-family: var(--mono); font-size: calc(11.5px * var(--fs)); margin-bottom: 5px; }
-.jsw-out-meta.ok { color: var(--ok); }
-.jsw-out-meta.bad { color: var(--danger); }
-.jsw-out-body {
-  margin: 0;
-  font-family: var(--mono);
-  font-size: calc(11.5px * var(--fs));
-  color: var(--text-2);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-/* 试运行表单在面板里：给它一点呼吸空间，别贴着边框 */
-.jsw-panel-body .jsf-run { flex-wrap: wrap; padding: 2px 2px 0; }
 
 @media (max-width: 900px) {
   .jsa-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -8275,6 +8272,27 @@ html[data-jsw-ai="0"] .jsw-ai-split { display: none; }
   line-height: 1.5;
 }
 .jsw-ai-msg .bubble pre code { background: none; padding: 0; }
+/* AI 回复的 markdown 子集：段落/列表/标题/代码块复制按钮。
+   bubble 本身是 pre-wrap，列表要归并段落空白，避免多一层行距。 */
+.jsw-ai-msg .bubble .jsw-ai-md-p { white-space: pre-wrap; }
+.jsw-ai-msg .bubble .jsw-ai-md-list {
+  margin: 4px 0 6px;
+  padding-left: 20px;
+  white-space: normal;
+}
+.jsw-ai-msg .bubble .jsw-ai-md-list li { margin: 2px 0; }
+.jsw-ai-msg .bubble .jsw-ai-md-h {
+  margin: 6px 0 3px;
+  font-size: calc(12px * var(--fs));
+  font-weight: 600;
+  color: var(--text);
+  white-space: normal;
+}
+.jsw-ai-msg .bubble .jsw-ai-copy {
+  font-size: calc(10px * var(--fs));
+  margin: 2px 0 6px;
+  display: block;
+}
 .jsw-ai-compose {
   flex: 0 0 auto;
   padding: 8px 10px 10px;
@@ -8556,7 +8574,6 @@ html[data-jsw-ai="0"] .jsw-ai-split { display: none; }
 html[data-jsw-zen="1"] .topbar { display: none; }
 html[data-jsw-zen="1"] #jsfilePanel.mon { top: 0; }
 html[data-jsw-zen="1"] .jsw-side,
-html[data-jsw-zen="1"] .jsw-panel,
 html[data-jsw-zen="1"] .jsw-ai,
 html[data-jsw-zen="1"] .jsw-ai-split,
 html[data-jsw-zen="1"] .jsw-split { display: none; }
@@ -9439,7 +9456,46 @@ body[data-nav="off"] .er { left: 0; }
 /* 编辑页标题栏：只有一排操作按钮，居中。原来左右分栏（左边标题、右边按钮），
    左边那个「编辑 + 路径」和上面标签页重复，删掉后整条居中更稳。 */
 .jsw-head { justify-content: center; }
-.jsw-head-actions { gap: 8px; }
+.jsw-head-actions { gap: 6px; }
+
+/* 工作区顶部工具栏：纯图标按钮，统一 28×28 点击区（对齐 AI 面板 jsw-ai-tool） */
+.jsw-head-tool {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: color .12s, border-color .12s, background .12s;
+}
+.jsw-head-tool svg { width: 16px; height: 16px; display: block; }
+.jsw-head-tool:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-border); background: var(--hint-active-bg); }
+.jsw-head-tool:disabled { opacity: .4; cursor: default; }
+.jsw-head-tool.hidden { display: none; }
+.jsw-head-run { color: var(--accent); border-color: var(--accent-border); }
+/* 「全部保存」的未保存文件数角标 */
+.jsw-head-badge {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--warn);
+  color: var(--bg);
+  font-size: calc(9px * var(--fs));
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
 
 /* 动态路由的标记：api/users/[id].js 后面挂一个 :id，说明这是路径参数 */
 .jsw-param {
@@ -9485,37 +9541,6 @@ body[data-nav="off"] .er { left: 0; }
 .jsw-help:hover { color: var(--text); border-color: var(--text-3); }
 .jsw-help[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
 
-/* 试运行结果：预览（iframe）与源码共用一个位置 */
-.jsf-out-wrap { position: relative; display: flex; flex-direction: column; min-height: 0; }
-.jsf-run-frame {
-  width: 100%;
-  min-height: 260px;
-  flex: 1 1 auto;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: #fff;
-}
-/* 结果区右上角浮层按钮：「浏览器」（预览/源码切换）按需出现，靠右上角。
-   「新窗口」按钮已挪到顶部工具栏（btnJSFilePop），不在这里占位。 */
-.jsf-view-btn {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 2;
-  padding: 2px 8px;
-  font-size: calc(11px * var(--fs));
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-1);
-  color: var(--text-2);
-  cursor: pointer;
-}
-.jsf-view-btn:hover { color: var(--text); border-color: var(--text-3); }
-
-/* 预览网页时把底部面板加高（默认 176px 只够几行输出）。
-   拖拽过的高度写进 --jsw-panel-h，此时以拖拽值为准，不再强制 clamp。 */
-.jsw-panel.jsw-panel-tall { flex: 0 0 var(--jsw-panel-h, clamp(260px, 48vh, 520px)); }
-
 /* 静态网页预览：方法/查询串/正文对 html 没意义，收起来只留「原始 / 浏览器」 */
 #jsfilePanel .jsf-run.static-mode .jsf-run-method,
 #jsfilePanel .jsf-run.static-mode .jsf-run-input,
@@ -9525,11 +9550,12 @@ body[data-nav="off"] .er { left: 0; }
 .jsw-trash-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 4px 12px;
-  font-size: calc(11.5px * var(--fs));
+  gap: 8px;
+  padding: 5px 12px;
+  font-size: calc(11px * var(--fs));
 }
-.jsw-trash-when { flex: 0 0 auto; color: var(--text-3); }
+.jsw-trash-row:hover { background: var(--hint-active-bg); }
+.jsw-trash-when { flex: 0 0 auto; color: var(--text-3); font-family: var(--mono); }
 .jsw-trash-path {
   flex: 1 1 auto;
   min-width: 0;

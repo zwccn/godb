@@ -47,7 +47,17 @@
   const MAX_FIX_ROUNDS = 3;               // 校验/运行错误回灌上限
   const MAX_HISTORY_MSGS = 24;            // 对话历史上限（条）；超了丢最旧的，防撑爆上下文
   const MAX_TOOL_ROUNDS = 8;              // tools 模式工具调用循环上限（读/写/删可能多轮）
-  const MAX_TASK_STEPS = 20;              // 任务模式步数上限：不要求走满，AI 按复杂度自己停（done）
+  // 任务模式步数上限：本机偏好（设置面板可改），默认 100，范围 20–1000。
+  // 不要求走满，AI 按复杂度自己停（done）；到顶仍可「重试」续跑。
+  const TASK_STEPS_KEY = 'jsw.aiTaskSteps';
+  const TASK_STEPS_MIN = 20, TASK_STEPS_MAX = 1000, TASK_STEPS_DEF = 100;
+  function taskStepLimit() {
+    try {
+      const n = Number(localStorage.getItem(TASK_STEPS_KEY));
+      if (!Number.isFinite(n) || !n) return TASK_STEPS_DEF;
+      return Math.max(TASK_STEPS_MIN, Math.min(Math.floor(n), TASK_STEPS_MAX));
+    } catch (e) { return TASK_STEPS_DEF; }
+  }
   const AKEY_OPEN = '1', AKEY_CLOSED = '0';
   let history = [];      // [{role:'user'|'assistant', content}]
   let contract = '';     // 能力契约文本（优先 /api/ai/prompt，回退 /ai-prompt.md）
@@ -452,16 +462,129 @@
 
   /* ---- 消息渲染 ----
      AI 回复里的 ```js:/html:/css:路径 / ```del:路径 代码块用 <pre><code> 展示，
-     带一个「复制」按钮。文本一律 textContent 进 DOM，绝不用 innerHTML。 */
+     带一个「复制」按钮。其余文本走一个安全的 markdown 子集渲染器
+     （列表 / 标题 / 加粗 / 行内代码 / 普通围栏代码块）。
+     全程只用 textContent + createElement，绝不用 innerHTML —— AI 输出不可信。 */
+
+  // 行内 markdown：**加粗** 与 `行内代码`。纯 DOM 拼装，文本一律 textContent。
+  function renderInline(parent, text) {
+    const re = /(\*\*([^*]+)\*\*|`([^`]+)`)/g;
+    let last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m[2] !== undefined) {
+        const b = document.createElement('strong');
+        b.textContent = m[2];
+        parent.appendChild(b);
+      } else {
+        const c = document.createElement('code');
+        c.textContent = m[3];
+        parent.appendChild(c);
+      }
+      last = re.lastIndex;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  // 普通围栏代码块（无路径，如 ```js ... ```）：展示 + 复制，但不当作可落地文件。
+  function pushFence(container, lang, body) {
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = body.replace(/\n$/, '');
+    pre.appendChild(code);
+    container.appendChild(pre);
+    const copy = el('button', 'btn btn-sm jsw-ai-copy', '复制');
+    copy.type = 'button';
+    copy.addEventListener('click', async () => {
+      try {
+        const bodyText = code.textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(bodyText);
+        else {
+          const ta = document.createElement('textarea');
+          ta.value = bodyText; document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); document.body.removeChild(ta);
+        }
+        toast('已复制代码');
+      } catch (e) { toast('复制失败，请手动选中', true); }
+    });
+    container.appendChild(copy);
+  }
+
+  // markdown 段落：按行处理列表 / 标题 / 普通围栏，其余行合并成段落走行内渲染。
+  function pushMarkdown(container, text) {
+    if (!text) return;
+    const lines = text.split('\n');
+    let i = 0;
+    const para = [];
+    const flush = () => {
+      if (!para.length) return;
+      const p = el('div', 'jsw-ai-md-p');
+      renderInline(p, para.join('\n'));
+      container.appendChild(p);
+      para.length = 0;
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      // 普通围栏代码块 ```
+      const fence = /^```([\w+-]*)\s*$/.exec(line);
+      if (fence) {
+        flush();
+        const body = [];
+        i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i])) body.push(lines[i++]);
+        if (i < lines.length) i++; // 跳过收尾 ```
+        pushFence(container, fence[1], body.join('\n'));
+        continue;
+      }
+      // 无序列表：- / * / + 开头
+      if (/^\s*[-*+]\s+/.test(line)) {
+        flush();
+        const ul = document.createElement('ul');
+        ul.className = 'jsw-ai-md-list';
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const li = document.createElement('li');
+          renderInline(li, lines[i].replace(/^\s*[-*+]\s+/, ''));
+          ul.appendChild(li);
+          i++;
+        }
+        container.appendChild(ul);
+        continue;
+      }
+      // 有序列表：1. 开头
+      if (/^\s*\d+\.\s+/.test(line)) {
+        flush();
+        const ol = document.createElement('ol');
+        ol.className = 'jsw-ai-md-list';
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          const li = document.createElement('li');
+          renderInline(li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+          ol.appendChild(li);
+          i++;
+        }
+        container.appendChild(ol);
+        continue;
+      }
+      // 标题：### 开头
+      const h = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (h) {
+        flush();
+        const node = document.createElement('h' + Math.min(6, h[1].length + 2));
+        node.className = 'jsw-ai-md-h';
+        renderInline(node, h[2]);
+        container.appendChild(node);
+        i++;
+        continue;
+      }
+      para.push(line);
+      i++;
+    }
+    flush();
+  }
+
   function renderBubbleText(container, text) {
     const re = /```(js|html|css|del):([^\n`]+)\n([\s\S]*?)```/g;
     let last = 0, m;
-    const pushText = s => {
-      if (!s) return;
-      const code = el('span', '', s);
-      code.style.whiteSpace = 'pre-wrap';
-      container.appendChild(code);
-    };
+    const pushText = s => pushMarkdown(container, s);
     while ((m = re.exec(text)) !== null) {
       pushText(text.slice(last, m.index));
       const kind = m[1];
@@ -515,7 +638,8 @@
     const wrap = el('div', 'jsw-ai-msg ' + (isErr ? 'err' : role));
     wrap.appendChild(el('div', 'who', role === 'user' ? '你' : (isErr ? '提示' : 'AI')));
     const bubble = el('div', 'bubble');
-    if (role === 'user' || isErr) bubble.textContent = text;
+    // user / assistant 都渲染 markdown；错误提示保持纯文本（不是对话内容，别误解析）
+    if (isErr) bubble.textContent = text;
     else renderBubbleText(bubble, text);
     wrap.appendChild(bubble);
     // user 消息带"编辑/删除"（只对真实历史条目加；内部提示/回灌不加）
@@ -1883,8 +2007,9 @@
       trimHistory();
       saveHistory();
       const tools = useTools ? TOOL_DEFS : null;
-      // 任务模式给足步数（不强制走满，AI 调 done 即结束）；只勾工具模式则沿用较短上限
-      const maxRounds = useTask ? MAX_TASK_STEPS : (useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS);
+      // 任务模式步数取本机设置（默认 100，20–1000）；不强制走满，AI 调 done 即结束。
+      // 只勾工具模式则沿用较短上限。
+      const maxRounds = useTask ? taskStepLimit() : (useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS);
       resetTaskState();
       taskState.goal = text || '（见图片）';
       startTaskBar(maxRounds + 1);
@@ -2434,7 +2559,7 @@
     getHistorySite: () => historySite, switchSiteHistory: switchSiteHistory,
     getContract: () => contract, reviewScript: reviewScript,
     sanitizeForAPI: sanitizeForAPI, usageLine: usageLine,
-    chatStream: chatStream,
+    chatStream: chatStream, renderBubbleText: renderBubbleText,
     // 新增能力的调试接口（供 ui_check / 手动验证）
     toolNames: () => TOOL_DEFS.map(t => t.function.name),
     archiveTask: archiveTask, loadTasks: loadTasks, runQueue: runQueue,
@@ -2442,6 +2567,7 @@
     getSteerQueue: () => steerQueue.slice(),
     evalExpect: evalExpect, formatSchema: formatSchema, loadSchema: loadSchema,
     readOnlyTools: ['list_files', 'read_file', 'describe_table', 'query_db'],
+    taskStepLimit: taskStepLimit, // 供 ui_check 验证步数参数（默认 100，夹取 20–1000）
     pullStore: pullStore, pushStore: pushStore,
   }; // 供 ui_check / 手动调试
 })();

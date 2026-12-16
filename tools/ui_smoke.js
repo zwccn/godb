@@ -327,8 +327,12 @@ async function segJsapp(cdp) {
     head: document.getElementById('btnJSFileRun').disabled,
     meta: (document.querySelector('#jsfilePanel .jsw-meta') || {}).textContent || '',
   }))()`);
-  await cdp.eval(`jswSetPanel('output')`);
-  const dbRun2 = await cdp.eval(`document.getElementById('btnJSFileRun2').disabled`);
+  // 第二个「运行」按钮现在在「运行结果」标签里（底部面板已移除），先建标签再取状态
+  await cdp.eval(`jswEnsureResultTab()`);
+  const dbRun2 = await cdp.eval(`(() => {
+    const b = document.getElementById('btnJSFileRun2');
+    return !b || b.disabled;
+  })()`);
   check('db.js：可打开编辑，且两个「运行」按钮都置灰',
     /module\.exports/.test(dbState.src) && dbState.head === true && dbRun2 === true,
     'src=' + dbState.src.slice(0, 30) + ' head=' + dbState.head + ' run2=' + dbRun2);

@@ -8348,6 +8348,15 @@ function renderAIPane(box, d) {
     numInput('setAIDelLimit', dlVal, 1, 500),
     '个/回合（AI 一次对话里累计删除超过它才弹确认；默认 50）'));
 
+  // 自动任务模式的步数上限：本机偏好（localStorage），默认 100，范围 20–1000。
+  // AI 调 done 会提前结束；到顶不丢文件，点「重试」接着做。
+  const tsRaw = Number(localStorage.getItem('jsw.aiTaskSteps'));
+  const tsVal = Number.isFinite(tsRaw) && tsRaw > 0
+    ? Math.max(20, Math.min(Math.floor(tsRaw), 1000)) : 100;
+  box.appendChild(setRow('任务步数上限',
+    numInput('setAITaskSteps', tsVal, 20, 1000),
+    '步（20–1000，默认 100；AI 调 done 会提前结束，到顶可点「重试」续跑）'));
+
   // AI 写入前确认：默认关（保持"直接写入 + diff 只展示"的流畅体验）；打开后每次落盘前弹对比确认。
   const confirmVal = localStorage.getItem('jsw.aiConfirmWrite') === '1';
   const confirmChk = checkInput('setAIConfirmWrite', confirmVal);
@@ -8686,6 +8695,14 @@ async function saveSettings() {
     if (dlEl) {
       const n = Number(dlEl.value);
       if (Number.isFinite(n) && n > 0) localStorage.setItem('jsw.aiDelLimit', String(Math.floor(n)));
+    }
+    // 任务步数上限同样是本机偏好，跟删除阈值一起随「保存成功」落盘，夹到 20–1000。
+    const tsEl = document.getElementById('setAITaskSteps');
+    if (tsEl) {
+      const n = Number(tsEl.value);
+      if (Number.isFinite(n) && n > 0) {
+        localStorage.setItem('jsw.aiTaskSteps', String(Math.max(20, Math.min(Math.floor(n), 1000))));
+      }
     }
     // 成本估算单价：有效正数才存，留空/非法则清掉（回到"只报 tokens"）。
     for (const [key, id] of [['jsw.aiPriceIn', 'setAIPriceIn'], ['jsw.aiPriceOut', 'setAIPriceOut']]) {

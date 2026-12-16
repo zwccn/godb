@@ -1508,8 +1508,9 @@ const jswEl = {
   tree: document.getElementById('jswTree'),
   tabs: document.getElementById('jswTabs'),
   editors: document.getElementById('jswEditors'),
-  panelBody: document.getElementById('jswPanelBody'),
   probCount: document.getElementById('jswProbCount'),
+  probPop: document.getElementById('jswProbPop'),
+  trashPop: document.getElementById('jswTrashPop'),
   sideFoot: document.getElementById('jswSideFoot'),
   path: document.getElementById('jsfilePath'),
   meta: document.getElementById('jsfileMeta'),
@@ -1526,10 +1527,17 @@ const jsw = {
   dirs: [],
   canEdit: true,
   collapsed: {},       // 目录折叠状态
-  panel: 'problems',   // problems | output | run
-  runOut: null,        // 上一次试运行结果
+  runOut: null,        // 最近一次结果（两类标签共用；新窗口按钮用它）
   host: '',            // 站点根，显示用
 };
+
+// 两类结果标签（伪路径，不会和真实脚本撞名），各自全局复用一个：
+//  · API 结果：脚本/接口返回的 JSON / 文本，带请求栏（方法/查询串/正文）。
+//  · 界面预览：静态网页（wwwroot/*.html）的真实页面，iframe，不带请求栏。
+// 分开设的原因：二者长在同一条状态栏里会互相覆盖，且「状态说 index.js、
+// 页面却是首页」对不上号。现在各看各的，也能并存对照。
+const JSW_RESULT_PATH = '__run_result__';   // API 结果（沿用旧路径，减少兼容改动）
+const JSW_VIEW_PATH = '__web_preview__';    // 界面预览
 
 function jswTab(path) {
   return jsw.tabs.find((t) => t.path === path) || null;
@@ -1540,6 +1548,23 @@ function jswTab(path) {
 // 只认根目录 —— 子目录里同名的 db.js 是普通模块，照常能跑。
 function jswIsConfig(path) {
   return (path || '') === 'db.js';
+}
+
+// 「运行」按钮当前该作用到哪个文件。
+//
+// 打开静态首页（wwwroot/index.html）会自动预览，并把只读的「运行结果」标签
+// 激活（canEdit=false）。若直接拿 jsw.active 判断，运行按钮就会被误置灰，
+// 点了还只会提示"切回脚本文件"——用户明明选的是 index.html，只是预览顺手
+// 占了前台标签而已。结果标签本身没有"再运行一次"的意义，但它对应一次真实
+// 运行：这时运行按钮的语义是"重跑产生这份结果的文件"，回退到 runOut.path。
+function jswRunSource() {
+  const t = jswTab(jsw.active);
+  if (t && t.isResult) {
+    // 两类结果标签都记着自己那次运行的源文件；没记到才退回全局最近一次。
+    const last = (t.sourcePath || (jsw.runOut && jsw.runOut.path));
+    return (last && !jswIsConfig(last)) ? last : '';
+  }
+  return t ? t.path : '';
 }
 
 function jsHintOptions() {
@@ -1630,7 +1655,7 @@ async function openWorkspace(path, site) {
     jswRenderTabs();
     jswRenderEditorEmpty();
   }
-  jswRenderPanel();
+  jswRefreshProblems();
   // AI 面板据此刷新模型配置状态（本文件不直接依赖 ai.js，松耦合）
   window.dispatchEvent(new Event('jsw:workspace-open'));
 }
@@ -1877,7 +1902,10 @@ function jswRenderTabs() {
   box.innerHTML = '';
   for (const t of jsw.tabs) {
     const tab = el('div', 'jsw-tab' + (t.path === jsw.active ? ' on' : ''));
-    const name = t.path.slice(t.path.lastIndexOf('/') + 1);
+    tab.classList.toggle('jsw-tab-result', !!t.isResult);
+    const viewTab = t.path === JSW_VIEW_PATH;
+    const name = viewTab ? '界面预览'
+      : (t.isResult ? '运行结果' : t.path.slice(t.path.lastIndexOf('/') + 1));
     tab.appendChild(el('span', 'jsw-tab-name', name));
     if (t.dirty) tab.appendChild(el('span', 'jsw-tab-dot', '●'));
     const x = el('button', 'jsw-tab-x', '×');
@@ -1889,7 +1917,9 @@ function jswRenderTabs() {
     });
     tab.appendChild(x);
     tab.addEventListener('click', () => jswActivate(t.path));
-    tab.title = t.path;
+    tab.title = t.isResult
+      ? (viewTab ? '界面预览（静态网页真实页面，关闭即丢弃）' : '运行结果（关闭即丢弃，不改变脚本）')
+      : t.path;
     box.appendChild(tab);
   }
   if (!jsw.tabs.length) {
@@ -2043,7 +2073,7 @@ async function jswOpen(path) {
   // 报出来的 "意外的 <" 是假错，别摆到问题面板上吓人。
   if (d.error && /\.js$/.test(tab.path)) {
     jswMarkError(tab, d.error.line);
-    jswSetPanel('problems');
+    jswRefreshProblems();
   }
   const broken = (d.modules || []).filter((m) => m.error);
   if (broken.length) {
@@ -2054,36 +2084,20 @@ async function jswOpen(path) {
   // 保存后还会再刷一次（见 jswSave），所以改一个字就能看到效果。
   if (/^wwwroot\/.+\.html?$/i.test(tab.path)) {
     jswPreviewStatic(tab);
-  } else {
-    // 静态网页会把请求栏收起来（方法/查询串/正文对 html 没意义），
-    // 换回脚本时要还原，否则下次点运行连输入框都找不到
-    const bar = document.getElementById('jsfileRunBar');
-    if (bar) bar.classList.remove('static-mode');
   }
 }
 
-/* jswPreviewStatic 把静态网页塞进结果区的 iframe。
+/* jswPreviewStatic 把静态网页塞进「界面预览」标签的 iframe。
    走的是真实地址（<站点>/wwwroot/x.html），所以 css、图片、相对链接都对。 */
 function jswPreviewStatic(tab) {
-  const form = jswRunForm();
-  const frame = form.querySelector('#jsfileRunFrame');
-  const out = form.querySelector('#jsfileRunOut');
-  const meta = form.querySelector('#jsfileRunMeta');
-  if (!frame) return;
   // 带个时间戳：浏览器会缓存同一地址，改完保存还看到旧样子
-  frame.removeAttribute('srcdoc');
-  frame.src = jsaRunUrl(tab.path) + '?t=' + Date.now();
-  // 「原始」看的是手里这份源码（编辑器里的，含未保存的改动）——
-  // 预览看的是磁盘上那份（iframe 必须走真实地址），两者在这里正好互补。
-  if (out) out.textContent = tab.cm ? tab.cm.getValue() : '';
-  out.classList.add('hidden');
-  if (meta) {
-    meta.textContent = '预览 ' + tab.path;
-    meta.className = 'jsf-run-meta ok';
-  }
-  form.classList.add('static-mode'); // 收掉方法/查询串/正文
-  jswShowRunView('preview', form);
-  jswSetPanel('output');
+  const view = {
+    path: tab.path, sourcePath: tab.path, preview: true,
+    ok: true, url: jsaRunUrl(tab.path) + '?t=' + Date.now(),
+    body: tab.cm ? tab.cm.getValue() : ((tab.view && tab.view.content) || ''),
+  };
+  jsw.runOut = view;
+  jswShowView(view);
 }
 
 function jswActivate(path) {
@@ -2132,7 +2146,7 @@ function jswCloseTab(path) {
     jswRenderTabs();
     jswRenderTree();
   }
-  jswRenderPanel();
+  jswRefreshProblems();
 }
 
 // 标题栏：当前文件 + 大小/时间/未保存
@@ -2141,6 +2155,10 @@ function jswSyncHead() {
   if (!tab) {
     if (jswEl.path) jswEl.path.textContent = '未打开文件';
     if (jswEl.meta) jswEl.meta.textContent = '';
+  } else if (tab.isResult) {
+    // 结果标签：没有文件大小/时间，也不让保存/运行
+    if (jswEl.path) jswEl.path.textContent = tab.path === JSW_VIEW_PATH ? '界面预览' : '运行结果';
+    if (jswEl.meta) jswEl.meta.textContent = '只读 · 关闭即丢弃，不改变脚本';
   } else {
     if (jswEl.path) jswEl.path.textContent = tab.path;
     const bits = [];
@@ -2157,21 +2175,32 @@ function jswSyncHead() {
   const saveBtn = document.getElementById('btnJSFileSave');
   const runBtn = document.getElementById('btnJSFileRun');
   const runBtn2 = document.getElementById('btnJSFileRun2');
-  const noRun = !!tab && jswIsConfig(tab.path);
+  // 运行按钮看的是「运行目标」而不是当前活动标签：结果标签只读，但它对应的
+  // 源文件（index.html / index.js / api js）照样能重跑。db.js 仍然不行。
+  const srcPath = jswRunSource();
+  const srcTab = jswTab(srcPath);
+  const noRun = !!srcTab && jswIsConfig(srcTab.path);
+  const runDisabled = !srcTab || !srcTab.canEdit || noRun;
+  const runTitle = noRun
+    ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）'
+    : (tab && tab.isResult && srcPath)
+      ? '重新运行「' + srcPath + '」（当前是只读的运行结果标签）'
+      : '保存并运行（Ctrl+Enter）';
   const anyDirty = jsw.tabs.filter((t) => t.dirty).length;
   if (saveBtn) saveBtn.disabled = !tab || !tab.canEdit;
-  if (runBtn) {
-    runBtn.disabled = !tab || !tab.canEdit || noRun;
-    runBtn.title = noRun ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）' : '保存并运行（Ctrl+Enter）';
-  }
-  if (runBtn2) {
-    runBtn2.disabled = !tab || !tab.canEdit || noRun;
-    runBtn2.title = noRun ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）' : '保存并运行（Ctrl+Enter）';
-  }
+  if (runBtn) { runBtn.disabled = runDisabled; runBtn.title = runTitle; }
+  if (runBtn2) { runBtn2.disabled = runDisabled; runBtn2.title = runTitle; }
   const maybe = document.getElementById('btnJSFileMaybe');
   if (maybe) {
     maybe.classList.toggle('hidden', anyDirty < 2);
-    maybe.textContent = '全部保存（' + anyDirty + '）';
+    // 纯图标按钮：未保存文件数走角标，别用 textContent 冲掉里面的 SVG
+    let badge = maybe.querySelector('.jsw-head-badge');
+    if (!badge) {
+      badge = el('span', 'jsw-head-badge');
+      badge.id = 'btnJSFileMaybeCount';
+      maybe.appendChild(badge);
+    }
+    badge.textContent = anyDirty;
   }
 }
 
@@ -2201,14 +2230,14 @@ async function jswCheck(path) {
     if (tab.error) {
       tab.error = null;
       jswMarkError(tab, 0);
-      jswRenderPanel();
+      jswRefreshProblems();
     }
     return;
   }
   const e = (r && r.error) || {};
   tab.error = { line: e.line || 1, col: e.col || 1, message: e.message || '语法检查失败' };
   jswMarkError(tab, tab.error.line);
-  jswRenderPanel();
+  jswRefreshProblems();
 }
 
 // jswReloadTab 把磁盘上的最新内容重新灌进"已经打开的那一个标签"。
@@ -2244,7 +2273,7 @@ async function jswReloadTab(path, force) {
   jswRenderTabs();
   jswRenderTree();
   jswSyncHead();
-  jswRenderPanel();
+  jswRefreshProblems();
   return { ok: true };
 }
 
@@ -2303,10 +2332,10 @@ async function jswSave(path, silent) {
   jswRenderTabs();
   jswRenderTree();
   jswSyncHead();
-  jswRenderPanel();
+  jswRefreshProblems();
   if (!silent) toast('已保存 —— 下次请求即生效（不用重启）');
   // 静态网页保存完立刻重载预览：改一个字的往返成本应该是一次按键
-  if (/^wwwroot\/.+\.html?$/i.test(tab.path) && jsw.panel === 'output') jswPreviewStatic(tab);
+  if (/^wwwroot\/.+\.html?$/i.test(tab.path) && jswTab(JSW_VIEW_PATH)) jswPreviewStatic(tab);
   return true;
 }
 
@@ -2317,79 +2346,80 @@ async function jswSaveAll() {
   toast('已保存全部改动');
 }
 
-/* ---- 底部面板：问题 / 输出 / 试运行 ---- */
+/* ---- 问题角标 + 回收站浮层 ----
+   底部面板删掉后，语法问题收进文件树头部的角标，回收站收进侧栏浮层。
+   两者都不在热路径上：平时只刷一个数字，点开才渲染/请求。 */
 
-function jswSetPanel(name) {
-  jsw.panel = name;
-  for (const b of document.querySelectorAll('.jsw-ptab')) {
-    b.classList.toggle('on', b.dataset.p === name);
-  }
-  jswRenderPanel();
-}
-
-let jswBoxes = null;
-
-// 三个面板容器只建一次：切页签只是切显隐。
-// 不这么做的话，从「试运行」切走再切回来，输入框里填的查询串就没了 —— 而且
-// tools/ui_check.js 也要按 id 取这些东西，元素必须一直在 DOM 里。
-function jswEnsureBoxes() {
-  if (jswBoxes) return jswBoxes;
-  const mk = () => {
-    const d = el('div', 'jsw-pbox hidden');
-    jswEl.panelBody.appendChild(d);
-    return d;
-  };
-  // 「输出」= 请求栏（方法/查询串/正文/运行）+ 结果（原始 / 浏览器）。
-  // 以前分成「输出」和「试运行」两个页签：一个放结果、一个放请求，
-  // 点了运行还要切页签才看得到 —— 一次操作拆成两处，没必要。
-  const outputBox = mk();
-  outputBox.appendChild(jswRunForm());
-  jswBoxes = { problems: mk(), output: outputBox, trash: mk() };
-  return jswBoxes;
-}
-
-function jswRenderPanel() {
-  const boxes = jswEnsureBoxes();
-  for (const k of ['problems', 'output', 'trash']) {
-    boxes[k].classList.toggle('hidden', jsw.panel !== k);
-  }
-
-  // 问题数一直显示：切到别的页签也知道有没有错
+// 问题数一直跟着标签走：切文件、保存、报错都要更新角标。
+function jswRefreshProblems() {
   const problems = jsw.tabs.filter((t) => t.error);
   jswEl.probCount.textContent = problems.length;
-  jswEl.probCount.className = 'jsw-pcount' + (problems.length ? ' bad' : '');
-
-  // 问题列表
-  const pbox = boxes.problems;
-  pbox.innerHTML = '';
-  if (!problems.length) {
-    pbox.appendChild(el('div', 'jsa-empty', '没有语法问题'));
-  } else {
-    for (const t of problems) {
-      const row = el('div', 'jsw-prob');
-      row.appendChild(el('span', 'jsw-prob-file', t.path));
-      row.appendChild(el('span', 'jsw-prob-pos', t.error.line + ':' + t.error.col));
-      row.appendChild(el('span', 'jsw-prob-msg', t.error.message));
-      row.addEventListener('click', () => {
-        jswActivate(t.path);
-        if (t.cm) {
-          t.cm.setCursor({ line: Math.max(0, t.error.line - 1), ch: Math.max(0, t.error.col - 1) });
-          t.cm.focus();
-        }
-      });
-      pbox.appendChild(row);
-    }
-  }
-
-  // 输出面板里就放着请求栏和结果，切页签不重建 —— 输入框里填的查询串要留住
-
-  // 回收站：切过去才拉（它不在热路径上），每次进来都重新问一遍
-  if (jsw.panel === 'trash') jswRenderTrash(boxes.trash);
+  jswEl.probCount.title = problems.length ? problems.length + ' 个语法问题' : '没有语法问题';
+  jswEl.probCount.classList.toggle('has-prob', problems.length > 0);
+  // 浮层开着就同步重画，避免角标说 2、列表还是旧的 1
+  if (jswEl.probPop && !jswEl.probPop.classList.contains('hidden')) jswRenderProbPop();
 }
 
-/* jswRenderTrash 列当前站点的回收站：删掉的文件都在这儿，能放回去。 */
-async function jswRenderTrash(box) {
+function jswClosePops(except) {
+  if (except !== 'prob' && jswEl.probPop) jswEl.probPop.classList.add('hidden');
+  if (except !== 'trash' && jswEl.trashPop) jswEl.trashPop.classList.add('hidden');
+}
+
+// 浮层定位：贴在按钮下方，贴边时往回收（复用 showCtxMenu 的夹取思路）。
+function jswPlacePop(pop, btn) {
+  pop.classList.remove('hidden');
+  const r = btn.getBoundingClientRect();
+  const sr = jswEl.panel.getBoundingClientRect();
+  pop.style.left = Math.max(6, r.left - sr.left) + 'px';
+  pop.style.top = (r.bottom - sr.top + 4) + 'px';
+}
+
+function jswRenderProbPop() {
+  const box = jswEl.probPop;
+  if (!box) return;
   box.innerHTML = '';
+  const head = el('div', 'jsw-pop-head', '语法问题');
+  box.appendChild(head);
+  const problems = jsw.tabs.filter((t) => t.error);
+  if (!problems.length) {
+    box.appendChild(el('div', 'jsa-empty', '没有语法问题'));
+    return;
+  }
+  for (const t of problems) {
+    const row = el('button', 'jsw-pop-row');
+    row.type = 'button';
+    row.appendChild(el('span', 'jsw-prob-file', t.path));
+    row.appendChild(el('span', 'jsw-prob-pos', t.error.line + ':' + t.error.col));
+    row.appendChild(el('span', 'jsw-prob-msg', t.error.message));
+    row.addEventListener('click', () => {
+      jswClosePops();
+      jswActivate(t.path);
+      if (t.cm) {
+        t.cm.setCursor({ line: Math.max(0, t.error.line - 1), ch: Math.max(0, t.error.col - 1) });
+        t.cm.focus();
+      }
+    });
+    box.appendChild(row);
+  }
+}
+
+function jswToggleProbPop() {
+  const box = jswEl.probPop;
+  const btn = document.getElementById('btnJswProblems');
+  if (!box || !btn) return;
+  const wasOpen = !box.classList.contains('hidden');
+  jswClosePops();
+  if (wasOpen) return;
+  jswRenderProbPop();
+  jswPlacePop(box, btn);
+}
+
+/* jswRenderTrashPop 列当前站点的回收站：删掉的文件都在这儿，能放回去。 */
+async function jswRenderTrashPop() {
+  const box = jswEl.trashPop;
+  if (!box) return;
+  box.innerHTML = '';
+  box.appendChild(el('div', 'jsw-pop-head', '回收站'));
   let items = [];
   try {
     const d = await jsaApi('/api/jsapp/trash?site=' + encodeURIComponent(jswSite || ''));
@@ -2397,11 +2427,6 @@ async function jswRenderTrash(box) {
   } catch (e) {
     box.appendChild(el('div', 'jsa-empty', '读不到回收站：' + e.message));
     return;
-  }
-  const cnt = document.getElementById('jswTrashCount');
-  if (cnt) {
-    cnt.textContent = items.length;
-    cnt.className = 'jsw-pcount' + (items.length ? ' bad' : '');
   }
   if (!items.length) {
     box.appendChild(el('div', 'jsa-empty', '回收站是空的（删除的文件会先进这里，不会真删）'));
@@ -2428,7 +2453,7 @@ async function jswRenderTrash(box) {
         toast('已恢复到 ' + (dd.path || it.path));
         await jswRefresh(false);
         jswRenderTree();
-        jswRenderTrash(box);
+        jswRenderTrashPop();
       } catch (e) { toast('恢复失败：' + e.message, true); }
     });
     row.appendChild(back);
@@ -2437,8 +2462,21 @@ async function jswRenderTrash(box) {
   box.appendChild(el('div', 'jsa-empty', '恢复会放回原路径；原位置已有同名文件时会拒绝，不会覆盖。'));
 }
 
-let jswRunFormEl = null;
-
+function jswToggleTrashPop(ev) {
+  const box = jswEl.trashPop;
+  if (!box) return;
+  const wasOpen = !box.classList.contains('hidden');
+  jswClosePops();
+  if (wasOpen) return;
+  jswRenderTrashPop();
+  // 右键菜单项没有按钮元素可贴：直接用鼠标坐标，转成编辑页里的相对位置
+  const sr = jswEl.panel.getBoundingClientRect();
+  box.classList.remove('hidden');
+  const x = ev && ev.clientX ? ev.clientX - sr.left : 24;
+  const y = ev && ev.clientY ? ev.clientY - sr.top : 44;
+  box.style.left = Math.max(6, x) + 'px';
+  box.style.top = Math.max(6, y) + 'px';
+}
 
 /* jsaRunUrl 把脚本路径翻成「浏览器能直接打开的地址」：
    api/users.js → <站点>/app/api/users；wwwroot/index.html → <站点>/wwwroot/index.html */
@@ -2447,9 +2485,16 @@ function jsaRunUrl(path) {
     || jsaSites.find((x) => String(x.port) === String(location.port)) || jsaSites[0] || {};
   const base = site.addr ? location.protocol + '//' + site.addr : '';
   if (/^wwwroot\//i.test(path)) {
+    // index.html 走站点根 —— `/` 默认就给它，相对 css/img 的路径才和线上一致。
+    if (/^wwwroot\/index\.html?$/i.test(path)) return base + '/';
     return base + '/' + path;
   }
   return base + '/app/' + path.replace(/\.js$/i, '');
+}
+
+// 站点网页首页（<站点>/，即 wwwroot/index.html）。「运行默认走首页」用的就是它。
+function jsaHomeUrl() {
+  return jsaSiteBase() + '/';
 }
 
 // 站点绝对根，给新窗口结果页的 <base> 用：相对 CSS / 图片才有着落。
@@ -2459,119 +2504,19 @@ function jsaSiteBase() {
   return site.addr ? location.protocol + '//' + site.addr : location.origin;
 }
 
-/* jswShowRunView 在「预览」和「源码」之间切；按钮文案显示的是「切过去」 */
-function jswShowRunView(which, form) {
-  const f = form || jswRunForm();
-  const frame = f.querySelector('#jsfileRunFrame');
-  const out = f.querySelector('#jsfileRunOut');
-  const btn = f.querySelector('#jsfileRunView');
-  if (!frame || !out || !btn) return;
-  const preview = which === 'preview';
-  frame.classList.toggle('hidden', !preview);
-  out.classList.toggle('hidden', preview);
-  // 预览要地方：底部面板默认 176px，塞一个网页什么都看不见。
-  // 切回源码时复原，不占编辑器的空间。
-  const panel = document.querySelector('.jsw-panel');
-  if (panel) panel.classList.toggle('jsw-panel-tall', preview);
-  btn.classList.remove('hidden');
-  btn.textContent = preview ? '原始' : '浏览器';
-  btn.dataset.next = preview ? 'source' : 'preview';
-}
-
-function jswRunForm() {
-  if (jswRunFormEl) return jswRunFormEl;
-  const box = el('div', 'jsf-run');
-  box.id = 'jsfileRunBar';
-
-  const method = document.createElement('select');
-  method.id = 'jsfileRunMethod';
-  method.className = 'jsf-run-method';
-  method.title = '请求方法';
-  for (const m of ['GET', 'POST', 'PUT', 'DELETE']) {
-    const o = document.createElement('option');
-    o.textContent = m;
-    method.appendChild(o);
-  }
-  box.appendChild(method);
-
-  const query = document.createElement('input');
-  query.id = 'jsfileRunQuery';
-  query.className = 'jsf-run-input';
-  query.spellcheck = false;
-  query.placeholder = '查询串，如 page=2&dept=1';
-  box.appendChild(query);
-
-  const bodyIn = document.createElement('input');
-  bodyIn.id = 'jsfileRunBody';
-  bodyIn.className = 'jsf-run-input jsf-run-body';
-  bodyIn.spellcheck = false;
-  bodyIn.placeholder = '请求体（POST/PUT）；{…} 当 JSON，a=1&b=2 当表单';
-  box.appendChild(bodyIn);
-
-  const run = document.createElement('button');
-  run.id = 'btnJSFileRun2';
-  run.type = 'button';
-  run.className = 'btn btn-sm';
-  run.textContent = '运行';
-  const runTab = jswTab(jsw.active);
-  const runBlocked = !runTab || !runTab.canEdit || jswIsConfig(runTab.path);
-  run.disabled = runBlocked;
-  run.title = jswIsConfig(runTab && runTab.path)
-    ? 'db.js 是站点的库配置，不能运行（可以编辑并保存）' : '保存并运行（Ctrl+Enter）';
-  run.addEventListener('click', () => jswRun(jsw.active));
-  box.appendChild(run);
-
-  const meta = document.createElement('span');
-  meta.id = 'jsfileRunMeta';
-  meta.className = 'jsf-run-meta';
-  box.appendChild(meta);
-
-  /* 结果区两副面孔，默认按响应的 Content-Type 自动选：
-       text/html → 预览（iframe，看到的就是浏览器看到的样子）
-       其它      → 源码（JSON / 文本，调试接口看这个）
-     右上角一个「预览 / 源码」小按钮，随时能翻。静态文件和返回网页的接口
-     用预览更直观，而 JSON 接口看状态码和结构仍然要源码。 */
-  const outWrap = el('div', 'jsf-out-wrap');
-  const out = document.createElement('pre');
-  out.id = 'jsfileRunOut';
-  out.className = 'jsf-run-out hidden';
-  outWrap.appendChild(out);
-
-  const frame = document.createElement('iframe');
-  frame.id = 'jsfileRunFrame';
-  frame.className = 'jsf-run-frame hidden';
-  frame.title = '预览';
-  frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups');
-  outWrap.appendChild(frame);
-
-  const viewBtn = el('button', 'jsf-view-btn hidden', '浏览器');
-  viewBtn.id = 'jsfileRunView';
-  viewBtn.type = 'button';
-  viewBtn.title = '在预览和源码之间切换';
-  outWrap.appendChild(viewBtn);
-  box.appendChild(outWrap);
-
-  // 「浏览器」按钮按需出现（jswShowRunView 控制显隐）；新窗口按钮已挪到顶部
-  // 工具栏，见 btnJSFilePop —— 那里和「运行/保存」一排，永远可见。
-  viewBtn.addEventListener('click', () => {
-    jswShowRunView(viewBtn.dataset.next || 'preview', box);
-  });
-
-  // 回车直接跑：查询串/请求体里敲回车就是「试一下」
-  for (const inp of [query, bodyIn]) {
-    inp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        jswRun(jsw.active);
-      }
-    });
-  }
-  jswRunFormEl = box;
-  return box;
-}
-
 async function jswRun(path) {
-  const tab = jswTab(path);
+  let tab = jswTab(path);
+  // 兜底：调用方若把只读结果标签传进来（快捷键/外部直调），回退到产生它的
+  // 源文件 —— 和顶部/底部按钮走的是同一套 jswRunSource 语义。
+  if (tab && tab.isResult) {
+    const src = jsw.runOut && jsw.runOut.path;
+    if (!src || jswIsConfig(src)) {
+      toast('这是运行结果标签，切回脚本文件再运行', true);
+      return;
+    }
+    path = src;
+    tab = jswTab(src);
+  }
   if (!tab) {
     toast('先打开一个文件', true);
     return;
@@ -2589,8 +2534,6 @@ async function jswRun(path) {
     jswPreviewStatic(tab);
     return;
   }
-  const bar0 = document.getElementById('jsfileRunBar');
-  if (bar0) bar0.classList.remove('static-mode');
   if (!tab.canEdit) {
     toast('远程会话不能运行脚本（改与运行都只允许本机）', true);
     return;
@@ -2602,72 +2545,59 @@ async function jswRun(path) {
     if (!saved) return;
   }
 
-  const form = jswRunForm();
-  const method = form.querySelector('#jsfileRunMethod').value;
-  const query = form.querySelector('#jsfileRunQuery').value.trim();
+  // 请求参数来自 API 结果标签里的请求栏（方法/查询串/请求体/状态）。
+  // 首次运行前先建好标签 —— 这样请求栏一直在，用户填完参数点运行即可。
+  // 注意：静态网页（wwwroot/*）在上面已分流到界面预览标签，走不到这儿。
+  const rt = jswEnsureResultTab();
+  const method = rt.method.value;
+  const query = rt.query.value.trim();
   const withBody = method === 'POST' || method === 'PUT';
-  const body = withBody ? form.querySelector('#jsfileRunBody').value : '';
-  const meta = form.querySelector('#jsfileRunMeta');
-  const out = form.querySelector('#jsfileRunOut');
-  let frame = form.querySelector('#jsfileRunFrame');
-  let viewBtn = form.querySelector('#jsfileRunView');
-  const btn = form.querySelector('#btnJSFileRun2');
+  const body = withBody ? rt.body.value : '';
+  const meta = rt.meta;
+  const btn = rt.runBtn;
 
   btn.disabled = true;
   meta.textContent = '运行中…';
-  meta.className = 'jsf-run-meta';
+  meta.className = 'jsw-result-meta';
   try {
     // 带上站点：在 blog 的编辑器里点运行，要跑 blog 的脚本（不带就是控制台站点）
     const d = await jsaApi('/api/jsapp/run',
       { path: tab.path, method, query, body, site: jswSite || '' });
     if (d && d.error) {
-      meta.textContent = d.error;
-      meta.className = 'jsf-run-meta bad';
-      out.textContent = '';
-      out.classList.add('hidden');
+      // 出错也开结果标签，让人在代码区就看到原因
+      jswShowResult({ method, path: tab.path, status: 0, ms: 0,
+        ok: false, isHtml: false, body: d.error, error: d.error });
       return;
     }
     const ok = d.status >= 200 && d.status < 400;
-    meta.textContent = d.status + ' · ' + (d.ms < 1 ? '<1' : Math.round(d.ms)) + ' ms'
-      + (d.truncated ? ' · 响应已截断' : '');
-    meta.className = 'jsf-run-meta ' + (ok ? 'ok' : 'bad');
-
     const raw = String(d.body == null ? '' : d.body);
     const ctype = String(d.contentType || '');
     // 判定是不是网页：后端给了类型就以类型为准，没给就看正文长相
     const isHtml = /text\/html/i.test(ctype) || (!ctype && /^\s*<(!doctype|html|body|div|p|h\d|script)/i.test(raw));
-    frame = form.querySelector('#jsfileRunFrame');
-    viewBtn = form.querySelector('#jsfileRunView');
-    if (isHtml && method === 'GET' && !body) {
-      // GET 且无正文：直接指向真实地址 —— css/img/相对链接都能正常加载
-      frame.src = jsaRunUrl(tab.path);
-      frame.removeAttribute('srcdoc');
-    } else if (isHtml) {
-      // 有方法/正文时没法用真实地址（iframe 发不了 POST），退回 srcdoc：
-      // 结构能看，相对资源会 404 —— 这比"看不到"强，但要心里有数
-      frame.removeAttribute('src');
-      frame.srcdoc = raw;
-    }
+    // 运行什么就显示什么：index.js 显示它自己的返回，不再偷偷跳到站点首页。
+    // 想看整站首页，运行 index.html（进「界面预览」标签）。接口脚本照常显示 JSON。
     jsw.runOut = {
-      path: tab.path, method: method, status: d.status, ms: d.ms,
+      path: tab.path, sourcePath: tab.path, method: method, status: d.status, ms: d.ms,
       body: raw, ok: ok, truncated: d.truncated, isHtml: !!isHtml,
       url: isHtml && method === 'GET' && !body ? jsaRunUrl(tab.path) : '',
     };
-    out.textContent = prettyRunBody(raw);
-    jswShowRunView(isHtml ? 'preview' : 'source', form);
-    // 只有真能渲染成网页的响应才给「浏览器」这个选择；JSON / 纯文本切过去
-    // 还是同一段内容，那个按钮只会让人以为坏了。
-    // 必须放在 jswShowRunView 之后 —— 那个函数会无条件把按钮显示出来。
-    if (viewBtn) viewBtn.classList.toggle('hidden', !isHtml);
-    // 切到「试运行」而不是「输出」：预览（iframe）在试运行面板里，
-    // 切到输出只能看到一段文本，预览白做了。
-    jswSetPanel('output');
+    // 状态和结果由 jswShowResult 统一写进结果标签（含 iframe / 源码 / meta）
+    jswShowResult(jsw.runOut);
   } catch (e) {
-    meta.textContent = '运行失败：' + e.message;
-    meta.className = 'jsf-run-meta bad';
+    jswShowResult({ method, path: tab.path, status: 0, ms: 0,
+      ok: false, isHtml: false, body: '运行失败：' + e.message });
   } finally {
     btn.disabled = false;
   }
+}
+
+/* 右键「运行该文件」：先确保文件已打开（jswRun 要的是已加载的 tab），
+   再切到输出面板跑它。api 脚本走 jswRun 原逻辑 —— 看 JSON 返回。 */
+async function jswRunFile(path) {
+  await jswOpen(path);
+  const t = jswTab(path);
+  if (!t) return;
+  await jswRun(path);
 }
 
 function prettyRunBody(s) {
@@ -2681,6 +2611,231 @@ function prettyRunBody(s) {
   }
 }
 
+/* ---- 编辑区里的两类结果标签 ----
+   底部输出面板删掉后，结果占满编辑区。现在分两类、各全局复用一个：
+     · API 结果（__run_result__）：脚本/接口返回，带请求栏 + JSON/文本/HTML。
+     · 界面预览（__web_preview__）：静态网页真实页面，纯 iframe + 状态。
+   都没有 CodeMirror、不参与保存/脏检查/语法检查 —— 见各遍历点的 isResult。 */
+function jswMakeResultPane(path) {
+  const pane = el('div', 'jsw-ed jsw-result');
+  pane.dataset.path = path;
+  jswEl.editors.appendChild(pane);
+  return pane;
+}
+
+function jswEnsureResultTab() {
+  let t = jswTab(JSW_RESULT_PATH);
+  if (t) return t;
+  const pane = jswMakeResultPane(JSW_RESULT_PATH);
+
+  // 顶部条 = 请求栏 + 状态 + 视图切换 + 新窗口
+  const bar = el('div', 'jsw-result-bar');
+  bar.id = 'jsfileRunBar';
+
+  const method = document.createElement('select');
+  method.id = 'jsfileRunMethod';
+  method.className = 'jsf-run-method';
+  method.title = '请求方法';
+  for (const m of ['GET', 'POST', 'PUT', 'DELETE']) {
+    const o = document.createElement('option');
+    o.textContent = m;
+    method.appendChild(o);
+  }
+  bar.appendChild(method);
+
+  const query = document.createElement('input');
+  query.id = 'jsfileRunQuery';
+  query.className = 'jsf-run-input';
+  query.spellcheck = false;
+  query.placeholder = '查询串，如 page=2&dept=1';
+  bar.appendChild(query);
+
+  const bodyIn = document.createElement('input');
+  bodyIn.id = 'jsfileRunBody';
+  bodyIn.className = 'jsf-run-input jsf-run-body';
+  bodyIn.spellcheck = false;
+  bodyIn.placeholder = '请求体（POST/PUT）；{…} 当 JSON，a=1&b=2 当表单';
+  bar.appendChild(bodyIn);
+
+  const runBtn = document.createElement('button');
+  runBtn.id = 'btnJSFileRun2';
+  runBtn.type = 'button';
+  runBtn.className = 'btn btn-sm';
+  runBtn.textContent = '运行';
+  runBtn.title = '按上面的参数重跑产生这份结果的文件';
+  runBtn.addEventListener('click', () => {
+    const src = jswRunSource() || jsw.active;
+    if (src && !jswIsConfig(src)) jswRun(src);
+    else toast('先打开一个可运行的脚本文件', true);
+  });
+  bar.appendChild(runBtn);
+
+  const meta = el('span', 'jsw-result-meta', '');
+  meta.id = 'jsfileRunMeta';
+  bar.appendChild(meta);
+
+  const grow = el('span', 'grow');
+  const viewBtn = el('button', 'jsw-result-view', '源码');
+  viewBtn.type = 'button';
+  viewBtn.id = 'jswResultView';
+  viewBtn.title = '在预览和源码之间切换';
+  const popBtn = el('button', 'jsw-result-view', '新窗口');
+  popBtn.type = 'button';
+  popBtn.id = 'jswResultPop';
+  popBtn.title = '在独立标签页里打开（GET 网页开真实地址，其余开快照页）';
+  popBtn.addEventListener('click', (ev) => { ev.stopPropagation(); jswOpenResultWindow(); });
+  bar.appendChild(grow);
+  bar.appendChild(viewBtn);
+  bar.appendChild(popBtn);
+  pane.appendChild(bar);
+
+  const frame = document.createElement('iframe');
+  frame.id = 'jswResultFrame';
+  frame.className = 'jsw-result-frame';
+  frame.title = '运行结果预览';
+  frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups');
+  const out = document.createElement('pre');
+  out.id = 'jswResultOut';
+  out.className = 'jsw-result-out';
+  pane.appendChild(frame);
+  pane.appendChild(out);
+
+  t = {
+    path: JSW_RESULT_PATH,
+    isResult: true,
+    canEdit: false,
+    dirty: false,
+    error: null,
+    pane: pane,
+    sourcePath: '',      // 产生这份结果的源文件，给运行按钮回退用
+    resultView: 'source',
+    reqBar: bar,
+    method: method,
+    query: query,
+    body: bodyIn,
+    runBtn: runBtn,
+    meta: meta,
+    frame: frame,
+    out: out,
+    viewBtn: viewBtn,
+  };
+  viewBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    jswResultView(t.resultView === 'source' ? 'preview' : 'source');
+  });
+  for (const inp of [query, bodyIn]) {
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const src = jswRunSource() || jsw.active;
+        if (src && !jswIsConfig(src)) jswRun(src);
+      }
+    });
+  }
+  jsw.tabs.push(t);
+  return t;
+}
+
+/* 界面预览标签：静态网页专用，没有请求栏、没有源码切换（源码就在它自己
+   的文件标签里），只有真实地址的 iframe + 状态 + 新窗口。 */
+function jswEnsureViewTab() {
+  let t = jswTab(JSW_VIEW_PATH);
+  if (t) return t;
+  const pane = jswMakeResultPane(JSW_VIEW_PATH);
+
+  const bar = el('div', 'jsw-result-bar');
+  bar.id = 'jsfileViewBar';
+  const meta = el('span', 'jsw-result-meta', '');
+  meta.id = 'jsfileViewMeta';
+  bar.appendChild(meta);
+  bar.appendChild(el('span', 'grow'));
+  const popBtn = el('button', 'jsw-result-view', '新窗口');
+  popBtn.type = 'button';
+  popBtn.id = 'jsfileViewPop';
+  popBtn.title = '在独立标签页里打开这个页面';
+  popBtn.addEventListener('click', (ev) => { ev.stopPropagation(); jswOpenResultWindow(); });
+  bar.appendChild(popBtn);
+  pane.appendChild(bar);
+
+  const frame = document.createElement('iframe');
+  frame.id = 'jswViewFrame';
+  frame.className = 'jsw-result-frame';
+  frame.title = '界面预览';
+  frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups');
+  pane.appendChild(frame);
+
+  t = {
+    path: JSW_VIEW_PATH,
+    isResult: true,
+    canEdit: false,
+    dirty: false,
+    error: null,
+    pane: pane,
+    sourcePath: '',
+    meta: meta,
+    frame: frame,
+  };
+  jsw.tabs.push(t);
+  return t;
+}
+
+function jswResultView(which) {
+  const t = jswTab(JSW_RESULT_PATH);
+  if (!t) return;
+  // 只有 HTML 结果才有「预览」这一面；JSON / 文本切过去还是同一段源码，
+  // 按钮会让人以为坏了 —— 非 HTML 直接锁在源码视图。
+  const canPreview = !!(jsw.runOut && jsw.runOut.isHtml && !jsw.runOut.preview);
+  const preview = which === 'preview' && canPreview;
+  t.resultView = preview ? 'preview' : 'source';
+  t.frame.classList.toggle('hidden', !preview);
+  t.out.classList.toggle('hidden', preview);
+  t.viewBtn.textContent = preview ? '源码' : '浏览器';
+  t.viewBtn.classList.toggle('hidden', !canPreview);
+}
+
+/* 把 API 运行结果 r 写进 API 标签并激活。
+   r.url 非空 → iframe 指向真实地址；r.isHtml 但无 url → srcdoc；否则 pre 显示文本。 */
+function jswShowResult(r) {
+  if (!r) return;
+  const t = jswEnsureResultTab();
+  t.sourcePath = r.path || '';
+  t.result = r;
+  const status = r.status;
+  const ok = r.ok != null ? r.ok : (status >= 200 && status < 400);
+  t.meta.textContent = (r.method || 'GET') + ' ' + (r.path || '')
+    + ' · ' + status + ' · ' + (r.ms < 1 ? '<1' : Math.round(r.ms)) + ' ms'
+    + (r.truncated ? ' · 已截断' : '');
+  t.meta.className = 'jsw-result-meta ' + (ok ? 'ok' : 'bad');
+
+  const raw = String(r.body == null ? '' : r.body);
+  t.out.textContent = prettyRunBody(raw);
+  if (r.url) {
+    t.frame.removeAttribute('srcdoc');
+    t.frame.src = r.url;
+  } else if (r.isHtml) {
+    t.frame.removeAttribute('src');
+    t.frame.srcdoc = raw;
+  } else {
+    t.frame.removeAttribute('src');
+    t.frame.removeAttribute('srcdoc');
+  }
+  jswResultView(r.isHtml ? 'preview' : 'source');
+  jswActivate(JSW_RESULT_PATH);
+}
+
+/* 把静态网页预览 r 写进界面预览标签并激活：走真实地址，状态只说「预览」。 */
+function jswShowView(r) {
+  if (!r) return;
+  const t = jswEnsureViewTab();
+  t.sourcePath = r.path || '';
+  t.result = r;
+  t.meta.textContent = '预览 ' + (r.path || '');
+  t.meta.className = 'jsw-result-meta ok';
+  t.frame.removeAttribute('srcdoc');
+  t.frame.src = r.url || (jsaRunUrl(r.path) + '?t=' + Date.now());
+  jswActivate(JSW_VIEW_PATH);
+}
+
 /* ---- 新窗口呈现运行结果 ----
    底部面板太矮，看长页面/长 JSON 费劲。「在新窗口打开」把上一次运行的结果
    送进独立标签页，两种走法：
@@ -2690,9 +2845,22 @@ function prettyRunBody(s) {
        执行出来的），用 Blob 造一张自包含页面：HTML 用 srcdoc + <base> 指回
        站点根，非 HTML 用 <pre> 转义显示。顶部带一条状态栏说明来龙去脉。
    注意 Blob 页是「快照」：刷新不会重跑脚本，要重跑回编辑器点「运行」。 */
-function jswOpenResultWindow() {
-  const r = jsw.runOut;
-  if (!r) { toast('先运行一次，再在新窗口打开结果', true); return; }
+async function jswOpenResultWindow() {
+  // 从哪个结果标签点，就开那个标签的结果；否则退回最近一次。
+  const activeTab = jswTab(jsw.active);
+  let r = (activeTab && activeTab.isResult && activeTab.result) || jsw.runOut;
+  if (!r) {
+    // 还没运行过：别弹「先运行一次」那种让用户自己去点的提示 —— 直接帮他跑。
+    // 当前打开的就是要运行的文件；结果标签/db.js 没有「运行」这回事，才明确提示。
+    const t = jswTab(jsw.active);
+    if (!t || t.isResult || jswIsConfig(t.path)) {
+      toast('先打开一个可运行的脚本文件，再点新窗口', true);
+      return;
+    }
+    await jswRun(t.path);
+    r = jsw.runOut;
+    if (!r) return; // 运行失败时 jswRun 已经把错误放进结果标签
+  }
 
   // 情况一：有真实地址，开它 —— 资源与刷新都正常。
   if (r.url) { window.open(r.url, '_blank'); return; }
@@ -2866,7 +3034,7 @@ function jswEditorMenu(cm, tab, ev) {
     { sep: true },
     { label: '保存', hint: 'Ctrl+S', disabled: !canEdit || !tab.dirty, run: () => jswSave(tab.path) },
     { label: '运行', hint: 'Ctrl+Enter', disabled: jswIsConfig(tab.path),
-      run: () => { jswSetPanel('output'); jswRun(tab.path); } },
+      run: () => jswRun(tab.path) },
     { sep: true },
     { label: '关闭标签', hint: 'Ctrl+W', run: () => jswCloseTab(tab.path) },
   ];
@@ -2908,10 +3076,17 @@ function jswNodeMenu(ev, path, isDir) {
     items.push({ sep: true });
   } else {
     items.push({ label: '打开', run: () => jswOpen(path) });
+    // api 下的脚本是接口：右键直接跑它看返回，不必先打开再找运行按钮。
+    if (/^api\/.*\.js$/i.test(path)) {
+      items.push({ label: '运行该文件', hint: '看接口返回', run: () => jswRunFile(path) });
+    }
     items.push({ sep: true });
   }
   items.push({ label: '重命名 / 移动…', hint: '改路径就是移动', run: () => jswRename(path) });
   items.push({ label: '删除', hint: '进回收站', danger: true, run: () => jswDelete(path) });
+  // 回收站从底部面板挪到右键：删错了就地恢复，不用去另一处找
+  items.push({ sep: true });
+  items.push({ label: '回收站…', hint: '恢复删除的文件', run: () => jswToggleTrashPop(ev) });
   showCtxMenu(ev.clientX, ev.clientY, items);
 }
 
@@ -2936,9 +3111,9 @@ document.getElementById('btnJSFileSave').addEventListener('click', () => {
   if (jsw.active) jswSave(jsw.active);
 });
 document.getElementById('btnJSFileRun').addEventListener('click', () => {
-  if (!jsw.active) { toast('先打开一个文件', true); return; }
-  jswSetPanel('output');
-  jswRun(jsw.active);
+  const src = jswRunSource();
+  if (!src) { toast('先打开一个可运行的文件', true); return; }
+  jswRun(src);
 });
 document.getElementById('btnJSFileMaybe').addEventListener('click', jswSaveAll);
 // 顶部「新窗口」：把上次运行结果送进独立标签页（未运行过会给提示）。
@@ -2965,7 +3140,6 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   if (!jsw.active) { toast('先打开一个文件', true); return; }
-  jswSetPanel('output');
   jswRun(jsw.active);
 }, true);
 
@@ -2976,10 +3150,28 @@ document.getElementById('btnJswRefresh').addEventListener('click', async () => {
   jswRenderTree();
   toast('已刷新');
 });
-
-for (const b of document.querySelectorAll('.jsw-ptab')) {
-  b.addEventListener('click', () => jswSetPanel(b.dataset.p));
-}
+// 文件树头部的问题角标：点开是语法问题列表，点条目跳到出错行
+document.getElementById('btnJswProblems').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  jswToggleProbPop();
+});
+// 文件树空白处右键：即使删光了文件也能进回收站
+jswEl.tree.addEventListener('contextmenu', (ev) => {
+  if (ev.target.closest('.jsw-node')) return; // 节点上由 jswNodeMenu 处理
+  ev.preventDefault();
+  showCtxMenu(ev.clientX, ev.clientY, [
+    { label: '新建文件…', run: () => jswNewFile('') },
+    { label: '新建目录…', run: () => jswNewDir('') },
+    { sep: true },
+    { label: '回收站…', hint: '恢复删除的文件', run: () => jswToggleTrashPop(ev) },
+  ]);
+});
+// 点页面别处收起两个浮层（和上下文菜单同一套习惯）
+document.addEventListener('click', (ev) => {
+  if (ev.target.closest('#btnJswProblems') || ev.target.closest('#jswProbPop')
+    || ev.target.closest('#jswTrashPop') || ev.target.closest('#ctxMenu')) return;
+  jswClosePops();
+});
 
 // 供 app.js / ui_check.js 用
 window.openJSApp = openJSApp;
@@ -3019,7 +3211,18 @@ window.jswNewDir = jswNewDir;
 window.jswDelete = jswDelete;
 window.jswRename = jswRename;
 window.jswSave = jswSave;
+window.jswRun = jswRun;
+window.jswRunSource = jswRunSource;
+window.jswRunFile = jswRunFile;
+window.jswEnsureResultTab = jswEnsureResultTab;
+window.jswEnsureViewTab = jswEnsureViewTab;
+window.jswShowView = jswShowView;
+window.jswOpenResultWindow = jswOpenResultWindow;
+window.jswNodeMenu = jswNodeMenu;
 window.jswReloadTab = jswReloadTab;
+window.jswToggleProbPop = jswToggleProbPop;
+window.jswToggleTrashPop = jswToggleTrashPop;
+window.jswRefreshProblems = jswRefreshProblems;
 
 /* ───────────── 面板拖拽 ─────────────
    竖条改左侧文件树宽度，横条改底部输出面板高度。
@@ -3029,31 +3232,27 @@ window.jswReloadTab = jswReloadTab;
 (function initJswSplits() {
   const body = document.querySelector('.jsw-body');
   const side = document.querySelector('.jsw-side');
-  const panel = document.getElementById('jswPanel');
   const vGrip = document.getElementById('jswSideSplit');
-  const hGrip = document.getElementById('jswPanelSplit');
   const aiBar = document.getElementById('jswAI');
   const aiGrip = document.getElementById('jswAISplit');
-  if (!body || !side || !panel || !vGrip || !hGrip) return;
+  if (!body || !side || !vGrip) return;
 
-  const SKEY = 'jsw.sideW', PKEY = 'jsw.panelH', AKEY = 'jsw.aiW';
+  const SKEY = 'jsw.sideW', AKEY = 'jsw.aiW';
   // 存过才写 inline 变量；没存过就留空，让 CSS 默认值生效
   const stored = k => { const n = Number(localStorage.getItem(k)); return Number.isFinite(n) && n > 0 ? n : 0; };
   const refreshCM = () => { for (const t of jsw.tabs) if (t.cm) t.cm.refresh(); };
 
-  let sideW = stored(SKEY), panelH = stored(PKEY), aiW = stored(AKEY);
+  let sideW = stored(SKEY), aiW = stored(AKEY);
   if (sideW) side.style.setProperty('--jsw-side-w', sideW + 'px');
-  if (panelH) panel.style.setProperty('--jsw-panel-h', panelH + 'px');
   if (aiW && aiBar) aiBar.style.setProperty('--jsw-ai-w', aiW + 'px');
 
-  // 编辑区至少留 420px 宽 / 190px 高，别把代码区挤没
+  // 编辑区至少留 420px 宽，别把代码区挤没
   const clampSide = w => Math.max(140, Math.min(w, Math.max(180, body.clientWidth - 420)));
-  const clampPanel = h => Math.max(96, Math.min(h, Math.max(120, body.clientHeight - 190)));
   // 右栏：往左拖变宽（vr = 反向 v）；给编辑区+文件树至少留 480px。
   // 下限 320 对齐 CSS min-width —— 再窄底部图标按钮就该挤爆了。
   const clampAI = w => Math.max(320, Math.min(w, Math.max(340, body.clientWidth - 480)));
 
-  // 通用拖拽：axis=v 用 X 位移(往右变宽)，vr 用 X 反向(往左变宽)，h 用反向 Y(往上变高)
+  // 通用拖拽：axis=v 用 X 位移(往右变宽)，vr 用 X 反向(往左变宽)
   function bind(grip, axis, cls, getStart, clamp, apply, save, reset) {
     grip.addEventListener('pointerdown', ev => {
       if (ev.button !== 0) return;
@@ -3094,13 +3293,6 @@ window.jswReloadTab = jswReloadTab;
     w => localStorage.setItem(SKEY, String(Math.round(w))),
     () => { sideW = 0; side.style.removeProperty('--jsw-side-w'); localStorage.removeItem(SKEY); refreshCM(); });
 
-  bind(hGrip, 'h', 'jsw-resizing-h',
-    () => panel.getBoundingClientRect().height,
-    clampPanel,
-    h => { panelH = h; panel.style.setProperty('--jsw-panel-h', h + 'px'); refreshCM(); },
-    h => localStorage.setItem(PKEY, String(Math.round(h))),
-    () => { panelH = 0; panel.style.removeProperty('--jsw-panel-h'); localStorage.removeItem(PKEY); refreshCM(); });
-
   if (aiBar && aiGrip) {
     bind(aiGrip, 'vr', 'jsw-resizing-v',
       () => aiBar.getBoundingClientRect().width,
@@ -3115,10 +3307,6 @@ window.jswReloadTab = jswReloadTab;
     if (sideW) {
       const w = clampSide(sideW);
       if (w !== sideW) { sideW = w; side.style.setProperty('--jsw-side-w', w + 'px'); refreshCM(); }
-    }
-    if (panelH) {
-      const h = clampPanel(panelH);
-      if (h !== panelH) { panelH = h; panel.style.setProperty('--jsw-panel-h', h + 'px'); refreshCM(); }
     }
     if (aiW && aiBar) {
       const w = clampAI(aiW);

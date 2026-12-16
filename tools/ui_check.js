@@ -2508,6 +2508,31 @@ class CDP {
       && presetLook.labelFor === 'setAIPreset',
       JSON.stringify(presetLook));
 
+    /* 自动任务步数上限：本机参数（默认 100，夹取 20–1000），设置页可改。
+       测试内部恢复 localStorage 初值，避免污染后面靠默认值走的逻辑。 */
+    const stepCfg = await cdp.eval(`(() => {
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'ai').click();
+      const inp = document.getElementById('setAITaskSteps');
+      const old = localStorage.getItem('jsw.aiTaskSteps');
+      const meta = inp ? { min: inp.min, max: inp.max, val: inp.value } : null;
+      const f = window.aiPanel && window.aiPanel.taskStepLimit;
+      const read = () => (typeof f === 'function' ? f() : null);
+      localStorage.removeItem('jsw.aiTaskSteps'); const def = read();
+      localStorage.setItem('jsw.aiTaskSteps', '5'); const lo = read();
+      localStorage.setItem('jsw.aiTaskSteps', '5000'); const hi = read();
+      localStorage.setItem('jsw.aiTaskSteps', '250'); const mid = read();
+      if (old === null) localStorage.removeItem('jsw.aiTaskSteps');
+      else localStorage.setItem('jsw.aiTaskSteps', old);
+      [...document.querySelectorAll('.set-tab')].find(t => t.dataset.pane === 'conn').click();
+      return { meta, def, lo, hi, mid };
+    })()`);
+    check('AI 任务步数上限可配置：设置项 20–1000、默认 100，读取时夹取边界',
+      !!stepCfg && !!stepCfg.meta && stepCfg.meta.min === '20'
+        && stepCfg.meta.max === '1000' && stepCfg.meta.val === '100'
+        && stepCfg.def === 100 && stepCfg.lo === 20
+        && stepCfg.hi === 1000 && stepCfg.mid === 250,
+      JSON.stringify(stepCfg));
+
     /* 站点页签已经从这里搬走：站点是 JS 应用这个子系统的组成部分，
        新增 / 端口 / 库白名单 / 删除都在 JS 应用页里（那里的断言在 jsa 段）。 */
     /* 正文/底栏/标题/tab 统一贴主区左右各 20px（--set-gut），四条左边界
@@ -3837,49 +3862,263 @@ class CDP {
     })()`);
     await sleep(200);
 
-    /* 试运行：底部面板的「输出」页签里（请求栏常驻，跑完自动切过来）。 */
-    const runBar = await cdp.eval(`(() => {
-      // 新版把试运行条并进了「输出」页签（请求栏 + 预览/源码两个视图），
-      // 原来的 data-p="run" 页签已经删掉 —— 这里直接问会导致 querySelector
-      // 返回 null，把后面几百条断言全带停。
-      const tab = document.querySelector('.jsw-ptab[data-p="output"]');
-      if (!tab) return { noTab: true };
-      tab.click();
+    /* 工作区顶部工具栏：6 个主按钮全改成纯图标（SVG）+ 无障碍名，
+       没有残留的文字标签；「全部保存」的未保存数走角标。 */
+    const headTools = await cdp.eval(`(() => {
+      const ids = ['btnJSFileBack','btnJSFileRun','btnJSFileSave','btnJSFileReview','btnJSFilePop','btnJswAI'];
+      const rows = ids.map(id => {
+        const b = document.getElementById(id);
+        if (!b) return null;
+        const own = [...b.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join('');
+        return {
+          cls: b.classList.contains('jsw-head-tool'),
+          svg: !!b.querySelector('svg'),
+          label: b.getAttribute('aria-label') || '',
+          text: own,
+        };
+      });
+      return rows;
+    })()`);
+    check('工作区：顶部工具栏 6 个按钮纯图标化（SVG + 无障碍名，无文字残留）',
+      Array.isArray(headTools) && headTools.length === 6
+        && headTools.every(r => r && r.cls && r.svg && r.label && r.text === ''),
+      JSON.stringify(headTools));
+
+    /* 请求栏：底部面板删掉后并进了「运行结果」标签（和状态栏同一条）。
+       结果标签要第一次运行时才会建立 —— 这里先验证运行后的请求栏结构。 */
+    await cdp.eval(`(() => { document.getElementById('btnJSFileRun').click(); return true; })()`);
+    const runBar = await waitFor(cdp, `(() => {
+      const pane = document.querySelector('.jsw-ed.jsw-result.on');
       const bar = document.getElementById('jsfileRunBar');
-      if (!bar) return null;
+      if (!pane || !bar || !pane.contains(bar)) return null;
       const box = bar.getBoundingClientRect();
+      if (box.height < 20) return null; // 标签刚建、还没激活：等它真的显示出来
       return {
         h: Math.round(box.height),
         method: document.getElementById('jsfileRunMethod').value,
         query: !!document.getElementById('jsfileRunQuery'),
         body: !!document.getElementById('jsfileRunBody'),
-        outHidden: document.getElementById('jsfileRunOut').classList.contains('hidden'),
+        hasOut: !!document.getElementById('jsfileRunOut'),
+        static: bar.classList.contains('static-mode'),
       };
-    })()`);
-    check('工作区：底部面板有试运行条（方法 / 查询串 / 请求体）',
+    })()`, { label: '结果标签请求栏', timeout: 6000 });
+    check('工作区：请求栏并入「运行结果」标签（方法 / 查询串 / 请求体，无第二份输出面板）',
       !!runBar && runBar.h > 20 && runBar.method === 'GET' && runBar.query && runBar.body
-        && runBar.outHidden,
+        && !runBar.hasOut && !runBar.static,
       JSON.stringify(runBar));
 
+    // 带参数重跑：查询串写进请求栏，点栏内「运行」，状态/返回体落在同一标签
     await cdp.eval(`(() => {
       document.getElementById('jsfileRunQuery').value = 'from=ui';
-      document.getElementById('btnJSFileRun').click();
+      document.getElementById('btnJSFileRun2').click();
       return true;
     })()`);
-    // 跑完自动切到「输出」页签：结果就是这一下的重点
     const runOut = await waitFor(cdp, `(() => {
-      const panel = document.querySelector('.jsw-ptab[data-p="output"]');
-      // 试运行结果现在是 jsfileRunBar 里的 #jsfileRunMeta / #jsfileRunOut，
-      // 旧的 .jsw-out-meta / .jsw-out-body 已经跟着输出面板改版一起没了。
       const meta = document.getElementById('jsfileRunMeta');
-      const out = document.getElementById('jsfileRunOut');
-      if (!panel || !panel.classList.contains('on') || !meta || !out) return null;
+      const out = document.getElementById('jswResultOut');
+      const pane = document.querySelector('.jsw-ed.jsw-result.on');
+      if (!pane || !meta || !out) return null;
       if (!/\\d{3}/.test(meta.textContent)) return null;
       return { meta: meta.textContent, body: out.textContent.slice(0, 120), cls: meta.className };
-    })()`, { label: '试运行结果', timeout: 6000 });
-    check('试运行：点「运行」自动切到输出页签，给出状态码、耗时与返回体',
+    })()`, { label: '请求栏重跑结果', timeout: 6000 });
+    check('试运行：请求栏里点「运行」出状态码、耗时与返回体（写进结果标签）',
       !!runOut && /200/.test(runOut.meta) && /ms/.test(runOut.meta) && /hello/.test(runOut.body),
       runOut ? `${runOut.meta} · ${runOut.body}` : '没有结果');
+
+    /* 运行结果 TAB：占满编辑区，全局复用一个，关闭后回到脚本文件。 */
+    const resultTab = await waitFor(cdp, `(() => {
+      const on = document.querySelector('.jsw-tab.on');
+      const pane = document.querySelector('.jsw-ed.jsw-result.on');
+      if (!on || !/运行结果/.test(on.textContent) || !pane) return null;
+      const meta = document.getElementById('jsfileRunMeta');
+      const out = document.getElementById('jswResultOut');
+      return {
+        tabs: jsw.tabs.length,
+        resultTabs: jsw.tabs.filter(t => t.isResult).length,
+        active: jsw.active,
+        meta: meta ? meta.textContent : '',
+        out: out ? out.textContent.slice(0, 80) : '',
+        barVisible: !!pane.querySelector('.jsw-result-bar'),
+        noCM: !pane.querySelector('.CodeMirror'),
+        label: on.textContent.trim(),
+      };
+    })()`, { label: '运行结果标签', timeout: 6000 });
+    check('工作区：运行后在编辑区开「运行结果」标签（占满区、只读无编辑器、带状态栏与返回体）',
+      !!resultTab && resultTab.active === '__run_result__' && resultTab.resultTabs === 1
+        && resultTab.barVisible && resultTab.noCM
+        && /200/.test(resultTab.meta) && /hello/.test(resultTab.out),
+      JSON.stringify(resultTab));
+
+    // 复用：以源脚本路径再跑一次（此时 active 是结果标签，点运行会被拦），
+    // 结果标签数量仍为 1
+    await cdp.eval(`(() => { jswRun(jsw.runOut.path); return true; })()`);
+    await sleep(600);
+    const reused = await cdp.eval(`jsw.tabs.filter(t => t.isResult).length`);
+    check('工作区：重复运行复用同一个结果标签，不堆积',
+      reused === 1, '结果标签数=' + reused);
+
+    /* 底部面板移除：DOM 里不再有 jswPanel / jsw-ptab，结果只渲染一份 iframe。 */
+    const panelGone = await cdp.eval(`(() => {
+      const rt = document.querySelector('.jsw-ed.jsw-result');
+      return {
+        panel: !!document.getElementById('jswPanel'),
+        split: !!document.getElementById('jswPanelSplit'),
+        ptabs: document.querySelectorAll('.jsw-ptab').length,
+        resultFrames: document.querySelectorAll('#jswEditors iframe').length,
+        reqInResult: !!(rt && rt.querySelector('#jsfileRunBar')),
+      };
+    })()`);
+    check('工作区：底部面板整块移除，结果只用一份 iframe（不再上下重复）',
+      !!panelGone && !panelGone.panel && !panelGone.split && panelGone.ptabs === 0
+        && panelGone.resultFrames === 1 && panelGone.reqInResult,
+      JSON.stringify(panelGone));
+
+    /* 问题角标：语法错误从底部「问题」页签改成文件树头部的角标，点开能跳行。 */
+    const probBadge = await cdp.eval(`(() => {
+      const t = jsw.tabs.find(x => x.path === 'index.js' && !x.isResult);
+      if (!t) return null;
+      t.error = { line: 3, col: 5, message: '测试语法问题' };
+      jswRefreshProblems();
+      const badge = document.getElementById('btnJswProblems');
+      const cnt = document.getElementById('jswProbCount');
+      const before = { n: cnt.textContent, red: cnt.classList.contains('has-prob') };
+      badge.click();
+      const pop = document.getElementById('jswProbPop');
+      const opened = !pop.classList.contains('hidden');
+      const rows = pop.querySelectorAll('.jsw-pop-row').length;
+      const named = /语法问题/.test(pop.textContent);
+      badge.click(); // 收起
+      t.error = null; jswRefreshProblems();
+      return { before, opened, rows, named, cleared: cnt.textContent };
+    })()`);
+    check('工作区：语法问题收进文件树角标，点开列出并可跳转（底部问题页签已移除）',
+      !!probBadge && probBadge.before.n === '1' && probBadge.before.red
+        && probBadge.opened && probBadge.rows === 1 && probBadge.named
+        && probBadge.cleared === '0',
+      JSON.stringify(probBadge));
+
+    // 关掉结果标签，自动切回脚本文件（后面多标签断言依赖 jsfileCM 非空）
+    await cdp.eval(`(() => { jswCloseTab('__run_result__'); return true; })()`);
+    await sleep(150);
+    const backToFile = await cdp.eval(`({ cm: !!jsfileCM, active: jsw.active, result: jsw.tabs.some(t => t.isResult) })`);
+    check('工作区：关闭结果标签后回到脚本文件、编辑器恢复',
+      backToFile.cm && !backToFile.result && backToFile.active !== '__run_result__',
+      JSON.stringify(backToFile));
+
+    /* A 方案：运行 index.js 只显示它自己的返回，不再偷偷跳到站点首页。
+       想看整站首页去运行 index.html（进「界面预览」标签）。 */
+    const homeRun = await cdp.eval(`({
+      url: (jsw.runOut && jsw.runOut.url) || '',
+      isHtml: !!(jsw.runOut && jsw.runOut.isHtml),
+      path: (jsw.runOut && jsw.runOut.path) || '',
+      body: (jsw.runOut && String(jsw.runOut.body || '').slice(0, 80)) || '',
+    })`);
+    check('运行 index.js 不再跳首页：API 结果显示脚本自己的返回、无首页 url',
+      /index\.js$/i.test(homeRun.path) && homeRun.url === '' && !homeRun.isHtml,
+      JSON.stringify(homeRun));
+
+    // 新窗口未运行时自动运行：清掉 runOut 和结果标签、激活脚本文件再点，
+    // 应自动跑出结果而不是弹提示。
+    const popAuto = await cdp.eval(`(async () => {
+      ['__run_result__', '__web_preview__'].forEach(p => { if (jswTab(p)) jswCloseTab(p); });
+      const script = jsw.tabs.find(t => !t.isResult && /index\.js/.test(t.path));
+      if (script) jswActivate(script.path);
+      jsw.runOut = null;
+      const toasts = [];
+      const oldToast = window.toast;
+      if (typeof oldToast === 'function') window.toast = (m) => { toasts.push(m); };
+      let opened = '';
+      const oldOpen = window.open;
+      window.open = (u) => { opened = u; return null; };
+      try {
+        document.getElementById('btnJSFilePop').click();
+        // 等自动运行跑完（jswRun 是 async）
+        for (let i = 0; i < 60 && !jsw.runOut; i++) await new Promise(r => setTimeout(r, 100));
+        // 快照页是 blob:，等 open 被调用（和 runOut 赋值同一异步链）
+        for (let i = 0; i < 20 && !opened; i++) await new Promise(r => setTimeout(r, 100));
+        return { hasRun: !!jsw.runOut, opened, toasts,
+          url: (jsw.runOut && jsw.runOut.url) || '' };
+      } finally {
+        window.open = oldOpen;
+        if (typeof oldToast === 'function') window.toast = oldToast;
+      }
+    })()`);
+    check('新窗口：没运行过时自动运行当前脚本再打开，不再提示「先运行一次」',
+      !!popAuto.hasRun && /^(https?:|blob:)/.test(popAuto.opened)
+        && !popAuto.toasts.some(m => /先运行一次/.test(m)),
+      JSON.stringify(popAuto));
+    // 自动运行又开了结果标签，关掉回到脚本文件，避免影响后面的多标签断言
+    await cdp.eval(`(() => { if (jswTab('__run_result__')) jswCloseTab('__run_result__'); return true; })()`);
+    await sleep(120);
+
+    /* 选中 index.html：自动预览会激活只读的「界面预览」标签（canEdit=false），
+       但「运行」按钮不能跟着变灰 —— 它应指向产生预览的源文件 wwwroot/index.html。
+       点运行重跑后仍进界面预览、指向该页面真实地址。db.js 依旧禁用。 */
+    const idxRun = await cdp.eval(`(async () => {
+      await jswOpen('wwwroot/index.html');
+      const btn = document.getElementById('btnJSFileRun');
+      const viewTabOn = jsw.active === '__web_preview__';
+      const src = jswRunSource();
+      const idxEnabled = !!btn && !btn.disabled;
+      const idxTitle = btn ? btn.title : '';
+      if (btn) btn.click();
+      for (let i = 0; i < 40 && !(jsw.runOut && jsw.runOut.path === 'wwwroot/index.html'); i++)
+        await new Promise(r => setTimeout(r, 100));
+      const runPath = (jsw.runOut && jsw.runOut.path) || '';
+      const runUrl = (jsw.runOut && jsw.runOut.url) || '';
+      const runPreview = !!(jsw.runOut && jsw.runOut.preview);
+      const apiTabExists = !!jswTab('__run_result__');
+      await jswOpen('db.js');
+      const dbBtn = document.getElementById('btnJSFileRun');
+      const dbDisabled = !!dbBtn && dbBtn.disabled;
+      ['__run_result__', '__web_preview__', 'wwwroot/index.html', 'db.js'].forEach(p => { if (jswTab(p)) jswCloseTab(p); });
+      const script = jsw.tabs.find(t => !t.isResult);
+      if (script) jswActivate(script.path);
+      return { viewTabOn, src, idxEnabled, idxTitle, runPath, runUrl, runPreview, apiTabExists, dbDisabled, after: jsw.active };
+    })()`);
+    check('选中 index.html：界面预览标签激活时运行按钮仍可用，目标回退到源文件',
+      idxRun.viewTabOn && idxRun.src === 'wwwroot/index.html' && idxRun.idxEnabled
+        && /重新运行/.test(idxRun.idxTitle),
+      JSON.stringify(idxRun));
+    check('运行 index.html 只进界面预览标签、不建 API 结果标签，指向页面真实地址',
+      idxRun.runPath === 'wwwroot/index.html' && idxRun.runPreview
+        && !idxRun.apiTabExists && /^https?:\/\/.+/i.test(idxRun.runUrl),
+      JSON.stringify(idxRun));
+    check('选中 index.html 不影响库配置：db.js 运行按钮仍禁用',
+      idxRun.dbDisabled === true, JSON.stringify(idxRun));
+
+    /* 两类结果标签并存：先跑 index.js（API 结果），再跑 index.html（界面预览），
+       两个标签都在、内容互不覆盖，标签标题分别叫「运行结果」「界面预览」。 */
+    const dualTabs = await cdp.eval(`(async () => {
+      ['__run_result__', '__web_preview__'].forEach(p => { if (jswTab(p)) jswCloseTab(p); });
+      await jswOpen('index.js');
+      await jswRun('index.js');
+      const apiMeta = document.getElementById('jsfileRunMeta').textContent;
+      const apiHasReqBar = !!document.getElementById('jsfileRunBar');
+      await jswOpen('wwwroot/index.html');
+      await jswRun('wwwroot/index.html');
+      const viewMeta = document.getElementById('jsfileViewMeta').textContent;
+      const viewHasReqBar = !!document.querySelector('[data-path="__web_preview__"] #jsfileRunBar');
+      const apiStill = jswTab('__run_result__');
+      const viewStill = jswTab('__web_preview__');
+      const apiMetaAfter = apiStill ? apiStill.meta.textContent : '';
+      const names = [...document.querySelectorAll('.jsw-tab-name')].map(x => x.textContent.trim());
+      const activeView = jsw.active;
+      // 恢复前置状态：关掉两个结果标签和临时打开的 index.html，回到 index.js
+      ['__run_result__', '__web_preview__', 'wwwroot/index.html'].forEach(p => { if (jswTab(p)) jswCloseTab(p); });
+      const idx = jswTab('index.js');
+      if (idx) jswActivate(idx.path);
+      return { apiMeta, apiHasReqBar, viewMeta, viewHasReqBar,
+        apiStill: !!apiStill, viewStill: !!viewStill, apiMetaAfter, names, activeView };
+    })()`);
+    check('两类结果标签并存：API 结果与界面预览各占一个、互不覆盖',
+      !!dualTabs && dualTabs.apiStill && dualTabs.viewStill
+        && /200/.test(dualTabs.apiMeta) && /预览.+index\.html/.test(dualTabs.viewMeta)
+        && dualTabs.apiHasReqBar && !dualTabs.viewHasReqBar
+        && dualTabs.apiMeta === dualTabs.apiMetaAfter
+        && dualTabs.activeView === '__web_preview__'
+        && dualTabs.names.includes('运行结果') && dualTabs.names.includes('界面预览'),
+      JSON.stringify(dualTabs));
 
     /* 工作区：多标签 + 资源管理器 + 文件增删。
        多标签的意义在"切走再切回来内容还在"——不然它只是个更占地方的标题栏。 */
@@ -3948,6 +4187,49 @@ class CDP {
       !!jswCtx && jswCtx.open && jswCtx.items.some(t => /重命名/.test(t)) && jswCtx.items.some(t => /删除/.test(t)),
       jswCtx ? (jswCtx.open ? jswCtx.items.join(' | ') : '菜单没弹出来') : '没有文件行');
 
+    // api 下的脚本右键多一项「运行该文件」；普通脚本（index.js）没有。
+    const runMenu = await cdp.eval(`(() => {
+      const read = () => [...document.querySelectorAll('#ctxMenu .ctx-item')]
+        .map(b => b.textContent.trim());
+      const ev = { clientX: 10, clientY: 10 };
+      jswNodeMenu(ev, 'api/login.js', false);
+      const api = read();
+      document.getElementById('ctxMenu').classList.add('hidden');
+      jswNodeMenu(ev, 'index.js', false);
+      const top = read();
+      document.getElementById('ctxMenu').classList.add('hidden');
+      return { api, top };
+    })()`);
+    check('工作区：右键 api 下的 js 有「运行该文件」，普通脚本没有',
+      runMenu.api.some(t => /运行该文件/.test(t))
+        && !runMenu.top.some(t => /运行该文件/.test(t)),
+      JSON.stringify(runMenu));
+
+    /* 回收站：从底部页签挪进右键菜单，点开拉出可恢复列表。 */
+    const trashUI = await cdp.eval(`(async () => {
+      const read = () => [...document.querySelectorAll('#ctxMenu .ctx-item')]
+        .map(b => b.textContent.trim());
+      jswNodeMenu({ clientX: 12, clientY: 12 }, 'index.js', false);
+      const items = read();
+      document.getElementById('ctxMenu').classList.add('hidden');
+      const hasEntry = items.some(t => /回收站/.test(t));
+      // 直接调浮层入口：列表是异步拉的，等到有行或明确空态再断言
+      jswToggleTrashPop();
+      const pop = document.getElementById('jswTrashPop');
+      const opened = !pop.classList.contains('hidden');
+      const head = /回收站/.test(pop.textContent);
+      for (let i = 0; i < 30 && !pop.querySelector('.jsw-trash-row'); i++)
+        await new Promise(r => setTimeout(r, 100));
+      const rows = pop.querySelectorAll('.jsw-trash-row').length;
+      const emptyHint = /回收站是空的/.test(pop.textContent);
+      jswToggleTrashPop();
+      return { hasEntry, opened, head, rows, emptyHint };
+    })()`);
+    check('工作区：回收站改到文件树右键入口，点开列出可恢复文件',
+      !!trashUI && trashUI.hasEntry && trashUI.opened && trashUI.head
+        && (trashUI.rows >= 1 || trashUI.emptyHint),
+      JSON.stringify(trashUI));
+
     /* 缩进：树里「文件」和「子目录」是同一个节点的孩子，必须同列。
        曾经文件行写的是 pad + 12，于是 api 下的 js 比 api 下的 users 目录低一整级，
        看上去像那些文件被塞进了某个看不见的子目录里。 */
@@ -3967,7 +4249,7 @@ class CDP {
         && treeIndent.every(r => r.pad % 4 === 0),
       treeIndent.map(r => `${r.dir ? 'D' : 'F'}${r.text}:${r.pad}`).join(' · '));
 
-    /* 专注模式：顶栏、资源管理器、底部面板都该让位，编辑器占满窗口。
+    /* 专注模式：顶栏、资源管理器都该让位，编辑器占满窗口。
        先把一个真文件切到前台 —— 上一条测试把新建的测试文件删了，那会儿没有活动标签。 */
     await cdp.eval(`jswActivate('index.js')`);
     await waitFor(cdp, `!!document.querySelector('.jsw-ed.on .CodeMirror')`, { label: '活动编辑器' });
@@ -3997,7 +4279,7 @@ class CDP {
         && !edCtx.items.some(t => /SQL 模板|美化 SQL|清空|历史/.test(t)),
       edCtx ? (edCtx.open ? edCtx.items.join(' | ') : '菜单没弹出来') : '没有编辑器');
 
-    /* 专注模式：藏起顶栏、资源管理器与底部面板，编辑器占满窗口。
+    /* 专注模式：藏起顶栏与资源管理器，编辑器占满窗口。底部面板已删。
        新版把标题栏连同「专注」按钮一起删了（编辑页只剩「返回」），
        但 jswSetZen 这套收放逻辑还在 —— 所以改成直接调函数验证，
        顺带把「按钮不该再出现」一起断言掉。 */
@@ -4006,16 +4288,16 @@ class CDP {
       jswSetZen(true);
       const onState = document.documentElement.dataset.jswZen === '1';
       const sideHidden = getComputedStyle(document.querySelector('.jsw-side')).display === 'none';
-      const panelHidden = getComputedStyle(document.querySelector('.jsw-panel')).display === 'none';
+      const aiHidden = getComputedStyle(document.getElementById('jswAI')).display === 'none';
       jswSetZen(false);
       const offState = document.documentElement.dataset.jswZen !== '1';
       const sideBack = getComputedStyle(document.querySelector('.jsw-side')).display !== 'none';
-      return { hasBtn, onState, sideHidden, panelHidden, offState, sideBack };
+      return { hasBtn, onState, sideHidden, aiHidden, offState, sideBack };
     })()`);
-    check('工作区：专注模式仍能收放树与面板（标题栏按钮已移除）',
+    check('工作区：专注模式仍能收放树与 AI 栏（底部面板已删，标题栏按钮已移除）',
       !!zenUi && zenUi.hasBtn === false && zenUi.onState && zenUi.sideHidden
-        && zenUi.panelHidden && zenUi.offState && zenUi.sideBack,
-      zenUi ? `按钮${zenUi.hasBtn ? '还在' : '已移除'} · 侧栏${zenUi.sideHidden ? '藏' : '在'} · 面板${zenUi.panelHidden ? '藏' : '在'} · 还原${zenUi.sideBack}` : '没测到');
+        && zenUi.aiHidden && zenUi.offState && zenUi.sideBack,
+      zenUi ? `按钮${zenUi.hasBtn ? '还在' : '已移除'} · 侧栏${zenUi.sideHidden ? '藏' : '在'} · AI栏${zenUi.aiHidden ? '藏' : '在'} · 还原${zenUi.sideBack}` : '没测到');
 
     // 收尾：关掉两个页面（标题栏的 × 已删，走 closeWorkspace）
     await cdp.eval(`closeWorkspace()`);
@@ -8083,6 +8365,51 @@ class CDP {
     check('AI 站点历史隔离：同站点事件不动历史（不同站点才切换写回）',
       !!siteIso && siteIso.sameNoChange,
       siteIso ? JSON.stringify(siteIso) : 'aiPanel 未暴露站点隔离接口');
+
+    /* AI 回复 markdown：常用子集安全渲染（列表/标题/加粗/行内代码/普通围栏），
+       特殊文件代码块 js:路径 不受影响；AI 文本里的 HTML 标签必须当文本，不进 DOM。 */
+    const md = await cdp.eval(`(() => {
+      const host = document.createElement('div');
+      const BT = String.fromCharCode(96), F = BT + BT + BT;
+      const src = [
+        '### 改这几处',
+        '先把 **登录** 挡住，用 ' + BT + 'Request.Method' + BT + ' 判断。',
+        '- lib/auth.js：导出 Set-Cookie',
+        '- wwwroot/index.html：前端登录框',
+        '1. 第一步',
+        '2. 第二步',
+        F + 'js',
+        'const a = 1;',
+        F,
+        '<img src=x onerror="window.__xss=1">',
+        F + 'js:api/x.js',
+        'return 1;',
+        F,
+      ].join('\\n');
+      window.aiPanel.renderBubbleText(host, src);
+      return {
+        head: host.querySelectorAll('.jsw-ai-md-h').length,
+        strong: host.querySelectorAll('strong').length,
+        inlineCode: host.querySelectorAll(':scope > .jsw-ai-md-p code').length,
+        ulItems: host.querySelectorAll('ul.jsw-ai-md-list li').length,
+        olItems: host.querySelectorAll('ol.jsw-ai-md-list li').length,
+        fences: host.querySelectorAll('pre').length,
+        // 普通围栏复制按钮带 .jsw-ai-copy；文件代码块的复制按钮是内联 btn
+        copyBtns: host.querySelectorAll('.jsw-ai-copy').length,
+        allBtns: host.querySelectorAll('button').length,
+        // 文件代码块：label「文件 api/x.js」+ 一个 pre + 复制
+        fileLabel: [...host.children].some(n => /文件 api\\/x\\.js/.test(n.textContent || '')),
+        xss: !!window.__xss,
+        imgTags: host.querySelectorAll('img').length,
+        textHasTag: host.textContent.indexOf('<img') >= 0,
+      };
+    })()`);
+    check('AI 回复 markdown：列表/标题/加粗/行内代码/普通围栏安全渲染，文件代码块不受影响',
+      !!md && md.head === 1 && md.strong === 1 && md.inlineCode === 1
+        && md.ulItems === 2 && md.olItems === 2 && md.fences === 2
+        && md.copyBtns === 1 && md.allBtns === 2 && md.fileLabel
+        && !md.xss && md.imgTags === 0 && md.textHasTag,
+      JSON.stringify(md));
 
     const bad = results.filter(r => !r.ok);
     console.log(`\n${results.length - bad.length}/${results.length} 通过`);

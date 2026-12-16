@@ -7832,6 +7832,48 @@ class CDP {
       !!streamCase && /连接中断/.test(streamCase.threw || '') && streamCase.reply === 'ok',
       streamCase ? JSON.stringify(streamCase) : '无返回');
 
+    // v1.34：list_files 工具、任务档案、断点续跑、批量队列 UI
+    const tools = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.toolNames;
+      return f ? f() : [];
+    })()`);
+    check('AI 工具清单含 list_files（动手前先看有哪些文件，不用猜路径）',
+      Array.isArray(tools) && tools.indexOf('list_files') >= 0
+      && tools.indexOf('read_file') >= 0 && tools.indexOf('done') >= 0,
+      JSON.stringify(tools));
+
+    const archiveCase = await cdp.eval(`(() => {
+      const ap = window.aiPanel, at = window.aiTasks;
+      if (!ap || !at || !ap.loadTasks) return null;
+      const before = ap.loadTasks().length;
+      ap.archiveTask({ status: 'failed', goal: 'UI_CHECK_TMP', files: ['api/x.js'],
+        verified: false, tried: 1, rounds: 2 });
+      const rec = ap.loadTasks()[0];
+      const hint = at.resumeHint ? at.resumeHint(rec) : '';
+      // 用完抹掉，别污染用户数据
+      const left = ap.loadTasks().filter(r => r.goal !== 'UI_CHECK_TMP');
+      localStorage.setItem('jsw.aiTasks:' + (window.jswSite || 'default'), JSON.stringify(left));
+      return { before, status: rec && rec.status, goal: rec && rec.goal,
+        files: rec && rec.files, hint: hint };
+    })()`);
+    check('AI 任务档案：归档后能读回，续跑提示含已改文件与失败原因',
+      !!archiveCase && archiveCase.status === 'failed' && archiveCase.goal === 'UI_CHECK_TMP'
+      && Array.isArray(archiveCase.files) && archiveCase.files.indexOf('api/x.js') >= 0
+      && /续跑/.test(archiveCase.hint || '') && /api\/x\.js/.test(archiveCase.hint || ''),
+      archiveCase ? JSON.stringify(archiveCase) : '无返回');
+
+    const qUI = await cdp.eval(`({
+      batch: !!document.getElementById('btnJswAIQueue'),
+      tasks: !!document.getElementById('btnJswAITasks'),
+      qbar: !!document.getElementById('jswAIQueueBar'),
+      qmodal: !!document.getElementById('aiQueueModal'),
+      tmodal: !!document.getElementById('aiTasksModal'),
+      driver: !!(window.aiPanel && window.aiPanel.runQueue),
+    })`);
+    check('AI 批量队列/任务记录 UI：按钮、进度条、弹窗、驱动接口齐全',
+      qUI.batch && qUI.tasks && qUI.qbar && qUI.qmodal && qUI.tmodal && qUI.driver,
+      JSON.stringify(qUI));
+
     const bad = results.filter(r => !r.ok);
     console.log(`\n${results.length - bad.length}/${results.length} 通过`);
     if (bad.length) process.exitCode = 1;

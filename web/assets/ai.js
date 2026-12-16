@@ -47,6 +47,15 @@
   let deleteCount = 0;   // 本回合累计删除数（用户发新消息时归零）
   let stopCtl = null;    // 当前流式的 AbortController（点「停止」时 abort）
   let toolCtl = null;    // 整轮工具执行的 AbortController（工具阶段点「停止」也要能掐断）
+  let pendingResume = null; // 断点续跑：重试时注入的上次任务档案（send 里消费一次）
+  let sendDoneHook = null;  // 批量队列：每条 send 结束时回调一次，驱动下一条
+  let queue = null;         // 批量队列状态 { items, idx, cancelled, running }
+  const TASK_STATUS = {
+    done: { label: '✓ 完成', cls: 'ok' },
+    unverified: { label: '⚠ 未验证', cls: 'err' },
+    failed: { label: '✗ 失败', cls: 'err' },
+    stopped: { label: '⏹ 停止', cls: '' },
+  };
 
   // 对话历史按站点隔离持久化：切站点/刷新能接着看，不同站点互不串。
   function histKey() {
@@ -70,6 +79,48 @@
       localStorage.setItem(histKey(), JSON.stringify(slim));
     } catch (e) {}
   }
+  // 从任务档案拼一段"续跑提示"，让重试接着上次进度走，不从头重来。
+  function resumeHint(rec) {
+    if (!rec) return '';
+    const st = TASK_STATUS[rec.status] || { label: rec.status || '未知' };
+    const L = ['【续跑提示】上一轮同一需求的结果如下，请接着未完成的部分做，不要从头重来：'];
+    L.push('上次结局：' + st.label + (rec.summary ? '（' + rec.summary + '）' : ''));
+    if (rec.files && rec.files.length) {
+      L.push('已改动文件（这些文件可能已经写好，先用 list_files / read_file 看现状再决定动不动）：'
+        + rec.files.join('、'));
+    }
+    if (rec.verified) L.push('上次自测已通过：' + ((rec.verifyKind === 'visual') ? '截图验收' : '程序断言'));
+    else if (rec.tried) L.push('上次试运行 ' + rec.tried + ' 次未达标，重点排查失败原因');
+    if (rec.rounds) L.push('上次执行了 ' + rec.rounds + ' 轮');
+    L.push('请优先补齐未完成/未验证的部分；已完成且验证通过的部分不要重复改。');
+    return L.join('\n');
+  }
+
+  /* ---- 任务档案 ----
+     每次任务收尾存一条：需求、结局、改动文件、自测结论、耗时、成本、失败原因。
+     按站点隔离（和对话历史同口径），上限 30 条，供「任务记录」回看与断点续跑。 */
+  const MAX_TASKS = 30;
+  function taskKey() {
+    let site = '';
+    try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
+    return 'jsw.aiTasks:' + (site || 'default');
+  }
+  function loadTasks() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(taskKey()) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+  function saveTasks(list) {
+    try { localStorage.setItem(taskKey(), JSON.stringify(list.slice(0, MAX_TASKS))); } catch (e) {}
+  }
+  // 归档一条任务。status: done | unverified | failed | stopped；rec 由 finishTask/各收尾点组装。
+  function archiveTask(rec) {
+    const list = loadTasks();
+    list.unshift(Object.assign({ at: Date.now() }, rec));
+    saveTasks(list);
+  }
+
   // 裁剪：保留最近 N 条，且尽量从 user 消息起头（别让第一条是孤立的 assistant）
   function trimHistory() {
     if (history.length <= MAX_HISTORY_MSGS) return;
@@ -157,15 +208,19 @@
     const v = Number(localStorage.getItem(key));
     return Number.isFinite(v) && v > 0 ? v : 0;
   }
-  function usageLine(inText, outText) {
-    const tin = estTokens(inText);
-    const tout = estTokens(outText);
-    const base = '输入约 ' + tin + ' / 输出约 ' + tout + ' tokens';
+  function usageTokens(inText, outText) {
+    const tin = estTokens(inText), tout = estTokens(outText);
     const pin = unitPrice(PRICE_IN_KEY), pout = unitPrice(PRICE_OUT_KEY);
-    if (!pin || !pout) return base + '（未设单价，不估金额）';
-    const cost = tin / 1e6 * pin + tout / 1e6 * pout;
-    const costStr = cost >= 0.01 ? cost.toFixed(3) : cost.toFixed(4);
-    return base + ' · 约 ¥' + costStr + '（按 ¥' + pin + '/' + pout + ' 每百万 tokens 估）';
+    const priced = Number.isFinite(pin) && pin > 0 && Number.isFinite(pout) && pout > 0;
+    return { tin: tin, tout: tout, pin: pin, pout: pout, priced: priced,
+      amount: priced ? tin / 1e6 * pin + tout / 1e6 * pout : 0 };
+  }
+  function usageLine(inText, outText) {
+    const u = usageTokens(inText, outText);
+    const base = '输入约 ' + u.tin + ' / 输出约 ' + u.tout + ' tokens';
+    if (!u.priced) return base + '（未设单价，不估金额）';
+    const costStr = u.amount >= 0.01 ? u.amount.toFixed(3) : u.amount.toFixed(4);
+    return base + ' · 约 ¥' + costStr + '（按 ¥' + u.pin + '/' + u.pout + ' 每百万 tokens 估）';
   }
 
   function histChars(list) {
@@ -514,7 +569,10 @@
       lines.push({ text: '改动文件（' + uniq.length + '）：' + uniq.join('、') });
       if (verified) {
         const kind = (st.verifyKind === 'visual') ? '截图验收' : '程序断言';
-        lines.push({ text: '自测：✓ 已通过 · ' + kind });
+        // 视觉验收只能证明"看起来对"，逻辑未程序判定，明确弱一档提示。
+        lines.push({ text: st.verifyKind === 'visual'
+          ? '自测：✓ 视觉通过（仅截图确认外观，逻辑未用断言验证）'
+          : '自测：✓ 已通过 · ' + kind });
       } else if (st.tried > 0) {
         lines.push({ text: '⚠ 未通过自测（试运行 ' + st.tried + ' 次都没达标）', bad: true });
       } else {
@@ -529,10 +587,18 @@
         lines.push({ text: '⚠ 试运行 ' + st.tried + ' 次但没有一次通过断言', bad: true });
       }
     }
+    // 本次任务成本汇总（token 与金额，单价来自本机设置）
+    if (st.rounds) {
+      const costLine = (st.tokensIn || 0) + '/' + (st.tokensOut || 0) + ' tokens'
+        + (st.priced ? ' · 约 ¥' + Number(st.cost || 0).toFixed(4) : '（未设单价，不估金额）')
+        + ' · ' + st.rounds + ' 轮';
+      lines.push({ text: '本次成本：' + costLine });
+    }
     // 只要动过文件、或跑过自测却没通过，都不算"顺利完成"
     const notOk = !verified && (changed || st.tried > 0 || st.shots > 0);
     addResultCard(lines, !notOk);
     endTaskBar(notOk ? 'warn' : 'done');
+    recordTask(notOk ? 'unverified' : 'done', summary);
     // 页面内提示（不弹系统通知）
     if (changed && !verified) toast('任务结束，但未通过自测', true);
     else toast('任务完成');
@@ -724,6 +790,19 @@
     {
       type: 'function',
       function: {
+        name: 'list_files',
+        description: '列出当前站点已有的脚本和静态页面（路径+说明+大小）。动手前先列一下，知道有哪些文件、别重复造轮子；改现有脚本时用它找到准确路径再 read_file。',
+        parameters: {
+          type: 'object',
+          properties: {
+            filter: { type: 'string', description: '可选：只列路径里含这段文字的文件，如 api/ 或 login' },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'read_file',
         description: '读取当前站点某个脚本文件的完整源码。改现有脚本前先用它看原文，避免重复造轮子或漏掉已有逻辑。',
         parameters: {
@@ -821,8 +900,9 @@
 
   // 任务模式附加指令：交给模型自己判断深浅，但把"必须自测后才能 done"讲死。
   const TASK_HINT = '\n\n--- 任务模式 ---\n'
-    + '你有工具：read_file / write_file / delete_file / run_http / screenshot / done。\n'
-    + '1) 先判断任务复杂度：简单的（改一个地方、写一个小接口）直接做，别过度计划。\n'
+    + '你有工具：list_files / read_file / write_file / delete_file / run_http / screenshot / done。\n'
+    + '1) 先判断任务复杂度：简单的（改一个地方、写一个小接口）直接做，别过度计划。'
+    + '要动现有文件前先用 list_files 看有哪些文件，再 read_file 读原文。\n'
     + '2) 写/改脚本后，必须用 run_http 自测，并给 expect（status / bodyHas），由程序判定通过与否；'
     + '不通过就修，直到通过。\n'
     + '3) 写/改静态页面后，用 screenshot 看实际效果（若环境没有截图能力，会明确告诉你，按提示降级）。\n'
@@ -838,8 +918,32 @@
 
   // 一次任务的临时状态：改了哪些文件、是否自测通过过。done 时据此判定"完成质量"。
   let taskState = null;
+  // 记一次成功验收。程序断言（assert）比视觉（visual）强，visual 不覆盖 assert。
+  function markVerified(kind) {
+    if (!taskState) return;
+    taskState.verified = true;
+    if (kind === 'assert' || !taskState.verifyKind) taskState.verifyKind = kind;
+  }
   function resetTaskState() {
-    taskState = { files: [], verified: false, verifyKind: '', tried: 0, shots: 0, lastShot: null };
+    taskState = { files: [], verified: false, verifyKind: '', tried: 0, shots: 0, lastShot: null,
+      goal: '', rounds: 0, tokensIn: 0, tokensOut: 0, cost: 0, priced: false, startedAt: Date.now() };
+  }
+  // 把本次任务收尾写进档案（各收尾点统一调它，避免遗漏）。
+  function recordTask(status, summary) {
+    if (!taskState) return;
+    const st = taskState;
+    archiveTask({
+      status: status,
+      goal: st.goal || '',
+      summary: String(summary || '').slice(0, 500),
+      files: Array.from(new Set(st.files)),
+      verified: !!st.verified,
+      verifyKind: st.verifyKind || '',
+      tried: st.tried, shots: st.shots, rounds: st.rounds,
+      tokensIn: st.tokensIn, tokensOut: st.tokensOut,
+      cost: st.cost, priced: st.priced,
+      ms: Date.now() - st.startedAt,
+    });
   }
 
   // 执行一次工具调用，返回给模型的 tool 消息内容（字符串）。
@@ -848,6 +952,28 @@
     let args = {};
     try { args = JSON.parse((call.function && call.function.arguments) || '{}'); } catch (e) {}
     try {
+      if (name === 'list_files') {
+        const d = await api(jurl('/api/jsapp'), undefined, signal);
+        if (!d || d.error) return '列文件失败：' + ((d && d.error) || '无响应');
+        const filter = String(args.filter || '').toLowerCase();
+        const pick = (arr) => (Array.isArray(arr) ? arr : [])
+          .map(x => ({ path: String(x.path || ''), summary: String(x.summary || ''), size: Number(x.size) || 0 }))
+          .filter(x => x.path && (!filter || x.path.toLowerCase().indexOf(filter) >= 0));
+        const scripts = pick(d.scripts);
+        const statics = pick(d.statics);
+        if (!scripts.length && !statics.length) {
+          return filter ? ('没有匹配「' + filter + '」的文件') : '当前站点没有文件';
+        }
+        const fmt = (label, arr) => label + '（' + arr.length + '）:\n'
+          + arr.slice(0, 200).map(x => '  ' + x.path
+            + (x.summary ? '  — ' + x.summary.slice(0, 60) : '')
+            + '  [' + x.size + 'B]').join('\n');
+        const parts = [];
+        if (scripts.length) parts.push(fmt('脚本', scripts));
+        if (statics.length) parts.push(fmt('静态页面', statics));
+        return parts.join('\n\n') + (scripts.length > 200 || statics.length > 200
+          ? '\n（仅列前 200 个，已按路径排序）' : '');
+      }
       if (name === 'read_file') {
         const p = String(args.path || '').trim();
         if (!p) return '错误：缺少 path';
@@ -942,7 +1068,7 @@
           return '✗ 自测未通过：' + problems.join('；') + '\n实际响应前 300 字：' + body.slice(0, 300)
             + '\n请修好后重新 run_http。';
         }
-        if (taskState) { taskState.verified = true; taskState.verifyKind = 'assert'; }
+        markVerified('assert');
         return '✓ 自测通过（HTTP ' + status + '，' + checks + ' 条断言全过）';
       }
       if (name === 'screenshot') {
@@ -953,7 +1079,7 @@
         }, signal);
         if (!r) return '截图失败：无响应';
         if (r.ok && r.dataUrl) {
-          if (taskState) { taskState.shots++; taskState.lastShot = r.dataUrl; taskState.verified = true; taskState.verifyKind = 'visual'; }
+          if (taskState) { taskState.shots++; taskState.lastShot = r.dataUrl; markVerified('visual'); }
           return '已截图 ' + (r.w || 1280) + 'x' + (r.h || 900) + '（' + (r.ms || 0) + 'ms）。图已附在下一条消息里，请据此判断页面是否符合需求。';
         }
         // 降级说明：把原因和下一步建议都说清楚，AI 好换路子
@@ -1222,7 +1348,7 @@
     if (taskState && fixed.length) {
       taskState.files = taskState.files.concat(fixed.map(f => f.path));
       const jsFailed = errs.some(e => e.kind === 'run' || e.kind === 'runError');
-      if (!jsFailed) taskState.verified = true;
+      if (!jsFailed) markVerified('assert');
     }
     return { errs: errs, blocks: blocks };
   }
@@ -1275,8 +1401,16 @@
   }
 
   /* ---- 发送：一次需求可能经历多轮回灌 ---- */
-  async function send() {
-    if (busy) return;
+  async function send(opts) {
+    if (busy) {
+      // 队列驱动：即使因为忙被挡掉，也要给等待方一个信号，别挂死
+      const h = (opts && opts.onDone) || sendDoneHook;
+      sendDoneHook = null;
+      if (h) h();
+      return;
+    }
+    const hook = (opts && opts.onDone) || sendDoneHook || null;
+    if (hook) sendDoneHook = null; // 消费一次，避免影响下一条普通发送
     const text = input.value.trim();
     const imgs = pendingImages.slice();
     if (!text && !imgs.length) return; // 纯图也能发（"照着这个画"）
@@ -1289,6 +1423,14 @@
     addMessage('user', text || '（见图片）', false, userMsg);
     input.value = '';
     taskAnchor = userMsg; // 钉住本轮目标
+    // 断点续跑：把上次档案的进展作为一条 user 消息放在需求之前，
+    // 让模型看到"上次做到哪、为什么停"，接着做。它排在需求前，
+    // 所以 lastUser 仍是本轮需求（重试按钮取值不受影响）。
+    if (pendingResume) {
+      const hint = resumeHint(pendingResume);
+      pendingResume = null;
+      if (hint) history.push({ role: 'user', content: hint });
+    }
     history.push(userMsg);
     pendingImages = [];
     renderImageBar();
@@ -1309,11 +1451,13 @@
       // 任务模式给足步数（不强制走满，AI 调 done 即结束）；只勾工具模式则沿用较短上限
       const maxRounds = useTask ? MAX_TASK_STEPS : (useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS);
       resetTaskState();
+      taskState.goal = text || '（见图片）';
       startTaskBar(maxRounds + 1);
 
       for (let round = 0; round <= maxRounds; round++) {
         if (aborted) { // 上一轮工具阶段或加载契约时点了停止，不再发下一轮
           endTaskBar('stop');
+          recordTask('stopped', '用户停止（模型回复前）');
           addMessage('assistant', '已停止。点「重试」可继续上次需求。', true);
           return;
         }
@@ -1328,11 +1472,13 @@
           if (e && (e.name === 'AbortError' || /aborted|abort/i.test(e.message || ''))) {
             stream.finish('（已停止生成）');
             endTaskBar('stop');
+            recordTask('stopped', '用户停止（生成中）');
             addMessage('assistant', '已停止。需要的话点「重试」重新发送上一条需求。', true);
             return;
           }
           stream.finish('请求失败：' + e.message);
           endTaskBar('warn');
+          recordTask('failed', '请求失败：' + e.message);
           if (/未配置|配置|HTTP 501/.test(e.message)) refreshState();
           return;
         } finally {
@@ -1351,6 +1497,14 @@
         const dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
         // 输入估算 = system + 已发历史；输出 = 本轮回复
         const inText = system + '\n' + history.map(m => contentToText(m.content)).join('\n');
+        const usage = usageTokens(inText, reply);
+        if (taskState) {
+          taskState.rounds = round + 1;
+          taskState.tokensIn += usage.tin;
+          taskState.tokensOut += usage.tout;
+          taskState.cost += usage.amount;
+          if (usage.priced) taskState.priced = true;
+        }
         addMessage('assistant', '用时 ' + (dt / 1000).toFixed(1) + 's · ' + usageLine(inText, reply), true);
 
         // ---- tools 模式：模型返回的是工具调用，执行后把结果回灌，再让它继续 ----
@@ -1386,6 +1540,7 @@
           if (aborted) {
             endTaskBar('stop');
             if (lines.length) addResultCard(lines, true); // 已执行的工具结果仍给用户看
+            recordTask('stopped', '用户停止（工具执行阶段）');
             addMessage('assistant', '已停止。已完成的工具结果见上方，点「重试」可继续。', true);
             return;
           }
@@ -1399,12 +1554,14 @@
             return;
           }
           if (round >= maxRounds) {
-            addMessage('assistant', '已到步数上限（' + maxRounds + '）仍未完成。当前进展见上方记录，可点「重试」继续。', true);
-            // 到上限也算一次收尾：如有改动，标出未验证
-            if (taskState && taskState.files.length && !taskState.verified) {
-              addResultCard([{ text: '⚠ 有文件改动但未通过自测（达到步数上限）', bad: true }], true);
-            }
-            endTaskBar('warn');
+          addMessage('assistant', '已到步数上限（' + maxRounds + '）仍未完成。当前进展见上方记录，可点「重试」继续。', true);
+          // 到上限也算一次收尾：如有改动，标出未验证
+          if (taskState && taskState.files.length && !taskState.verified) {
+            addResultCard([{ text: '⚠ 有文件改动但未通过自测（达到步数上限）', bad: true }], true);
+          }
+          endTaskBar('warn');
+          recordTask('failed', '达到任务步数上限(' + maxRounds + ')');
+            recordTask('failed', '达到步数上限(' + maxRounds + ')仍未完成');
             return;
           }
           continue; // 回到流式，让模型看到工具结果后继续
@@ -1425,6 +1582,7 @@
         if (round >= MAX_FIX_ROUNDS) {
           addMessage('assistant', '已修正 ' + MAX_FIX_ROUNDS + ' 轮仍有错误，停止自动重试。请手动检查上面列出的问题。', true);
           endTaskBar('warn');
+          recordTask('failed', '修正 ' + MAX_FIX_ROUNDS + ' 轮后仍有校验/运行错误');
           return;
         }
         const first = out.errs[0];
@@ -1446,6 +1604,7 @@
       }
     } catch (e) {
       addMessage('assistant', '请求失败：' + e.message, true);
+      recordTask('failed', '未预期的错误：' + e.message);
     } finally {
       stopCtl = null;
       toolCtl = null;
@@ -1454,6 +1613,7 @@
       taskAnchor = null;
       setBusy(false);
       try { input.focus(); } catch (e) {}
+      if (hook) { try { hook(); } catch (e) {} }
     }
   }
 
@@ -1505,6 +1665,15 @@
     let lastUser = null;
     for (let i = history.length - 1; i >= 0; i--) { if (history[i].role === 'user') { lastUser = history[i]; break; } }
     if (!lastUser) { toast('没有可重试的需求'); return; }
+    // 断点续跑：找最近一条"同需求且未完成"的档案，把上次进展注入本轮。
+    // 只认 goal 完全一致的，避免把别的任务的文件清单串进来。
+    pendingResume = null;
+    const goalNow = contentToText(lastUser.content);
+    try {
+      const rec = loadTasks().find(r => contentToText(r.goal || '') === goalNow
+        && (r.status === 'failed' || r.status === 'stopped' || r.status === 'unverified'));
+      if (rec) pendingResume = rec;
+    } catch (e) {}
     // 砍掉它之后的所有内容（含失败的 assistant 与回灌），把它放回输入框重发
     const idx = history.lastIndexOf(lastUser);
     history = history.slice(0, idx);
@@ -1525,6 +1694,174 @@
   input.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
   });
+
+  /* ---- 任务记录浮窗：回看本站点历史任务 ---- */
+  const tasksModal = $('aiTasksModal');
+  const tasksList = $('aiTasksList');
+  function fmtCost(r) {
+    if (!r.priced) return '约 ' + (r.tokensIn || 0) + '/' + (r.tokensOut || 0) + ' tokens（未设单价）';
+    return (r.tokensIn || 0) + '/' + (r.tokensOut || 0) + ' tokens · ¥' + Number(r.cost || 0).toFixed(4);
+  }
+  // 撤销一次任务：把它改过的文件逐个移进回收站（可恢复），不碰其它任务的文件。
+  // 注意是"移到回收站"而不是"恢复旧内容"——覆盖过的文件旧版仍在回收站里可取。
+  async function undoTaskFiles(rec) {
+    const files = (rec && rec.files || []).filter(p => p && p !== 'db.js');
+    if (!files.length) return;
+    if (busy) { toast('任务进行中，结束后再撤销', true); return; }
+    if (!window.confirm('把这次任务涉及的 ' + files.length + ' 个文件移进回收站？\n\n'
+      + files.join('、') + '\n\n注意：这是移走文件，不是恢复旧版本；覆盖前的旧内容在回收站里。')) return;
+    const failed = [];
+    for (const p of files) {
+      try {
+        const d = await api(jurl('/api/jsapp/delete'), { path: p });
+        if (d && d.error) failed.push(p + '（' + d.error + '）');
+      } catch (e) { failed.push(p + '（' + e.message + '）'); }
+    }
+    try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
+    if (failed.length) toast('撤销了一部分；失败：' + failed.join('，'), true);
+    else toast('已撤销 ' + files.length + ' 个文件（进回收站）');
+  }
+
+  function renderTasks() {
+    if (!tasksList) return;
+    tasksList.innerHTML = '';
+    const list = loadTasks();
+    if (!list.length) {
+      tasksList.appendChild(el('div', 'ai-sql-hint', '还没有任务记录。完成或失败一次任务后会自动记一条。'));
+      return;
+    }
+    for (const r of list) {
+      const st = TASK_STATUS[r.status] || { label: r.status, cls: '' };
+      const card = el('div', 'ai-task-rec');
+      const head = el('div', 'ai-task-rec-head');
+      head.appendChild(el('span', 'ai-task-badge ' + st.cls, st.label));
+      const when = new Date(r.at || 0);
+      head.appendChild(el('span', 'ai-task-when', isNaN(when.getTime()) ? '' : when.toLocaleString()));
+      head.appendChild(el('span', 'ai-task-cost', fmtCost(r)));
+      card.appendChild(head);
+      card.appendChild(el('div', 'ai-task-goal', r.goal || '（无需求文本）'));
+      if (r.summary) card.appendChild(el('div', 'ai-task-summary', r.summary));
+      const meta = [];
+      if (r.files && r.files.length) meta.push('文件 ' + r.files.length + '：' + r.files.join('、'));
+      if (r.verified) meta.push('自测 ' + ((r.verifyKind === 'visual') ? '截图验收' : '程序断言'));
+      else if (r.tried) meta.push('试运行 ' + r.tried + ' 次未过');
+      if (r.rounds) meta.push('轮次 ' + r.rounds);
+      if (r.ms) meta.push('用时 ' + (r.ms / 1000).toFixed(1) + 's');
+      if (meta.length) card.appendChild(el('div', 'ai-task-meta', meta.join(' · ')));
+      // 撤销：把这条任务改过的文件移进回收站（不是恢复旧版本）。
+      if (r.files && r.files.length) {
+        const undo = el('button', 'btn btn-ghost btn-sm ai-task-undo', '撤销这些文件');
+        undo.type = 'button';
+        undo.addEventListener('click', () => undoTaskFiles(r));
+        card.appendChild(undo);
+      }
+      tasksList.appendChild(card);
+    }
+  }
+  const tasksBtn = $('btnJswAITasks');
+  if (tasksBtn && tasksModal) {
+    tasksBtn.addEventListener('click', () => {
+      if (busy) { toast('任务进行中，结束后再看', true); return; }
+      renderTasks();
+      tasksModal.classList.remove('hidden');
+    });
+    const closeTasks = () => tasksModal.classList.add('hidden');
+    const xBtn = $('btnAiTasksClose');
+    if (xBtn) xBtn.addEventListener('click', closeTasks);
+    tasksModal.addEventListener('click', ev => { if (ev.target === tasksModal) closeTasks(); });
+    const clearBtn2 = $('btnAiTasksClear');
+    if (clearBtn2) clearBtn2.addEventListener('click', () => {
+      if (!window.confirm('清空本站点的任务记录？对话历史不受影响。')) return;
+      saveTasks([]);
+      renderTasks();
+      toast('任务记录已清空');
+    });
+  }
+  /* ---- 批量队列：把多行需求逐个喂给 send()，串行跑 ---- */
+  const queueModal = $('aiQueueModal');
+  const queueInput = $('aiQueueInput');
+  const queueProgress = $('aiQueueProgress');
+  const queueBar = $('jswAIQueueBar');
+  function renderQueue() {
+    const text = queueProgress ? queueProgress : queueBar;
+    if (!text) return;
+    if (!queue || !queue.running) {
+      if (queueBar) queueBar.classList.add('hidden');
+      return;
+    }
+    const done = queue.items.filter(x => x.status === 'done' || x.status === 'failed').length;
+    const label = '批量 ' + (done + (queue.cancelled ? 0 : 1)) + '/' + queue.items.length
+      + ' · ' + (queue.cancelled ? '取消中' : (queue.items[queue.idx] || {}).text || '');
+    text.textContent = label;
+    text.classList.remove('hidden');
+    if (queueBar) queueBar.classList.remove('hidden');
+    if (queueProgress) queueProgress.classList.remove('hidden');
+  }
+  function runQueue(items) {
+    if (busy) { toast('当前有任务在跑，等它结束再启动批量', true); return; }
+    queue = { items: items.map(t => ({ text: t, status: 'pending' })), idx: -1,
+      cancelled: false, running: true };
+    renderQueue();
+    (async () => {
+      for (let i = 0; i < queue.items.length; i++) {
+        if (queue.cancelled) break;
+        queue.idx = i;
+        renderQueue();
+        input.value = queue.items[i].text;
+        // 等这一条 send 真正结束（含所有工具轮次）再进下一条
+        await new Promise(resolve => {
+          sendDoneHook = resolve;
+          send();
+        });
+        // 用最近一条档案判定这条的结局（send 内部已 recordTask）
+        let status = 'done';
+        try {
+          const rec = loadTasks()[0];
+          if (rec && rec.goal === queue.items[i].text && rec.status === 'failed') status = 'failed';
+        } catch (e) {}
+        queue.items[i].status = queue.cancelled ? 'stopped' : status;
+        toast('批量 ' + (i + 1) + '/' + queue.items.length + (status === 'failed' ? ' 失败' : ' 完成'),
+          status === 'failed');
+      }
+      queue.running = false;
+      renderQueue();
+      if (!queue.cancelled) toast('批量任务全部结束');
+      queue = null;
+    })();
+  }
+  const queueBtn = $('btnJswAIQueue');
+  if (queueBtn && queueModal) {
+    queueBtn.addEventListener('click', () => {
+      if (queue && queue.running) { toast('批量任务进行中', true); return; }
+      queueModal.classList.remove('hidden');
+      if (queueProgress) queueProgress.classList.add('hidden');
+    });
+    const closeQ = () => queueModal.classList.add('hidden');
+    const qx = $('btnAiQueueClose');
+    if (qx) qx.addEventListener('click', closeQ);
+    queueModal.addEventListener('click', ev => { if (ev.target === queueModal) closeQ(); });
+    const startQ = $('btnAiQueueStart');
+    if (startQ) startQ.addEventListener('click', () => {
+      const lines = (queueInput.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+      if (!lines.length) { toast('先写至少一条需求', true); return; }
+      if (lines.length > 20) { toast('一次最多 20 条，请分批', true); return; }
+      closeQ();
+      runQueue(lines);
+    });
+    const cancelQ = $('btnAiQueueCancel');
+    if (cancelQ) cancelQ.addEventListener('click', () => {
+      if (!queue || !queue.running) { closeQ(); return; }
+      queue.cancelled = true;
+      aborted = true;
+      if (stopCtl) { try { stopCtl.abort(); } catch (e) {} }
+      if (toolCtl) { try { toolCtl.abort(); } catch (e) {} }
+      renderQueue();
+      closeQ();
+      toast('已取消队列（当前任务正在停止）');
+    });
+  }
+
+  window.aiTasks = { load: loadTasks, render: renderTasks, resumeHint: resumeHint }; // 供 ui_check 调试
 
   window.addEventListener('jsw:workspace-open', refreshState);
   document.addEventListener('click', ev => {
@@ -1566,5 +1903,9 @@
     getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
     getContract: () => contract, reviewScript: reviewScript,
     sanitizeForAPI: sanitizeForAPI, usageLine: usageLine,
-    chatStream: chatStream }; // 供 ui_check / 手动调试
+    chatStream: chatStream,
+    // 新增能力的调试接口（供 ui_check / 手动验证）
+    toolNames: () => TOOL_DEFS.map(t => t.function.name),
+    archiveTask: archiveTask, loadTasks: loadTasks, runQueue: runQueue,
+  }; // 供 ui_check / 手动调试
 })();

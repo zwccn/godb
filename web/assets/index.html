@@ -779,6 +779,41 @@ try {
 
 <!-- 模型列表：模型是独立的设计，不属于某个库。 -->
 <!-- AI 生成 SQL：一句话 → SQL 填进编辑器（不执行） -->
+<div id="aiQueueModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="批量任务">
+  <div class="modal-card mid">
+    <div class="modal-head">
+      <span>批量任务 · 排队执行</span>
+      <button id="btnAiQueueClose" class="icon-btn" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="ai-sql-hint">每行一个需求，按顺序逐个执行；前一个做完才轮到下一个。任务记入「任务记录」，完成一个提示一个。</div>
+      <textarea id="aiQueueInput" class="ai-sql-prompt" rows="8" spellcheck="false"
+        placeholder="例：&#10;给 api/users.js 加一个按部门筛选的参数&#10;写一个 wwwroot/login.html 登录页&#10;删掉 api/old.js"></textarea>
+      <div id="aiQueueProgress" class="ai-queue-progress hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnAiQueueCancel" class="btn btn-ghost btn-sm" type="button">取消队列</button>
+      <button id="btnAiQueueStart" class="btn btn-primary btn-sm" type="button">开始执行</button>
+    </div>
+  </div>
+</div>
+
+<div id="aiTasksModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="任务记录">
+  <div class="modal-card mid">
+    <div class="modal-head">
+      <span>任务记录 · 本站点</span>
+      <button id="btnAiTasksClose" class="icon-btn" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="ai-sql-hint">每次任务的成果与失败原因都记在这里（本机保存，最多 30 条）。失败的任务可在对话里点「重试」续跑。</div>
+      <div id="aiTasksList" class="ai-tasks-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnAiTasksClear" class="btn btn-ghost btn-sm" type="button">清空记录</button>
+    </div>
+  </div>
+</div>
+
 <div id="aiSqlModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="AI 生成 SQL">
   <div class="modal-card ai-sql-card">
     <div class="modal-head">
@@ -1094,6 +1129,8 @@ try {
       <div id="jswAIMsgs" class="jsw-ai-msgs" aria-live="polite"></div>
       <div class="jsw-ai-compose">
         <div id="jswAIConfigHint" class="jsw-ai-config-hint hidden"></div>
+        <!-- 批量队列状态条：排队执行多个需求时显示进度 -->
+        <div id="jswAIQueueBar" class="jsw-ai-queuebar hidden"></div>
         <!-- 任务状态条：进行中显示"第N步/改了M个文件/自测X次/用时"，结束后变终态 -->
         <div id="jswAITaskBar" class="jsw-ai-taskbar hidden"></div>
         <div id="jswAIImageBar" class="jsw-ai-imgbar hidden"></div>
@@ -1103,6 +1140,8 @@ try {
         <div class="jsw-ai-actions">
           <button id="btnJswAIImage" class="btn btn-ghost btn-sm" type="button" title="贴图（截图/设计图，让 AI 照它做页面）">贴图</button>
           <button id="btnJswAIClear" class="btn btn-ghost btn-sm" type="button" title="清空当前对话">清空</button>
+          <button id="btnJswAITasks" class="btn btn-ghost btn-sm" type="button" title="查看本站点历史任务记录（可回看、续跑）">任务记录</button>
+          <button id="btnJswAIQueue" class="btn btn-ghost btn-sm" type="button" title="批量排队执行多个需求，逐个完成">批量</button>
           <button id="btnJswAIRetry" class="btn btn-ghost btn-sm" type="button" title="重发上一条需求（不含失败的回复）">重试</button>
           <button id="btnJswAIStop" class="btn btn-ghost btn-sm hidden" type="button" title="停止生成">停止</button>
           <button id="btnJswAISend" class="btn btn-primary btn-sm" type="button" title="发送（Ctrl+Enter）">发送</button>

@@ -116,3 +116,15 @@ func TestJSAppShotConcurrencyGate(t *testing.T) {
 		t.Error("busy 应给降级提示")
 	}
 }
+
+// 等待预算钳制：默认/过小/正常/过大。
+func TestShotBudget(t *testing.T) {
+	cases := []struct{ in, want int }{
+		{0, 3500}, {-5, 3500}, {100, 500}, {500, 500}, {6000, 6000}, {999999, 20000},
+	}
+	for _, c := range cases {
+		if got := shotBudget(c.in); got != c.want {
+			t.Errorf("shotBudget(%d)=%d，期望 %d", c.in, got, c.want)
+		}
+	}
+}

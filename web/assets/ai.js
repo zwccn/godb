@@ -26,6 +26,13 @@
   const taskBar = $('jswAITaskBar');
   let taskBarTimer = null;   // 进行中每秒刷新"用时"
   let taskBarInfo = null;    // {step, max, cur, t0}
+  const traceBox = $('jswAITrace');
+  const traceList = $('jswAITraceList');
+  const traceClearBtn = $('btnJswAITraceClear');
+  let traceOpen = true;      // 轨迹是否展开（用户点「收起」后本轮不再自动展开）
+  const steerBar = $('jswAISteerBar');
+  const steerInput = $('jswAISteerInput');
+  const steerBtn = $('btnJswAISteer');
   const toggleBtn = $('btnJswAI');
   const closeBtn = $('btnJswAIClose');
   const stateEl = $('jswAIState');
@@ -78,6 +85,7 @@
       const slim = sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) }));
       localStorage.setItem(histKey(), JSON.stringify(slim));
     } catch (e) {}
+    pushStoreSoon(); // 双写后端（函数定义在下方，调用时已初始化）
   }
   // 从任务档案拼一段"续跑提示"，让重试接着上次进度走，不从头重来。
   function resumeHint(rec) {
@@ -113,12 +121,63 @@
   }
   function saveTasks(list) {
     try { localStorage.setItem(taskKey(), JSON.stringify(list.slice(0, MAX_TASKS))); } catch (e) {}
+    pushStoreSoon(); // 双写到后端数据目录（备份能带走）
   }
   // 归档一条任务。status: done | unverified | failed | stopped；rec 由 finishTask/各收尾点组装。
   function archiveTask(rec) {
     const list = loadTasks();
     list.unshift(Object.assign({ at: Date.now() }, rec));
     saveTasks(list);
+  }
+
+  /* ---- 后端持久化同步 ----
+     localStorage 只在本机浏览器，清缓存就没了。两份数据也写一份到 <data>/ai/<站点>.json，
+     跟着数据目录备份。策略：本地即时写（首屏快），后端防抖双写；启动时拉后端覆盖本地。
+     后端不可用时静默降级，不弹错、不影响面板使用。 */
+  let storePushTimer = null;
+  let storeLoadedSite = null; // 已从后端加载过哪个站点（切站点会重新拉）
+  function currentStoreSite() {
+    try { return (typeof jswSite !== 'undefined' && jswSite) ? jswSite : 'default'; } catch (e) { return 'default'; }
+  }
+  function pushStoreSoon() {
+    if (storePushTimer) clearTimeout(storePushTimer);
+    storePushTimer = setTimeout(() => { storePushTimer = null; pushStore(); }, 600);
+  }
+  async function pushStore() {
+    try {
+      const body = {
+        history: sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) })),
+        tasks: loadTasks(),
+      };
+      const site = currentStoreSite();
+      await fetch('/api/ai/store?site=' + encodeURIComponent(site), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+    } catch (e) { /* 后端不可用：本地缓存照常工作 */ }
+  }
+  async function pullStore() {
+    const site = currentStoreSite();
+    if (storeLoadedSite === site) return;
+    storeLoadedSite = site;
+    try {
+      const res = await fetch('/api/ai/store?site=' + encodeURIComponent(site), { cache: 'no-store' });
+      if (!res.ok) return;
+      const d = await res.json();
+      if (!d || d.ok !== true || d.empty) return;
+      // 后端有数据时覆盖本地内存与缓存（后端是权威拷贝）。
+      if (Array.isArray(d.history) && d.history.length) {
+        history = sanitizeForAPI(d.history);
+        try { localStorage.setItem(histKey(), JSON.stringify(history)); } catch (e) {}
+        rerenderMessages();
+      }
+      if (Array.isArray(d.tasks)) {
+        saveTasksLocal(d.tasks.slice(0, MAX_TASKS));
+        if (tasksList && tasksModal && !tasksModal.classList.contains('hidden')) renderTasks();
+      }
+    } catch (e) { /* 拉取失败：保留本地缓存 */ }
+  }
+  function saveTasksLocal(list) {
+    try { localStorage.setItem(taskKey(), JSON.stringify(list)); } catch (e) {}
   }
 
   // 裁剪：保留最近 N 条，且尽量从 user 消息起头（别让第一条是孤立的 assistant）
@@ -528,6 +587,7 @@
   }
 
   function startTaskBar(max) {
+    clearTrace();
     if (!taskBar) return;
     taskBarInfo = { step: 0, max: max || 0, cur: '', t0: (window.performance && performance.now) ? performance.now() : Date.now() };
     renderTaskBar('run');
@@ -541,8 +601,67 @@
     renderTaskBar('run');
   }
 
+  /* ---- 执行轨迹：逐条记录工具调用与结果摘要 ----
+     任务状态条只给"第几步/改几个文件"的粗粒度；这里补一条可展开的时间线，
+     让人随时看到 AI 到底调了哪些工具、每步结果如何，而不是一个黑盒转圈。 */
+  let traceSeq = 0;
+  function trace(name, msg, kind) {
+    if (!traceBox || !traceList) return;
+    traceBox.classList.remove('hidden');
+    traceBox.classList.toggle('collapsed', !traceOpen);
+    const row = el('div', 'jsw-ai-trace-row' + (kind ? ' ' + kind : ''));
+    row.appendChild(el('span', 'tr-n', String(++traceSeq)));
+    row.appendChild(el('span', 'tr-name', String(name || '·')));
+    const m = el('span', 'tr-msg', String(msg == null ? '' : msg).split('\n')[0].slice(0, 160));
+    m.title = String(msg == null ? '' : msg).slice(0, 600);
+    row.appendChild(m);
+    traceList.appendChild(row);
+    traceList.scrollTop = traceList.scrollHeight;
+  }
+  function clearTrace() {
+    traceSeq = 0;
+    if (traceList) traceList.innerHTML = '';
+    if (traceBox) traceBox.classList.add('hidden');
+  }
+  if (traceClearBtn) traceClearBtn.addEventListener('click', () => {
+    traceOpen = !traceOpen;
+    if (traceBox) traceBox.classList.toggle('collapsed', !traceOpen);
+    traceClearBtn.textContent = traceOpen ? '收起' : '展开';
+  });
+
+  /* ---- 中途补充指示：任务运行中排一条 user 消息，下一轮发给模型 ----
+     不打断当前流式、不必停止重来。队列在 send 每轮开头消费一次。 */
+  let steerQueue = [];
+  function queueSteer(text) {
+    const t = String(text || '').trim();
+    if (!t) return false;
+    steerQueue.push(t);
+    return true;
+  }
+  function showSteerBar(on) {
+    if (!steerBar) return;
+    steerBar.classList.toggle('hidden', !on);
+    if (on) {
+      steerQueue = []; // 新任务，清空上一条任务没来得及消费的补充
+      try { steerInput.focus(); } catch (e) {}
+    }
+  }
+  if (steerBtn) steerBtn.addEventListener('click', () => {
+    if (!steerInput) return;
+    const t = steerInput.value;
+    if (queueSteer(t)) {
+      steerInput.value = '';
+      addMessage('assistant', '已收到补充指示，会在 AI 下一步执行时带上。', true);
+      try { steerInput.focus(); } catch (e) {}
+    }
+  });
+  if (steerInput) steerInput.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); if (steerBtn) steerBtn.click(); }
+  });
+
   function endTaskBar(state) {
     if (taskBarTimer) { clearInterval(taskBarTimer); taskBarTimer = null; }
+    showSteerBar(false); // 任务结束，收起补充栏（保留轨迹供回看）
     if (!taskBarInfo) return;
     taskBarInfo.cur = '';
     taskBarInfo.ended = true;
@@ -551,8 +670,13 @@
 
   function hideTaskBar() {
     if (taskBarTimer) { clearInterval(taskBarTimer); taskBarTimer = null; }
+    showSteerBar(false);
+    hideTrace();
     taskBarInfo = null;
     if (taskBar) taskBar.classList.add('hidden');
+  }
+  function hideTrace() {
+    if (traceBox) traceBox.classList.add('hidden');
   }
 
   /* ---- 任务完成收尾：完成卡 + 页面内提示 ----
@@ -636,23 +760,45 @@
 
   // 表结构带上当前站点与库名（AI 才知道自己写的是哪个站点/库，避免张冠李戴）；
   // 走 jurl 让 ?site= 跟当前工作区一致。
-  async function buildSchemaText() {
+  // brief=true 只给"表名(列数)"，让工具模式的 AI 用 describe_table 按需取列定义，
+  // 避免几十张表全塞进 system 撑爆上下文；文本协议没工具，仍给全量。
+  let schemaCache = null; // {site, dbName, tables} —— describe_table 复用，省一次请求
+  function schemaHead(site, dbName) {
+    return '站点：' + (site || 'default') + '；库：' + (dbName || '未知');
+  }
+  async function loadSchema() {
     let site = '';
     try { site = (typeof jswSite !== 'undefined' && jswSite) ? jswSite : ''; } catch (e) {}
     try {
       const d = await api(jurl('/api/schema'));
-      const tables = (d && d.tables) || [];
-      const dbName = (d && d.db) || dbLabelFromPage();
-      const head = '站点：' + (site || 'default') + '；库：' + (dbName || '未知');
-      if (!tables.length) return head + '\n（当前库没有表）';
-      return head + '\n' + tables.map(t => {
-        const cols = (t.columns || []).map(c =>
-          c.name + ' ' + c.type + (c.primaryKey ? ' PK' : '') + (c.notNull ? ' NOT NULL' : ''));
-        return t.name + '(' + cols.join(', ') + ')';
-      }).join('\n');
+      schemaCache = {
+        site: site,
+        dbName: (d && d.db) || dbLabelFromPage(),
+        tables: (d && d.tables) || [],
+      };
+      return schemaCache;
     } catch (e) {
-      return '（读取表结构失败：' + e.message + '）';
+      schemaCache = { site: site, dbName: dbLabelFromPage(), tables: [], error: e.message };
+      return schemaCache;
     }
+  }
+  function formatSchema(s, brief) {
+    const head = schemaHead(s.site, s.dbName);
+    if (s.error) return head + '\n（读取表结构失败：' + s.error + '）';
+    if (!s.tables.length) return head + '\n（当前库没有表）';
+    if (brief) {
+      return head + '\n表清单：' + s.tables.map(t => t.name + '(' + ((t.columns || []).length) + ' 列)').join('、')
+        + '\n（需要某表的列定义时用 describe_table 工具按需读取，别凭猜）';
+    }
+    return head + '\n' + s.tables.map(t => {
+      const cols = (t.columns || []).map(c =>
+        c.name + ' ' + c.type + (c.primaryKey ? ' PK' : '') + (c.notNull ? ' NOT NULL' : ''));
+      return t.name + '(' + cols.join(', ') + ')';
+    }).join('\n');
+  }
+  async function buildSchemaText(brief) {
+    const s = await loadSchema();
+    return formatSchema(s, !!brief);
   }
 
   // 页面上通常有当前库名的显示（顶部/状态区），拿不到就留空。
@@ -783,6 +929,72 @@
     return run;
   }
 
+  /* ---- 断言引擎（程序判定，优先于视觉验收）----
+     target: {status, body, headers, ms, data}；exp: 期望条件对象。
+     返回 {checks, problems}：checks 是真正执行了几条判定，0 条绝不算通过。
+     支持：status / bodyHas / bodyNotHas / headers / maxMs / json（点分路径）。
+     json 路径用点分，数组下标用数字（如 rows.0.name）；值 '$exists' 只判存在。 */
+  function pickPath(obj, path) {
+    let cur = obj;
+    for (const seg of String(path || '').split('.')) {
+      if (!seg) continue;
+      if (cur == null) return undefined;
+      cur = Array.isArray(cur) ? cur[Number(seg)] : cur[seg];
+    }
+    return cur;
+  }
+  function parseMaybeJSON(text) {
+    try { return JSON.parse(String(text)); } catch (e) { return undefined; }
+  }
+  function evalExpect(target, exp) {
+    const problems = [];
+    let checks = 0;
+    const add = (ok, msg) => { checks++; if (!ok) problems.push(msg); };
+    const t = target || {};
+    const body = String(t.body == null ? '' : t.body);
+    if (!exp || typeof exp !== 'object') return { checks: 0, problems: [] };
+
+    const hasStatus = exp.status !== undefined && exp.status !== null && String(exp.status).trim() !== '';
+    if (hasStatus) {
+      const n = Number(exp.status);
+      if (!Number.isFinite(n)) add(false, 'expect.status 不是有效数字（收到 ' + JSON.stringify(exp.status) + '）');
+      else add(t.status === n, '期望 status=' + n + '，实际 ' + t.status);
+    }
+    if (exp.bodyHas) add(body.indexOf(exp.bodyHas) >= 0, '响应里缺少「' + exp.bodyHas + '」');
+    if (exp.bodyNotHas) add(body.indexOf(exp.bodyNotHas) < 0, '响应里不该出现「' + exp.bodyNotHas + '」');
+
+    if (exp.headers && typeof exp.headers === 'object') {
+      const hdrs = t.headers || {};
+      const keys = Object.keys(hdrs);
+      for (const name of Object.keys(exp.headers)) {
+        const k = keys.find(x => x.toLowerCase() === String(name).toLowerCase());
+        const val = k ? String(hdrs[k]) : '';
+        const want = String(exp.headers[name]);
+        add(!!k && val.indexOf(want) >= 0, '响应头 ' + name + ' 期望含「' + want + '」，实际 ' + (val || '（无此头）'));
+      }
+    }
+    if (exp.maxMs !== undefined && exp.maxMs !== null && String(exp.maxMs).trim() !== '') {
+      const lim = Number(exp.maxMs);
+      if (!Number.isFinite(lim)) add(false, 'expect.maxMs 不是有效数字');
+      else add(Number(t.ms || 0) <= lim, '期望耗时 ≤' + lim + 'ms，实际 ' + (t.ms || 0) + 'ms');
+    }
+    if (exp.json && typeof exp.json === 'object') {
+      const data = (t.data !== undefined) ? t.data : parseMaybeJSON(body);
+      if (data === undefined) {
+        add(false, 'expect.json 需要响应是合法 JSON，但解析失败');
+      } else {
+        for (const path of Object.keys(exp.json)) {
+          const got = pickPath(data, path);
+          const want = exp.json[path];
+          if (want === '$exists') add(got !== undefined, 'JSON 路径 ' + path + ' 期望存在');
+          else add(got !== undefined && String(got) === String(want),
+            'JSON ' + path + ' 期望「' + String(want) + '」，实际「' + (got === undefined ? '不存在' : String(got)) + '」');
+        }
+      }
+    }
+    return { checks: checks, problems: problems };
+  }
+
   /* ---- function calling 工具定义与执行 ----
      仅 tools 模式用；文本协议模式下不注册这些工具。
      read_file 让 AI 按需读现有脚本原文（这是文本协议拿不到的能力）。 */
@@ -797,6 +1009,18 @@
           properties: {
             filter: { type: 'string', description: '可选：只列路径里含这段文字的文件，如 api/ 或 login' },
           },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'describe_table',
+        description: '按需读取某张表的完整列定义（列名/类型/主键/非空）。system 里只给了表名清单，要写涉及该表的 SQL 前先用它取列定义，别凭猜测。',
+        parameters: {
+          type: 'object',
+          properties: { name: { type: 'string', description: '表名' } },
+          required: ['name'],
         },
       },
     },
@@ -853,15 +1077,41 @@
             body: { type: 'string', description: '请求正文（JSON 或表单串）' },
             expect: {
               type: 'object',
-              description: '期望结果，给了就由程序判定：status=期望状态码；bodyHas/bodyNotHas=响应里必须/不得包含的文本',
+              description: '期望结果，给了就由程序判定（不是靠你自己声称通过）。status=状态码；bodyHas/bodyNotHas=响应必须/不得包含的文本；headers=响应头键值（值为子串）；maxMs=耗时上限；json=点分路径到期望值（如 {"rows.0.name":"张三","rowCount":1}，$exists 表示只判存在）',
               properties: {
                 status: { type: 'number' },
                 bodyHas: { type: 'string' },
                 bodyNotHas: { type: 'string' },
+                headers: { type: 'object', description: '响应头断言，如 {"Content-Type":"application/json"}' },
+                maxMs: { type: 'number', description: '耗时上限（毫秒）' },
+                json: { type: 'object', description: 'JSON 点分路径断言，如 {"rows.0.name":"张三"}' },
               },
             },
           },
           required: ['path'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'query_db',
+        description: '执行一条只读 SQL（SELECT）并断言结果，用来确认写操作真的落库了。写完 INSERT/UPDATE 后用 SELECT 查回来，给 expect 让程序判定。只允许 SELECT（防止 AI 用它改库）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            sql: { type: 'string', description: '只读 SELECT 语句，如 SELECT count(*) AS n FROM emp WHERE dept=2' },
+            expect: {
+              type: 'object',
+              description: '期望断言。rowCount=结果行数；json=点分路径到期望值（结果行是数组，如 {"0.n":"3"}）',
+              properties: {
+                rowCount: { type: 'number' },
+                bodyHas: { type: 'string' },
+                json: { type: 'object' },
+              },
+            },
+          },
+          required: ['sql'],
         },
       },
     },
@@ -876,6 +1126,8 @@
             path: { type: 'string', description: '页面相对路径，如 wwwroot/index.html' },
             w: { type: 'number', description: '窗口宽，默认 1280' },
             h: { type: 'number', description: '窗口高，默认 900' },
+            delay: { type: 'number', description: '渲染等待毫秒数（500~20000，默认 3500）。页面有异步加载/动画时加大它再截' },
+            waitFor: { type: 'string', description: '想等出现的选择器提示，如 #result。CLI 截图无法真正等选择器，会转成固定延时并说明' },
           },
           required: ['path'],
         },
@@ -900,14 +1152,17 @@
 
   // 任务模式附加指令：交给模型自己判断深浅，但把"必须自测后才能 done"讲死。
   const TASK_HINT = '\n\n--- 任务模式 ---\n'
-    + '你有工具：list_files / read_file / write_file / delete_file / run_http / screenshot / done。\n'
+    + '你有工具：list_files / read_file / describe_table / write_file / delete_file / run_http / query_db / screenshot / done。\n'
     + '1) 先判断任务复杂度：简单的（改一个地方、写一个小接口）直接做，别过度计划。'
-    + '要动现有文件前先用 list_files 看有哪些文件，再 read_file 读原文。\n'
-    + '2) 写/改脚本后，必须用 run_http 自测，并给 expect（status / bodyHas），由程序判定通过与否；'
-    + '不通过就修，直到通过。\n'
-    + '3) 写/改静态页面后，用 screenshot 看实际效果（若环境没有截图能力，会明确告诉你，按提示降级）。\n'
-    + '4) 全部确认无误后，调用 done 报告 summary 与 files。没调 done 不算完成。\n'
-    + '5) 改不动或需要用户决定的事，直接说明，不要假装完成。\n';
+    + '要动现有文件前先用 list_files 看有哪些文件，再 read_file 读原文。'
+    + '库表清单在 system 里（只有表名和列数）；要写涉及某表的 SQL 前先用 describe_table 取它的列定义，别猜。\n'
+    + '2) 写/改脚本后，必须用 run_http 自测，并给 expect（status / bodyHas / json / headers / maxMs），'
+    + '由程序判定通过与否；不通过就修，直到通过。expect 至少给一条能判定的条件，别给空对象。\n'
+    + '3) 涉及写库的脚本，用 query_db 执行 SELECT 查回来断言（如 expect:{"json":{"0.n":3}}），'
+    + '确认数据真的落库了，别只信接口返回值。\n'
+    + '4) 写/改静态页面后，用 screenshot 看实际效果（若环境没有截图能力，会明确告诉你，按提示降级）。\n'
+    + '5) 全部确认无误后，调用 done 报告 summary 与 files。没调 done 不算完成。\n'
+    + '6) 改不动或需要用户决定的事，直接说明，不要假装完成。\n';
 
   function toolsMode() { return localStorage.getItem('jsw.aiToolsMode') === '1'; }
 
@@ -974,6 +1229,22 @@
         return parts.join('\n\n') + (scripts.length > 200 || statics.length > 200
           ? '\n（仅列前 200 个，已按路径排序）' : '');
       }
+      if (name === 'describe_table') {
+        const want = String(args.name || '').trim().toLowerCase();
+        if (!want) return '错误：缺少表名 name';
+        const tables = (schemaCache && schemaCache.tables) || [];
+        // 精确匹配优先，其次子串匹配（AI 可能记不全表名）
+        const exact = tables.find(t => String(t.name || '').toLowerCase() === want);
+        const hits = exact ? [exact] : tables.filter(t => String(t.name || '').toLowerCase().indexOf(want) >= 0);
+        if (!hits.length) {
+          return '没有找到表「' + want + '」。当前表：' + tables.map(t => t.name).join('、');
+        }
+        return hits.map(t => {
+          const cols = (t.columns || []).map(c =>
+            c.name + ' ' + c.type + (c.primaryKey ? ' PK' : '') + (c.notNull ? ' NOT NULL' : ''));
+          return t.name + '(' + cols.join(', ') + ')';
+        }).join('\n');
+      }
       if (name === 'read_file') {
         const p = String(args.path || '').trim();
         if (!p) return '错误：缺少 path';
@@ -1038,49 +1309,90 @@
           return 'HTTP ' + status + '，响应前 400 字：\n' + body.slice(0, 400)
             + '\n（未给 expect，仅返回结果；请据此自行判断是否符合需求）';
         }
-        const problems = [];
-        let checks = 0; // 真正执行了几条判定 —— 0 条绝不能算通过
-        // status 允许多种写法（数字/字符串），统一归一；写了但转不成数字视为无效条件
-        const hasStatusKey = exp.status !== undefined && exp.status !== null && String(exp.status).trim() !== '';
-        const expStatus = hasStatusKey ? Number(exp.status) : NaN;
-        if (hasStatusKey && Number.isFinite(expStatus)) {
-          checks++;
-          if (status !== expStatus) problems.push('期望 status=' + expStatus + '，实际 ' + status);
-        } else if (hasStatusKey) {
-          problems.push('expect.status 不是有效数字（收到 ' + JSON.stringify(exp.status) + '）');
-          checks++;
-        }
-        if (exp.bodyHas) {
-          checks++;
-          if (body.indexOf(exp.bodyHas) < 0) problems.push('响应里缺少「' + exp.bodyHas + '」');
-        }
-        if (exp.bodyNotHas) {
-          checks++;
-          if (body.indexOf(exp.bodyNotHas) >= 0) problems.push('响应里不该出现「' + exp.bodyNotHas + '」');
-        }
+        const verdict = evalExpect({ status: status, body: body,
+          headers: run.headers, ms: run.ms }, exp);
+        const checks = verdict.checks;
         // 关键闸门：没给任何可判定条件（空对象 / 全是无效字段）→ 明确告知，不算通过
         if (checks === 0) {
-          return '⚠ expect 没有任何可判定的条件（需要 status 数字、bodyHas 或 bodyNotHas 之一）。'
+          return '⚠ expect 没有任何可判定的条件（需要 status/bodyHas/bodyNotHas/headers/maxMs/json 之一）。'
             + ' 本次 HTTP ' + status + '，响应前 300 字：' + body.slice(0, 300)
             + '\n请给一个具体断言后重跑 run_http —— 例如 expect:{"status":200,"bodyHas":"ok"}。';
         }
-        if (problems.length) {
-          return '✗ 自测未通过：' + problems.join('；') + '\n实际响应前 300 字：' + body.slice(0, 300)
+        if (verdict.problems.length) {
+          return '✗ 自测未通过：' + verdict.problems.join('；') + '\n实际响应前 300 字：' + body.slice(0, 300)
             + '\n请修好后重新 run_http。';
         }
         markVerified('assert');
         return '✓ 自测通过（HTTP ' + status + '，' + checks + ' 条断言全过）';
+      }
+      if (name === 'query_db') {
+        const sql = String(args.sql || '').trim();
+        if (!sql) return '错误：缺少 sql';
+        // 只读闸门：只允许 SELECT / WITH 开头的查询，挡住 AI 用这个工具偷偷改库
+        if (!/^(select|with|explain)\b/i.test(sql)) {
+          return '错误：query_db 只允许只读 SELECT（收到：' + sql.slice(0, 60) + '）。写操作请用脚本 + run_http。';
+        }
+        const r = await api(jurl('/api/query'), { sql: sql }, signal);
+        if (!r || r.error) return '查库失败：' + ((r && (typeof r.error === 'string' ? r.error : (r.error.message || JSON.stringify(r.error)))) || '无响应');
+        const results = Array.isArray(r.results) ? r.results : [];
+        const first = results[0] || {};
+        const rowCount = Number(first.rowCount || 0);
+        if (taskState) { taskState.tried++; }
+        const exp = args.expect || null;
+        if (!exp) {
+          return '查库返回 ' + results.length + ' 条语句，首个 rowCount=' + rowCount
+            + '，数据：' + JSON.stringify(first.rows || []).slice(0, 400)
+            + '\n（未给 expect；请据此自行判断，或补 expect 让程序判定）';
+        }
+        // 把首个结果集摊平成断言引擎要的 target：
+        // rowCount → status 位（复用数字等值判定）；rows 按列名转成对象数组，
+        // 这样 AI 能写 {"0.n":"3"}（第 0 行的 n 列）这种可读断言。
+        const cols = Array.isArray(first.columns)
+          ? first.columns.map(c => (typeof c === 'string' ? c : (c && c.name) || '')) : [];
+        const rawRows = Array.isArray(first.rows) ? first.rows : [];
+        const rows = cols.length
+          ? rawRows.map(r => {
+              const o = {};
+              for (let i = 0; i < cols.length; i++) if (cols[i]) o[cols[i]] = r[i];
+              return o;
+            })
+          : rawRows;
+        const target = {
+          status: rowCount,
+          body: JSON.stringify(rows),
+          data: rows,
+          headers: {}, ms: 0,
+        };
+        const norm = Object.assign({}, exp);
+        if (exp.rowCount !== undefined && exp.rowCount !== null) {
+          norm.status = exp.rowCount; // 复用 status 的数字等值判定
+          delete norm.rowCount;
+        }
+        const verdict = evalExpect(target, norm);
+        if (verdict.checks === 0) {
+          return '⚠ expect 没有可判定条件（需要 rowCount 数字或 json 路径断言）。首个 rowCount=' + rowCount;
+        }
+        if (verdict.problems.length) {
+          return '✗ 查库断言未通过：' + verdict.problems.join('；')
+            + '\n实际数据：' + JSON.stringify(rows).slice(0, 300) + '\n请修好后重新 query_db。';
+        }
+        markVerified('assert');
+        return '✓ 查库断言通过（' + verdict.checks + ' 条全过，rowCount=' + rowCount + '）';
       }
       if (name === 'screenshot') {
         const p = String(args.path || '').trim();
         if (!p) return '错误：缺少 path';
         const r = await api(jurl('/api/jsapp/shot'), {
           path: p, w: Number(args.w) || 1280, h: Number(args.h) || 900,
+          delay: Number(args.delay) || 0, waitFor: String(args.waitFor || ''),
         }, signal);
         if (!r) return '截图失败：无响应';
         if (r.ok && r.dataUrl) {
           if (taskState) { taskState.shots++; taskState.lastShot = r.dataUrl; markVerified('visual'); }
-          return '已截图 ' + (r.w || 1280) + 'x' + (r.h || 900) + '（' + (r.ms || 0) + 'ms）。图已附在下一条消息里，请据此判断页面是否符合需求。';
+          let s = '已截图 ' + (r.w || 1280) + 'x' + (r.h || 900) + '（渲染预算 ' + (r.budgetMs || 3500)
+            + 'ms，实际 ' + (r.ms || 0) + 'ms）。图已附在下一条消息里，请据此判断页面是否符合需求。';
+          if (r.waitNote) s += '\n' + r.waitNote;
+          return s;
         }
         // 降级说明：把原因和下一步建议都说清楚，AI 好换路子
         if (r.reason === 'no-chrome') {
@@ -1438,23 +1750,38 @@
     saveHistory();
 
     try {
-      const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText()]);
+      const useTask = taskMode();
+      const useTools = useTask || toolsMode();
+      // 工具模式只把"表名(列数)"塞进 system，AI 需要列的细节时自己调 describe_table；
+      // 纯文本协议没有工具，仍给全量列定义，否则 AI 写不出正确的 SQL。
+      const [prompt, schema] = await Promise.all([loadContract(), buildSchemaText(useTools)]);
       let system = prompt + '\n\n--- 当前数据库表结构 ---\n' + schema;
-      if (taskMode()) system += TASK_HINT;
+      if (useTask) system += TASK_HINT;
       // 上下文压缩：超阈值先把老轮次摘要掉（每回合开头压一次，回灌轮次沿用压缩结果）
       history = await compressHistory(history);
       trimHistory();
       saveHistory();
-      const useTask = taskMode();
-      const useTools = useTask || toolsMode();
       const tools = useTools ? TOOL_DEFS : null;
       // 任务模式给足步数（不强制走满，AI 调 done 即结束）；只勾工具模式则沿用较短上限
       const maxRounds = useTask ? MAX_TASK_STEPS : (useTools ? MAX_TOOL_ROUNDS : MAX_FIX_ROUNDS);
       resetTaskState();
       taskState.goal = text || '（见图片）';
       startTaskBar(maxRounds + 1);
+      if (useTask) showSteerBar(true); // 任务模式才给「补充指示」入口
 
       for (let round = 0; round <= maxRounds; round++) {
+        // 中途补充：把用户排的指示作为一条 user 消息注入历史，下一轮一起发给模型。
+        // 消费在每轮开头，保证「停止/完成」前的最后一条指示也不会丢。
+        if (steerQueue.length) {
+          const steers = steerQueue.splice(0);
+          for (const s of steers) {
+            const sm = { role: 'user', content: '【用户中途补充】' + s };
+            history.push(sm);
+            addMessage('user', '【补充】' + s, false, sm);
+          }
+          trimHistory();
+          saveHistory();
+        }
         if (aborted) { // 上一轮工具阶段或加载契约时点了停止，不再发下一轮
           endTaskBar('stop');
           recordTask('stopped', '用户停止（模型回复前）');
@@ -1513,14 +1840,19 @@
           history.push(asstMsg);
           const lines = [];
           let doneCall = null;
-          for (const call of toolCalls) {
-            if (aborted) break; // 工具阶段点了停止：不再启动后续工具
+          // 结果按 toolCalls 原顺序回灌，保证 assistant.tool_calls 与 tool 消息对得上；
+          // 只读工具（不改文件、不起浏览器）可并行，缩短"列文件+读三个文件"的等待。
+          const READ_ONLY = { list_files: 1, read_file: 1, describe_table: 1, query_db: 1 };
+          const sig = toolCtl && toolCtl.signal;
+          const applyResult = (call, out) => {
             const nm = (call.function && call.function.name) || '?';
-            updateTaskBar({ cur: '执行 ' + nm });
-            const out = await execToolCall(call, toolCtl && toolCtl.signal);
-            if (aborted) break; // 工具执行中点了停止：结果不回灌，直接收尾
             if (nm === 'done') doneCall = { out: out, args: call };
-            lines.push({ text: '工具 ' + nm + ' → ' + out.split('\n')[0].slice(0, 100) });
+            // 执行轨迹：结果打头若带 ✓/已/✗/错误 等标记就上色，便于一眼看出哪步失败
+            const firstLine = String(out || '').split('\n')[0];
+            const badStep = /^(✗|错误|失败|工具执行失败|无法|⚠)/.test(firstLine);
+            const okStep = /^(✓|已)/.test(firstLine);
+            trace(nm, firstLine, badStep ? 'bad' : okStep ? 'ok' : '');
+            lines.push({ text: '工具 ' + nm + ' → ' + firstLine.slice(0, 100) });
             history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: out });
             // 截图结果：工具消息只能放文本，图片得另发一条 user 消息才看得到
             if (nm === 'screenshot' && taskState && taskState.lastShot) {
@@ -1533,6 +1865,31 @@
                   { type: 'image_url', image_url: { url: shot } },
                 ],
               });
+            }
+          };
+          let ci = 0;
+          while (ci < toolCalls.length) {
+            if (aborted) break; // 工具阶段点了停止：不再启动后续工具
+            const nm0 = (toolCalls[ci].function && toolCalls[ci].function.name) || '?';
+            if (READ_ONLY[nm0]) {
+              // 把连续的只读调用打包并行；执行完按原顺序应用结果。
+              const batch = [];
+              while (ci < toolCalls.length) {
+                const nm = (toolCalls[ci].function && toolCalls[ci].function.name) || '?';
+                if (!READ_ONLY[nm]) break;
+                batch.push(toolCalls[ci]); ci++;
+              }
+              updateTaskBar({ cur: '并行读取 ' + batch.length + ' 项' });
+              const outs = await Promise.all(batch.map(c => execToolCall(c, sig)));
+              if (aborted) break; // 执行中点了停止：结果不回灌
+              batch.forEach((c, k) => applyResult(c, outs[k]));
+            } else {
+              const call = toolCalls[ci++];
+              const nm = (call.function && call.function.name) || '?';
+              updateTaskBar({ cur: '执行 ' + nm });
+              const out = await execToolCall(call, sig);
+              if (aborted) break; // 工具执行中点了停止：结果不回灌，直接收尾
+              applyResult(call, out);
             }
           }
           trimHistory();
@@ -1702,24 +2059,36 @@
     if (!r.priced) return '约 ' + (r.tokensIn || 0) + '/' + (r.tokensOut || 0) + ' tokens（未设单价）';
     return (r.tokensIn || 0) + '/' + (r.tokensOut || 0) + ' tokens · ¥' + Number(r.cost || 0).toFixed(4);
   }
-  // 撤销一次任务：把它改过的文件逐个移进回收站（可恢复），不碰其它任务的文件。
-  // 注意是"移到回收站"而不是"恢复旧内容"——覆盖过的文件旧版仍在回收站里可取。
+  // 撤销一次任务：覆盖过的文件退回"覆盖前版本"，新建的文件移进回收站。
+  // 恢复走 /api/jsapp/restore（PUT 前自动留的单代备份），失败/无备份再删进回收站。
   async function undoTaskFiles(rec) {
     const files = (rec && rec.files || []).filter(p => p && p !== 'db.js');
     if (!files.length) return;
     if (busy) { toast('任务进行中，结束后再撤销', true); return; }
-    if (!window.confirm('把这次任务涉及的 ' + files.length + ' 个文件移进回收站？\n\n'
-      + files.join('、') + '\n\n注意：这是移走文件，不是恢复旧版本；覆盖前的旧内容在回收站里。')) return;
-    const failed = [];
+    if (!window.confirm('撤销这次任务对 ' + files.length + ' 个文件的改动？\n\n'
+      + files.join('、') + '\n\n覆盖过的文件会退回覆盖前的版本；新建的文件会移进回收站。'
+      + '\n注意：备份只留一代 —— 同一文件被改多次时，退回的是最后一次覆盖前的版本。')) return;
+    const restored = [], trashed = [], failed = [];
     for (const p of files) {
+      let done = false;
+      try {
+        const r = await api(jurl('/api/jsapp/restore'), { path: p });
+        if (r && r.ok === true) { restored.push(p); done = true; }
+      } catch (e) { /* 恢复异常，走删除兜底 */ }
+      if (done) continue;
+      // 没备份（新建文件）或恢复失败：移进回收站兜底，保证这次撤销有结果
       try {
         const d = await api(jurl('/api/jsapp/delete'), { path: p });
         if (d && d.error) failed.push(p + '（' + d.error + '）');
+        else trashed.push(p);
       } catch (e) { failed.push(p + '（' + e.message + '）'); }
     }
     try { if (typeof jswRefresh === 'function') await jswRefresh(false); } catch (e) {}
-    if (failed.length) toast('撤销了一部分；失败：' + failed.join('，'), true);
-    else toast('已撤销 ' + files.length + ' 个文件（进回收站）');
+    const bits = [];
+    if (restored.length) bits.push('恢复旧版 ' + restored.length + ' 个');
+    if (trashed.length) bits.push('移进回收站 ' + trashed.length + ' 个');
+    if (failed.length) toast('部分撤销失败：' + failed.join('，'), true);
+    else toast('已撤销：' + (bits.join('、') || '无变化'));
   }
 
   function renderTasks() {
@@ -1863,7 +2232,15 @@
 
   window.aiTasks = { load: loadTasks, render: renderTasks, resumeHint: resumeHint }; // 供 ui_check 调试
 
-  window.addEventListener('jsw:workspace-open', refreshState);
+  window.addEventListener('jsw:workspace-open', () => {
+    refreshState();
+    // 切站点：先显示该站点的本地缓存，再从后端拉权威拷贝覆盖（切回旧站点也能重新拉）
+    if (busy) return;
+    storeLoadedSite = null;
+    loadHistory();
+    rerenderMessages();
+    pullStore();
+  });
   document.addEventListener('click', ev => {
     if (ev.target === toggleBtn && isOpen()) refreshState();
   });
@@ -1881,6 +2258,7 @@
     showEmpty();
   }
   refreshState();
+  pullStore(); // 异步拉后端存档覆盖本地缓存（失败则保留本地）
   // 工坊「AI 审查」按钮：取当前打开脚本的路径与编辑器内容
   const reviewBtn = $('btnJSFileReview');
   if (reviewBtn) {
@@ -1907,5 +2285,10 @@
     // 新增能力的调试接口（供 ui_check / 手动验证）
     toolNames: () => TOOL_DEFS.map(t => t.function.name),
     archiveTask: archiveTask, loadTasks: loadTasks, runQueue: runQueue,
+    trace: trace, clearTrace: clearTrace, queueSteer: queueSteer,
+    getSteerQueue: () => steerQueue.slice(),
+    evalExpect: evalExpect, formatSchema: formatSchema, loadSchema: loadSchema,
+    readOnlyTools: ['list_files', 'read_file', 'describe_table', 'query_db'],
+    pullStore: pullStore, pushStore: pushStore,
   }; // 供 ui_check / 手动调试
 })();

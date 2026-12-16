@@ -157,6 +157,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/ai/chat", s.handleAIChat)
 	// 能力契约文本（只读、本机）：优先读数据目录，免编译改契约
 	mux.HandleFunc("/api/ai/prompt", s.handleAIPrompt)
+	// AI 对话历史与任务档案的后端持久化（GET 读 / POST 写，按站点隔离）
+	mux.HandleFunc("/api/ai/store", s.handleAIStore)
 	// JS 应用页：脚本清单 + 运行统计（只读，POST 只用来清空统计）
 	mux.HandleFunc("/api/jsapp", s.handleJSAppStats)
 	// 单个脚本：GET 取内容 + 符号；PUT 保存（只允许本机）
@@ -173,6 +175,8 @@ func (s *Server) mainRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/jsapp/rename", s.handleJSAppRename)
 	mux.HandleFunc("/api/jsapp/delete", s.handleJSAppDelete)
 	mux.HandleFunc("/api/jsapp/trash", s.handleJSAppTrash)
+	// 任务撤销：把 PUT 前的旧版备份写回原路径（与回收站 restore 是两个场景）
+	mux.HandleFunc("/api/jsapp/restore", s.handleJSAppRestore)
 	// 备份导出（恢复走 /api/query，不单开接口）
 	mux.HandleFunc("/api/backup", s.handleBackup)
 	// 站点列表与启停：GET 看状态，POST ?action=start|stop&name=xxx（只允许本机）

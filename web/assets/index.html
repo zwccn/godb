@@ -1133,6 +1133,14 @@ try {
         <div id="jswAIQueueBar" class="jsw-ai-queuebar hidden"></div>
         <!-- 任务状态条：进行中显示"第N步/改了M个文件/自测X次/用时"，结束后变终态 -->
         <div id="jswAITaskBar" class="jsw-ai-taskbar hidden"></div>
+        <!-- 步骤轨迹：逐条记录 AI 调用了哪些工具、结果摘要，点开看细节 -->
+        <div id="jswAITrace" class="jsw-ai-trace hidden">
+          <div class="jsw-ai-trace-head">
+            <span class="jsw-ai-trace-title">执行轨迹</span>
+            <button id="btnJswAITraceClear" class="jsw-ai-trace-clear" type="button" title="收起轨迹">收起</button>
+          </div>
+          <div id="jswAITraceList" class="jsw-ai-trace-list"></div>
+        </div>
         <div id="jswAIImageBar" class="jsw-ai-imgbar hidden"></div>
         <input id="jswAIImageInput" type="file" accept="image/*" class="hidden">
         <textarea id="jswAIInput" class="jsw-ai-input" rows="3" spellcheck="false"
@@ -1145,6 +1153,12 @@ try {
           <button id="btnJswAIRetry" class="btn btn-ghost btn-sm" type="button" title="重发上一条需求（不含失败的回复）">重试</button>
           <button id="btnJswAIStop" class="btn btn-ghost btn-sm hidden" type="button" title="停止生成">停止</button>
           <button id="btnJswAISend" class="btn btn-primary btn-sm" type="button" title="发送（Ctrl+Enter）">发送</button>
+        </div>
+        <!-- 中途补充指示：任务进行中可追加纠偏，下一条发给模型，不必停止重来 -->
+        <div id="jswAISteerBar" class="jsw-ai-steer hidden">
+          <input id="jswAISteerInput" class="jsw-ai-steer-input" type="text" spellcheck="false"
+            placeholder="任务中补充一句（如：别动 db.js、改用 POST）…">
+          <button id="btnJswAISteer" class="btn btn-ghost btn-sm" type="button" title="把补充指示发给正在执行的 AI">补充</button>
         </div>
       </div>
     </aside>

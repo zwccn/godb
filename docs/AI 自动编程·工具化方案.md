@@ -211,3 +211,25 @@ AI 的回复用带文件名的代码块标识要写哪个文件：
 **刻意没做**（记下来避免反复讨论）：多工具并行执行（写/删/截图有副作用和顺序依赖，串行更可靠）；schema 按需注入（当前 6 张表全量很小，按需要多一轮交互，表多了再做）。
 
 调试接口：`window.aiPanel.toolNames/archiveTask/loadTasks/runQueue`、`window.aiTasks.resumeHint`，`tools/ui_check.js` 新增 3 条断言覆盖。
+
+## 13. 第七轮：看得见 + 判得准 + 存得住（v1.36）
+
+用户确认按第一档→第三档顺序推进。定位不变：单机单开发者，通知只在页面内。
+
+| # | 项 | 要点 |
+|---|---|---|
+| 1 | 步骤轨迹 | `jswAITrace`：任务执行中逐条记录工具名与结果摘要（首行带 ✓/✗ 上色），可收起；状态条只给粗粒度，轨迹给细粒度 |
+| 2 | 中途补充指示 | `jswAISteerBar` 任务运行中显示；用户排一句，send 每轮开头以 `【用户中途补充】` user 消息注入历史，不必停止重来 |
+| 3 | 程序断言加硬 | 抽出通用 `evalExpect`，支持 `status/bodyHas/bodyNotHas/headers/maxMs/json`（点分路径、`$exists`）；空 expect 不算通过 |
+| 4 | 查库断言 | 新增 `query_db` 工具：只读 SELECT（挡住非 SELECT），按列名把 rows 转对象数组，`expect.rowCount/json` 由程序判定；都靠 `markVerified('assert')` |
+| 5 | 撤销恢复旧版 | 新增 `POST /api/jsapp/restore`：把 PUT 前的单代备份写回原路径（区别于回收站的 rename restore）；新建文件无备份则退回回收站删除。备份只留一代，确认框如实说明 |
+| 6 | 截图等待条件 | screenshot 加 `delay`(500~20000ms) 与 `waitFor`（选择器提示）；CLI `--headless --screenshot` 无法真正等选择器（那是 CDP 能力），转成固定延时 + `waitNote` 明确告知降级，诚实不误导 |
+| 7 | schema 按需注入 | 工具模式 system 只给「表名(列数)」，新增 `describe_table` 工具按需取列定义；纯文本协议无工具，仍给全量列定义（否则写不出正确 SQL） |
+| 8 | 只读工具并行 | `list_files/read_file/describe_table/query_db` 连续调用 `Promise.all` 并行；有副作用（写/删/截图/done）仍串行；结果按原 toolCalls 顺序回灌，保证 tool_call_id 配对 |
+| 9 | 后端存档 | `GET/POST /api/ai/store`：history/tasks 按站点写 `<data>/ai/<站点>.json`（本机、临时文件+改名、互斥锁）；前端 localStorage 首屏快取 + 防抖双写 + 启动异步拉取覆盖，后端不可用静默降级 |
+
+**新增后端接口**：`/api/jsapp/restore`、`/api/ai/store`（均本机限定）。
+**新增前端工具**：`describe_table`、`query_db`（工具清单现 9 个：list_files/describe_table/read_file/write_file/delete_file/run_http/query_db/screenshot/done）。
+**单测**：`jsapp_restore_test.go`、`ai_store_test.go`、`TestShotBudget`；`tools/ui_check.js` 新增 4 条浏览器断言（断言引擎/schema 摘要/新能力 UI/存档往返）。
+
+刻意没做（延续）：多工具并行写（有副作用与顺序依赖）、服务端编排/定时跑、多用户权限、邮件/IM 通知。

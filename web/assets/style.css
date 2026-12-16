@@ -8357,6 +8357,75 @@ html[data-jsw-ai="0"] .jsw-ai-split { display: none; }
 .jsw-ai-taskbar .tb-text { flex: 1 1 auto; min-width: 0; }
 .jsw-ai-taskbar .tb-cur { color: var(--text-1); }
 
+/* 执行轨迹：任务中逐条记录工具调用与结果摘要，可收起 */
+.jsw-ai-trace {
+  margin-bottom: 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--bg-1);
+  font-size: calc(11px * var(--fs));
+  line-height: 1.5;
+  overflow: hidden;
+}
+.jsw-ai-trace.hidden { display: none; }
+.jsw-ai-trace.collapsed .jsw-ai-trace-list { display: none; }
+.jsw-ai-trace-head {
+  display: flex;
+  align-items: center;
+  padding: 4px 9px;
+  background: var(--bg-2, var(--bg-1));
+  border-bottom: 1px solid var(--border-soft);
+}
+.jsw-ai-trace-title { font-weight: 600; color: var(--text-2); }
+.jsw-ai-trace-clear {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+  font-size: calc(11px * var(--fs));
+  padding: 0 2px;
+}
+.jsw-ai-trace-clear:hover { color: var(--accent); }
+.jsw-ai-trace-list {
+  max-height: 132px;
+  overflow: auto;
+  padding: 4px 9px;
+}
+.jsw-ai-trace-row {
+  display: flex;
+  gap: 6px;
+  padding: 2px 0;
+  border-bottom: 1px dashed var(--border-soft);
+  color: var(--text-2);
+  word-break: break-word;
+}
+.jsw-ai-trace-row:last-child { border-bottom: 0; }
+.jsw-ai-trace-row .tr-n { color: var(--text-3); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.jsw-ai-trace-row .tr-name { color: var(--accent); flex: 0 0 auto; }
+.jsw-ai-trace-row .tr-msg { flex: 1 1 auto; min-width: 0; }
+.jsw-ai-trace-row.bad .tr-msg { color: var(--danger); }
+.jsw-ai-trace-row.ok .tr-msg { color: var(--ok); }
+
+/* 中途补充指示条：任务运行中显示在输入框下方 */
+.jsw-ai-steer {
+  display: flex;
+  gap: 5px;
+  margin-top: 6px;
+}
+.jsw-ai-steer.hidden { display: none; }
+.jsw-ai-steer-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-1);
+  color: var(--text-1);
+  font-size: calc(11px * var(--fs));
+}
+.jsw-ai-steer-input::placeholder { color: var(--text-3); }
+
 /* 贴图缩略图条：发送前预览已选的图片，点 × 移除 */
 .jsw-ai-imgbar {
   display: flex;

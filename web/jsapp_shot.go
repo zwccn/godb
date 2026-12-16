@@ -24,20 +24,40 @@ import (
 )
 
 type jsappShotReq struct {
-	Path string `json:"path"` // 相对站点根：wwwroot/x.html
-	W    int    `json:"w"`
-	H    int    `json:"h"`
+	Path    string `json:"path"`   // 相对站点根：wwwroot/x.html
+	W       int    `json:"w"`
+	H       int    `json:"h"`
+	Delay   int    `json:"delay"`  // 渲染等待毫秒数（映射到 virtual-time-budget），0=默认
+	WaitFor string `json:"waitFor"` // 选择器提示：CLI 截图无法真正等选择器，转成延时 + 说明
 }
 
 type jsappShotResp struct {
-	OK      bool   `json:"ok"`
-	DataURL string `json:"dataUrl,omitempty"` // data:image/png;base64,...
-	W       int    `json:"w,omitempty"`
-	H       int    `json:"h,omitempty"`
-	Ms      int64  `json:"ms,omitempty"`
-	Reason  string `json:"reason,omitempty"` // no-chrome / bad-path / render-failed
-	Hint    string `json:"hint,omitempty"`   // 给人看的下一步建议
-	Error   string `json:"error,omitempty"`
+	OK       bool   `json:"ok"`
+	DataURL  string `json:"dataUrl,omitempty"` // data:image/png;base64,...
+	W        int    `json:"w,omitempty"`
+	H        int    `json:"h,omitempty"`
+	Ms       int64  `json:"ms,omitempty"`
+	BudgetMs int    `json:"budgetMs,omitempty"` // 实际用的渲染预算，便于 AI 判断图是否够稳
+	WaitNote string `json:"waitNote,omitempty"` // 等待降级说明（waitFor 给了时）
+	Reason   string `json:"reason,omitempty"`   // no-chrome / bad-path / render-failed
+	Hint     string `json:"hint,omitempty"`     // 给人看的下一步建议
+	Error    string `json:"error,omitempty"`
+}
+
+// shotBudget 把 AI 给的等待毫秒数钳到合理区间。
+// headless --screenshot 没有"等某个选择器出现"的能力（那是 CDP 才有的），
+// 只能用 virtual-time-budget 让页面多跑一会儿。上限防止 AI 传个 600000 把进程拖死。
+func shotBudget(delay int) int {
+	if delay <= 0 {
+		return 3500 // 和原默认值一致，够 CSS/简单 JS 渲染
+	}
+	if delay < 500 {
+		return 500
+	}
+	if delay > 20000 {
+		return 20000
+	}
+	return delay
 }
 
 // maxShotBytes 限制返回图片大小，避免把超大截图塞进模型请求。
@@ -145,6 +165,12 @@ func (s *Server) handleJSAppShot(w http.ResponseWriter, r *http.Request) {
 	if wh <= 0 || wh > 2400 {
 		wh = 900
 	}
+	budget := shotBudget(req.Delay)
+	waitNote := ""
+	if strings.TrimSpace(req.WaitFor) != "" {
+		waitNote = "已按 " + fmt.Sprintf("%d", budget) + "ms 固定延时渲染（CLI 截图无法真正等到选择器 " +
+			trimForClient(req.WaitFor, 80) + " 出现）；若图里元素还没出来，请用 delay 加大等待再截。"
+	}
 
 	tmpDir, err := os.MkdirTemp("", "godb-shot-")
 	if err != nil {
@@ -166,7 +192,7 @@ func (s *Server) handleJSAppShot(w http.ResponseWriter, r *http.Request) {
 		"--no-default-browser-check",
 		"--user-data-dir="+prof,
 		fmt.Sprintf("--window-size=%d,%d", wd, wh),
-		"--virtual-time-budget=3500", // 等一会儿让 CSS/JS 渲染完再抓
+		fmt.Sprintf("--virtual-time-budget=%d", budget), // 等一会儿让 CSS/JS 渲染完再抓
 		"--screenshot="+out,
 		url,
 	)
@@ -194,10 +220,12 @@ func (s *Server) handleJSAppShot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, jsappShotResp{
-		OK:      true,
-		DataURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(data),
-		W:       wd, H: wh,
-		Ms: time.Since(start).Milliseconds(),
+		OK:       true,
+		DataURL:  "data:image/png;base64," + base64.StdEncoding.EncodeToString(data),
+		W:        wd, H: wh,
+		Ms:       time.Since(start).Milliseconds(),
+		BudgetMs: budget,
+		WaitNote: waitNote,
 	})
 }
 

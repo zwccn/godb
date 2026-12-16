@@ -201,6 +201,12 @@ func backupScript(dataDir, site, rel, full string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	name := strings.NewReplacer("/", "__", "\\", "__").Replace(filepath.ToSlash(rel))
-	return os.WriteFile(filepath.Join(dir, name), src, 0o644)
+	return os.WriteFile(filepath.Join(dir, backupName(rel)), src, 0o644)
+}
+
+// backupName 把脚本相对路径拍平成备份文件名，供写入备份和恢复共用。
+// 拍平是不可逆的（api__users.js 可能是 api/users.js 也可能是 api__users.js），
+// 所以恢复时由调用方给出原始 rel，用这个函数算出备份文件路径。
+func backupName(rel string) string {
+	return strings.NewReplacer("/", "__", "\\", "__").Replace(filepath.ToSlash(rel))
 }

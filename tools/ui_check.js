@@ -7874,6 +7874,69 @@ class CDP {
       qUI.batch && qUI.tasks && qUI.qbar && qUI.qmodal && qUI.tmodal && qUI.driver,
       JSON.stringify(qUI));
 
+    // v1.36：步骤轨迹/补充指示、程序断言加硬、describe_table/query_db、schema 摘要、后端存储
+    const v136 = await cdp.eval(`(() => {
+      const ap = window.aiPanel || {};
+      // 断言引擎：status 数字、json 点分路径、headers、maxMs 都要能判
+      const pass = ap.evalExpect ? ap.evalExpect(
+        {status:200, body:'{"rows":[{"n":3}]}', headers:{'Content-Type':'application/json'}, ms:120},
+        {status:200, json:{'rows.0.n':3}, headers:{'content-type':'application/json'}, maxMs:200}) : null;
+      const fail = ap.evalExpect ? ap.evalExpect(
+        {status:500, body:'{"rows":[{"n":1}]}', headers:{}, ms:900},
+        {status:200, json:{'rows.0.n':3}, maxMs:100}) : null;
+      const zero = ap.evalExpect ? ap.evalExpect({status:200, body:'x'}, {}) : null;
+      // schema 摘要：只给表名+列数，不含列名
+      const brief = ap.formatSchema ? ap.formatSchema(
+        {site:'s', dbName:'d', tables:[{name:'emp', columns:[{name:'id',type:'int'}]}]}, true) : '';
+      // 工具清单含新工具；只读并行名单
+      const names = ap.toolNames ? ap.toolNames() : [];
+      return { pass, fail, zero, brief,
+        hasDescribe: names.indexOf('describe_table') >= 0,
+        hasQueryDB: names.indexOf('query_db') >= 0,
+        readOnly: ap.readOnlyTools || [],
+        trace: typeof ap.trace === 'function',
+        steer: typeof ap.queueSteer === 'function',
+        store: typeof ap.pushStore === 'function',
+        traceUI: !!document.getElementById('jswAITrace'),
+        steerUI: !!document.getElementById('jswAISteerBar') };
+    })()`);
+    check('AI 程序断言加硬：status/json 路径/headers/maxMs 判定正确，空 expect 不算通过',
+      !!v136 && v136.pass && v136.pass.checks === 4 && v136.pass.problems.length === 0
+      && v136.fail && v136.fail.problems.length === 3
+      && v136.zero && v136.zero.checks === 0,
+      v136 ? JSON.stringify({pass:v136.pass, fail:v136.fail, zero:v136.zero}) : '无返回');
+    check('AI schema 按需注入：摘要给表名+列数但不泄露列名，describe_table/query_db 工具在',
+      !!v136 && /emp/.test(v136.brief) && /1 列/.test(v136.brief) && !/id\s+int/.test(v136.brief)
+      && v136.hasDescribe && v136.hasQueryDB,
+      v136 ? v136.brief : '无返回');
+    check('AI 只读工具并行/轨迹/补充/后端存储：新接口与新 UI 齐全',
+      !!v136 && v136.readOnly.indexOf('query_db') >= 0 && v136.trace && v136.steer
+      && v136.store && v136.traceUI && v136.steerUI,
+      v136 ? JSON.stringify(v136) : '无返回');
+
+    // 后端存档接口：POST 写入后再 GET 能读回（本机请求，走控制台同源）
+    const storeRT = await cdp.eval(`(async () => {
+      try {
+        const site = (window.jswSite || 'default');
+        const marker = 'UI_CHECK_' + Date.now();
+        const post = await fetch('/api/ai/store?site=' + encodeURIComponent(site), {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({history:[], tasks:[{status:'done', goal:marker, files:[]}]})
+        }).then(r=>r.json());
+        const get = await fetch('/api/ai/store?site=' + encodeURIComponent(site), {cache:'no-store'}).then(r=>r.json());
+        const hit = get && Array.isArray(get.tasks) && get.tasks.some(t=>t.goal===marker);
+        // 抹掉测试记录：写回空任务，别污染用户存档
+        await fetch('/api/ai/store?site=' + encodeURIComponent(site), {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({history: get.history || [], tasks: (get.tasks||[]).filter(t=>t.goal!==marker)})
+        });
+        return {ok: post && post.ok===true, hit};
+      } catch(e) { return {err: e.message}; }
+    })()`);
+    check('AI 存档后端：POST 写入后 GET 读回，按站点隔离可持久化',
+      !!storeRT && storeRT.ok === true && storeRT.hit === true,
+      storeRT ? JSON.stringify(storeRT) : '无返回');
+
     const bad = results.filter(r => !r.ok);
     console.log(`\n${results.length - bad.length}/${results.length} 通过`);
     if (bad.length) process.exitCode = 1;

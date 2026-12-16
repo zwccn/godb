@@ -3,8 +3,11 @@ package web
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -349,6 +352,131 @@ func TestAIChatToolCalls(t *testing.T) {
 	// 拼接后的 arguments 应完整（"{\"path\":\"api/x.js\"}"）
 	if !strings.Contains(out, `api/x.js`) {
 		t.Errorf("tool_call arguments 未拼完整: %s", out)
+	}
+}
+
+// 流式 usage：上游在最后一块带 usage，done 事件要转给前端（省钱展示的真实值）。
+func TestAIChatStreamUsage(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w,
+			`data: {"choices":[{"delta":{"content":"ok"}}]}`+"\n\n"+
+				`data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":45,"total_tokens":168}}`+"\n\n"+
+				"data: [DONE]\n\n")
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	rec, _ := postAI(t, s, "127.0.0.1:1234",
+		`{"stream":true,"messages":[{"role":"user","content":"写"}]}`)
+	body := rec.Body.String()
+	if !strings.Contains(body, `"usage"`) ||
+		!strings.Contains(body, `"prompt_tokens":123`) ||
+		!strings.Contains(body, `"completion_tokens":45`) {
+		t.Errorf("done 事件应带真实 usage: %s", body)
+	}
+}
+
+// 流式 tool_calls.index 异常（负数 / 超大）不得 panic、不得撑爆内存，正常调用仍要拼回。
+func TestAIChatStreamBadToolIndex(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":-1,"id":"bad1","function":{"name":"x"}}]}}]}`+"\n\n"+
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":999999,"id":"bad2","function":{"name":"x"}}]}}]}`+"\n\n"+
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"good","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.js\"}"}}]}}]}`+"\n\n"+
+				"data: [DONE]\n\n")
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	rec, _ := postAI(t, s, "127.0.0.1:1234",
+		`{"stream":true,"messages":[{"role":"user","content":"读"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，得到 %d", rec.Code)
+	}
+	out := rec.Body.String()
+	if !strings.Contains(out, `"done":true`) {
+		t.Errorf("异常 index 被跳过后应正常收尾: %s", out)
+	}
+	if !strings.Contains(out, `"good"`) || strings.Contains(out, `"bad1"`) || strings.Contains(out, `"bad2"`) {
+		t.Errorf("只应保留合法下标的 tool_call: %s", out)
+	}
+}
+
+// 心跳/注释行不算内容：上游只发 `: ping` 时，空闲守护仍要按时掐断，不能被心跳无限续命。
+func TestAIChatStreamHeartbeatDoesNotResetIdle(t *testing.T) {
+	oldIdle, oldTick := aiStreamIdle, aiStreamWatchTick
+	aiStreamIdle, aiStreamWatchTick = 300*time.Millisecond, 50*time.Millisecond
+	defer func() { aiStreamIdle, aiStreamWatchTick = oldIdle, oldTick }()
+
+	blocked := make(chan struct{})
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// 每 100ms 发一次心跳，持续 2s（远超 300ms 空闲阈值）——旧实现会被续命永不超时。
+		tk := time.NewTicker(100 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-tk.C:
+				_, _ = io.WriteString(w, ": ping\n\n")
+				if f, ok := w.(http.Flusher); ok { f.Flush() }
+			case <-r.Context().Done():
+				close(blocked)
+				return
+			}
+		}
+	}))
+	defer fake.Close()
+
+	s, store, _ := newConfigServer(t)
+	c := store.Get()
+	c.AI = config.AI{BaseURL: fake.URL + "/v1", Model: "m", TimeoutSec: 5}
+	_, _ = store.Save(c)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec, _ := postAI(t, s, "127.0.0.1:1234",
+			`{"stream":true,"messages":[{"role":"user","content":"写"}]}`)
+		done <- rec
+	}()
+	select {
+	case rec := <-done:
+		body := rec.Body.String()
+		if !strings.Contains(body, "没有输出") || !strings.Contains(body, `"error"`) {
+			t.Errorf("心跳不应阻止空闲超时，得到: %s", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("心跳把空闲守护续命了，请求挂死")
+	}
+	select {
+	case <-blocked:
+	case <-time.After(2 * time.Second):
+		t.Error("上游请求未被掐断")
+	}
+}
+
+// 两份 AI 契约（embed 用的 assets/ai-prompt.md 与文档 docs/gojs-ai-prompt.md）
+// 内容必须逐字一致：改了一份忘另一份，用户读文档和模型实际拿到的规则就会打架。
+func TestAIPromptSourcesIdentical(t *testing.T) {
+	embed, err := fs.ReadFile(Assets(), "ai-prompt.md")
+	if err != nil {
+		t.Fatalf("读 embed 契约失败: %v", err)
+	}
+	disk, err := os.ReadFile(filepath.Join("..", "docs", "gojs-ai-prompt.md"))
+	if err != nil {
+		t.Fatalf("读文档契约失败: %v", err)
+	}
+	if string(embed) != string(disk) {
+		t.Errorf("两份 AI 契约不一致：assets/ai-prompt.md 与 docs/gojs-ai-prompt.md 必须逐字相同")
 	}
 }
 

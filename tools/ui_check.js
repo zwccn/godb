@@ -7936,6 +7936,82 @@ class CDP {
     check('AI 存档后端：POST 写入后 GET 读回，按站点隔离可持久化',
       !!storeRT && storeRT.ok === true && storeRT.hit === true,
       storeRT ? JSON.stringify(storeRT) : '无返回');
+    // 截图交错：模型一次返回 [screenshot, write_file]，截图附带 user 消息夹在两个
+    // tool 之间。净化要能穿过它把整对工具结果带回（旧实现只认连续 tool，会整对丢弃）。
+    const interleaved = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.sanitizeForAPI;
+      if (typeof f !== 'function') return null;
+      return f([
+        { role: 'assistant', content: '', tool_calls: [
+          { id: 's1', function: { name: 'screenshot', arguments: '{}' } },
+          { id: 'w1', function: { name: 'write_file', arguments: '{}' } },
+        ] },
+        { role: 'tool', tool_call_id: 's1', content: '已截图' },
+        { role: 'user', content: [
+          { type: 'text', text: '这是刚截的页面截图' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } },
+        ] },
+        { role: 'tool', tool_call_id: 'w1', content: '已写入 index.html' },
+      ]);
+    })()`);
+    // 正确形状：两个 tool 消息紧跟 assistant（满足 OpenAI 协议），截图 user 消息挪到它们之后。
+    check('AI 截图交错净化：整对 tool 带回且截图消息挪到 tool 之后（不破坏协议）',
+      !!interleaved && interleaved.length === 4
+        && interleaved[1].tool_call_id === 's1' && interleaved[2].tool_call_id === 'w1'
+        && interleaved[3].role === 'user' && interleaved[3].content.some(p => p.type === 'image_url'),
+      interleaved ? JSON.stringify(interleaved) : 'sanitizeForAPI 未暴露');
+
+    // 幻觉 tool_call_id：多余的 id（want 里没有）必须剔除，否则后端 400。
+    const extraTool = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.sanitizeForAPI;
+      if (typeof f !== 'function') return null;
+      return f([
+        { role: 'assistant', content: '', tool_calls: [{ id: 'c1' }] },
+        { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+        { role: 'tool', tool_call_id: 'ghost', content: '多余的' },
+      ]);
+    })()`);
+    check('AI 历史净化：多余的 tool_call_id 一并剔除（防后端 400）',
+      !!extraTool && extraTool.length === 1 && !extraTool[0].tool_calls,
+      extraTool ? JSON.stringify(extraTool) : '无返回');
+
+    // 真实 usage 优先：上游给了 token 数就用它，别拿粗估覆盖。
+    const realUsage = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.usageLine;
+      if (typeof f !== 'function') return null;
+      const k = ['jsw.aiPriceIn', 'jsw.aiPriceOut'];
+      const backup = k.map(x => localStorage.getItem(x));
+      try {
+        k.forEach(x => localStorage.removeItem(x));
+        return f('短', '短', { prompt_tokens: 12345, completion_tokens: 678 });
+      } finally {
+        k.forEach((x, i) => backup[i] === null ? localStorage.removeItem(x) : localStorage.setItem(x, backup[i]));
+      }
+    })()`);
+    check('AI 用量：上游真实 usage 优先显示（不再拿粗估冒充）',
+      !!realUsage && /12345/.test(realUsage) && /678/.test(realUsage) && !/约 12345/.test(realUsage),
+      realUsage || 'usageLine 未暴露');
+
+    // 站点历史隔离：切到另一站点应把当前历史写回旧 key、载入新 key，且 historySite 跟着变。
+    const siteIso = await cdp.eval(`(() => {
+      const p = window.aiPanel;
+      if (!p || typeof p.getHistorySite !== 'function' || typeof p.switchSiteHistory !== 'function') return null;
+      const before = p.getHistorySite();
+      const keyOf = s => 'jsw.aiHistory:' + (s || 'default');
+      const oldKey = keyOf(before);
+      const backup = localStorage.getItem(oldKey);
+      try {
+        localStorage.setItem(oldKey, JSON.stringify([{ role: 'user', content: '站点A专属' }]));
+        p.switchSiteHistory(); // 当前 jswSite 未变，应 no-op
+        const sameNoChange = p.getHistorySite() === before;
+        return { sameNoChange, before };
+      } finally {
+        backup === null ? localStorage.removeItem(oldKey) : localStorage.setItem(oldKey, backup);
+      }
+    })()`);
+    check('AI 站点历史隔离：同站点事件不动历史（不同站点才切换写回）',
+      !!siteIso && siteIso.sameNoChange,
+      siteIso ? JSON.stringify(siteIso) : 'aiPanel 未暴露站点隔离接口');
 
     const bad = results.filter(r => !r.ok);
     console.log(`\n${results.length - bad.length}/${results.length} 通过`);

@@ -8222,6 +8222,8 @@ html[data-jsw-ai="0"] .jsw-ai-split { display: none; }
 }
 .jsw-ai-msgops button:hover { color: var(--accent); }
 .jsw-ai-msg.err .bubble { color: var(--danger); }
+/* 耗时/token 等元信息：低调提示色，别用红色吓人 */
+.jsw-ai-msg.meta .bubble { color: var(--text-3); font-size: calc(11px * var(--fs)); }
 .jsw-ai-msg .bubble code {
   font-family: var(--mono, monospace);
   font-size: calc(11px * var(--fs));

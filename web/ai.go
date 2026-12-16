@@ -18,13 +18,18 @@ import (
 	"time"
 )
 
-// aiStreamIdle 是流式生成的空闲超时：连续这么久没收到上游 chunk 就判卡死。
+// aiStreamIdle 是流式生成的「内容空闲」超时：连续这么久没收到有效 data 行就判卡死。
 // 注意这不是「整条流的总时长」—— 模型持续输出时再久也不打断，只在真安静下来时才生效。
 // 傍晚上游排队、网络抖动时 silence 会变长，60s 足够宽容，又不会让真卡死无限挂着。
-// 两个值做成变量是为了测试能把 60s 压到毫秒级，生产路径不会改。
+//
+// 坑：SSE 心跳/注释行（`: ping`）不算有效内容。若它也刷新计时，上游一直发心跳却
+// 永远不吐数据/不收尾，空闲守护就永不触发、请求无限挂起。所以计时只在 data: 行刷新。
+// 即便如此，再加一道 aiStreamMaxTotal 硬上限兜底，防止「挤牙膏式输出」长期占着连接。
+// 三个值做成变量是为了测试能压到毫秒级，生产路径不会改。
 var (
 	aiStreamIdle      = 60 * time.Second
 	aiStreamWatchTick = 2 * time.Second
+	aiStreamMaxTotal  = 10 * time.Minute
 )
 
 // AI 自动编程的模型中继：把对话转发到用户配置的 OpenAI 兼容 chat/completions 接口。
@@ -77,15 +82,26 @@ type aiChatResp struct {
 	Reply     string       `json:"reply"`
 	Model     string       `json:"model"`
 	ToolCalls []aiToolCall `json:"tool_calls,omitempty"` // 文本为空但模型要调工具时带回来
+	Usage     *aiUsage     `json:"usage,omitempty"`       // 上游真实 token 用量（有则前端优先显示）
+}
+
+// aiUsage 是 OpenAI 兼容接口在最后一块（stream 时）或一次性响应里给的用量。
+type aiUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
 }
 
 // openAI 兼容的请求/响应结构（只取需要的字段，忽略其余）。
 type openAIChatRequest struct {
-	Model      string          `json:"model"`
-	Messages   []openAIMessage `json:"messages"`
-	Stream     bool            `json:"stream"`
-	Tools      json.RawMessage `json:"tools,omitempty"`
-	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	Model         string          `json:"model"`
+	Messages      []openAIMessage `json:"messages"`
+	Stream        bool            `json:"stream"`
+	Tools         json.RawMessage `json:"tools,omitempty"`
+	ToolChoice    json.RawMessage `json:"tool_choice,omitempty"`
+	StreamOptions *struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options,omitempty"` // 让上游在最后一块带 usage；仅流式用
 }
 
 type openAIMessage struct {
@@ -104,6 +120,7 @@ type openAIChatResponse struct {
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *aiUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -132,7 +149,10 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req aiChatReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	// 整体上限要和单条多模态上限（8MB，见下方）配套：以前整体只给 1MB，
+	// 导致单条 8MB 分支永远不可达，用户贴张稍大的图就在解析阶段莫名 400。
+	// 留一点余量给 JSON 封装和其余消息，取 10MB。
+	if err := json.NewDecoder(io.LimitReader(r.Body, 10<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无法解析请求体"})
 		return
 	}
@@ -189,6 +209,13 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		Model:    ai.Model,
 		Stream:   req.Stream, // 按调用方要求：true 走 SSE，false 一次性返回
 		Messages: append([]openAIMessage{{Role: "system", Content: system}}, msgs...),
+	}
+	if req.Stream {
+		// 请求上游在最后一块 SSE 里带 usage。部分兼容接口不认这个字段会忽略/报错，
+		// 因此只加字段、不强制校验 usage 存在；没有就退回前端粗估。
+		payload.StreamOptions = &struct {
+			IncludeUsage bool `json:"include_usage"`
+		}{IncludeUsage: true}
 	}
 	if len(req.Tools) > 0 {
 		payload.Tools = req.Tools
@@ -284,7 +311,7 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, aiChatResp{
-		Reply: out.Choices[0].Message.Content, Model: ai.Model, ToolCalls: tcs,
+		Reply: out.Choices[0].Message.Content, Model: ai.Model, ToolCalls: tcs, Usage: out.Usage,
 	})
 }
 
@@ -346,11 +373,14 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 		}
 	}
 
-	// 空闲守护：lastChunk 每次收到上游数据就刷新。隔一段时间看一次，静默太久就 cancel
-	// 整个请求 ctx —— 正在阻塞的 sc.Scan() 会因此返回错误并退出。持续输出则完全不受限。
+	// 空闲守护：lastChunk 只在收到「有效 data 行」时刷新，心跳/注释行不算（见下方扫描循环）。
+	// 另加一道总时长硬上限：即便上游一直在挤牙膏式输出，也不会无限占着连接和 goroutine。
+	// 两种超时都 cancel 整个请求 ctx —— 阻塞中的 sc.Scan() 会因此返回错误并退出。
+	startedAt := time.Now()
 	var lastChunk atomic.Int64
-	lastChunk.Store(time.Now().UnixNano())
+	lastChunk.Store(startedAt.UnixNano())
 	var idleFired atomic.Bool
+	var totalFired atomic.Bool
 	watchStop := make(chan struct{})
 	defer close(watchStop)
 	go func() {
@@ -361,6 +391,11 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 			case <-watchStop:
 				return
 			case <-tk.C:
+				if time.Since(startedAt) >= aiStreamMaxTotal {
+					totalFired.Store(true)
+					cancel()
+					return
+				}
 				if time.Since(time.Unix(0, lastChunk.Load())) >= aiStreamIdle {
 					idleFired.Store(true)
 					cancel() // 掐断上游请求，让 sc.Scan() 醒来
@@ -372,15 +407,16 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 
 	// 逐行读上游 SSE：`data: {json}` 或 `data: [DONE]`
 	var calls []aiToolCall // 流式累积的工具调用（按 index）
+	var usage *aiUsage     // 上游真实用量：常在最后一块（choices 为空）里出现
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20) // 单行上限 4MB，防超长 chunk
 	sawDone := false
 	for sc.Scan() {
-		lastChunk.Store(time.Now().UnixNano()) // 任何一行都算「还活着」（含注释/心跳行）
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || !strings.HasPrefix(line, "data:") {
-			continue
+			continue // 注释/心跳行（: ping）不算内容，不刷新空闲计时
 		}
+		lastChunk.Store(time.Now().UnixNano()) // 收到有效 data 行才算「还活着」
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
 			sawDone = true
@@ -400,17 +436,22 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 						} `json:"function"`
 					} `json:"tool_calls"`
 				} `json:"delta"`
-			} `json:"choices"`
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
+		} `json:"choices"`
+		Usage *aiUsage `json:"usage"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue // 跳过坏块，别让偶发的非 JSON 行中断整条流
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
 			emit(map[string]string{"error": trimForClient(chunk.Error.Message, 300)})
 			return
+		}
+		// usage 块没有 choices，别在这里 continue 掉 —— 记下来随 done 一起回给前端。
+		if chunk.Usage != nil {
+			usage = chunk.Usage
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -422,6 +463,11 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 		// 工具调用按 index 累积：上游把一次调用的 id/name/arguments 拆成多个 chunk 发，
 		// 这里拼回完整调用，等 done 时一次性给前端。
 		for _, tc := range d.ToolCalls {
+			// 上游 tool_calls.index 必须钳制：负数会 calls[-1] 直接 panic，
+			// 超大值（如 1e6）会追加百万空对象把内存撑爆。异常值直接跳过该 chunk。
+			if tc.Index < 0 || tc.Index >= 64 {
+				continue
+			}
 			for len(calls) <= tc.Index {
 				calls = append(calls, aiToolCall{})
 			}
@@ -439,8 +485,12 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 		}
 	}
 	if err := sc.Err(); err != nil {
-		if idleFired.Load() {
-			emit(map[string]string{"error": fmt.Sprintf("模型超过 %.0f 秒没有输出，已中断（可在设置里调大调用超时，或重试）", aiStreamIdle.Seconds())})
+		if totalFired.Load() {
+			emit(map[string]string{"error": fmt.Sprintf("本次生成已持续超过 %.0f 分钟，为保护服务已中断，请重试或精简需求", aiStreamMaxTotal.Minutes())})
+		} else if idleFired.Load() {
+			// 提示只说事实：aiStreamIdle 是内置的 60s，设置里的「调用超时」管不到流式空闲，
+			// 别再误导用户去调那个值。
+			emit(map[string]string{"error": fmt.Sprintf("模型超过 %.0f 秒没有输出，已中断（上游抖动或排队所致，请重试）", aiStreamIdle.Seconds())})
 		} else if errors.Is(err, context.Canceled) {
 			emit(map[string]string{"error": "生成已中断（连接断开），请重试"})
 		} else {
@@ -457,6 +507,9 @@ func (s *Server) streamUpstream(w http.ResponseWriter, resp *http.Response, mode
 	done := map[string]any{"done": true, "model": model}
 	if len(calls) > 0 {
 		done["tool_calls"] = calls
+	}
+	if usage != nil {
+		done["usage"] = usage
 	}
 	emit(done)
 }

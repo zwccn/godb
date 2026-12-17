@@ -3725,6 +3725,26 @@ class CDP {
           && forceUi.disabled === !forceUi.hasHttpsPort,
         forceUi ? `${forceUi.name} httpsPort=${forceUi.hasHttpsPort} 勾=${forceUi.checked} 禁用=${forceUi.disabled} 配置=${forceUi.force}`
           : '没有勾选框');
+
+      /* SNI：每域名独立证书勾选框存在；默认按当前站点的 domainCerts 决定勾否。 */
+      const sniUi = await cdp.eval(`(async () => {
+        const bs = ((await (await fetch('/api/sites')).json()).sites) || [];
+        const rows = [...document.querySelectorAll('#jsaNav .jsa-site')];
+        const on = rows.find(r => r.classList.contains('on')) || rows[0];
+        const name = on ? (on.textContent || '').trim() : '';
+        const cur = bs.find(s => (s.name || '') === name) || bs[0] || {};
+        const lab = [...document.querySelectorAll('.jsa-check')]
+          .find(l => /每个域名独立证书/.test(l.textContent || ''));
+        const inp = lab && lab.querySelector('input[type=checkbox]');
+        return {
+          found: !!lab, checked: inp ? inp.checked : null,
+          hasCfg: (cur.domainCerts || []).length > 0,
+          listInDom: !!document.querySelector('.jsa-sni-list'),
+        };
+      })()`);
+      check('站点页：每个域名独立证书（SNI）勾选框在，状态与配置一致',
+        !!sniUi && sniUi.found && sniUi.listInDom && sniUi.checked === sniUi.hasCfg,
+        JSON.stringify(sniUi));
     }
 
     /* 顶部「站点」下拉已删：左栏就是站点列表，右栏抬头也有站点名与地址。 */

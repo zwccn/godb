@@ -8901,6 +8901,20 @@ html[data-jsw-zen="1"] #jsfilePanel .mon-head { padding: 4px 12px; }
   font-size: calc(10.5px * var(--fs));
   color: var(--text-3);
 }
+/* SNI 每域名证书：一行一个域名，来源下拉 + 状态 + 操作按钮 */
+.jsa-sni-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.jsa-sni-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px; border: 1px solid var(--border-soft); border-radius: 4px;
+}
+.jsa-sni-host { flex: 0 0 auto; font-family: var(--mono); font-size: calc(11px * var(--fs)); }
+.jsa-sni-row select { flex: 0 0 auto; }
+.jsa-sni-status {
+  flex: 1 1 auto; font-family: var(--mono); font-size: calc(10.5px * var(--fs));
+  color: var(--text-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.jsa-sni-pem { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px 8px; }
+.jsa-sni-pem textarea { width: 100%; }
 /* 站点页的边角说明：不占卡片格，也不用淡成一整块 "暂不支持" */
 .jsa-note {
   margin-top: 10px;

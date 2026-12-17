@@ -4,8 +4,10 @@
 //
 //	<data>/tls/ca.crt                  系统根证书（自签，全系统唯一一个）
 //	<data>/tls/ca.key                  根私钥（0600；只在签发时用）
-//	<data>/tls/sites/<name>.crt        站点证书（PEM，含中间链时也不需要：单层 CA）
+//	<data>/tls/sites/<name>.crt        站点证书（PEM，含中间链时也不需要：单层 CA）—— 整站一张的老模式
 //	<data>/tls/sites/<name>.key        站点私钥（0600）
+//	<data>/tls/sites/<name>/<host>.crt  SNI 模式：某域名自己的证书（按 ServerName 选）
+//	<data>/tls/sites/<name>/<host>.key  对应私钥（0600）
 //
 // 为什么证书不进 config.json：它是**材料**不是配置。配置只说"这个站点开 HTTPS、
 // 用哪种证书来源、SAN 有哪些"，证书本身跟着数据目录走（就像 db.js 跟着站点走）。
@@ -45,14 +47,38 @@ func Paths(dataDir string) (caCert, caKey string) {
 		filepath.Join(dataDir, CADirName, "ca.key")
 }
 
-// SitePaths 返回某站点的证书与私钥路径。name 必须是 config 校验过的站点名
-// （小写字母/数字/下划线），这里再做一次防御性检查挡路径穿越。
+// SitePaths 返回某站点整站证书（老模式）的证书与私钥路径。name 必须是 config
+// 校验过的站点名（小写字母/数字/下划线），这里再做一次防御性检查挡路径穿越。
 func SitePaths(dataDir, name string) (cert, key string, err error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" || strings.ContainsAny(name, `/\\..`) {
 		return "", "", fmt.Errorf("站点名不合法：%q", name)
 	}
 	base := filepath.Join(dataDir, SiteDirName, name)
+	return base + ".crt", base + ".key", nil
+}
+
+// DomainPaths 返回 SNI 模式下某站点某域名的证书与私钥路径。
+// host 是域名或 IP，用作文件名，必须挡住路径穿越和分隔符。
+func DomainPaths(dataDir, name, host string) (cert, key string, err error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" || strings.ContainsAny(name, `/\\..`) {
+		return "", "", fmt.Errorf("站点名不合法：%q", name)
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || strings.ContainsAny(host, `/\\`) {
+		return "", "", fmt.Errorf("域名不合法：%q", host)
+	}
+	// IPv6 的 ':' 在 Windows 不能做文件名；统一把非字母数字与 - . _ 换成 '_'。
+	safe := make([]rune, 0, len(host))
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' || r == '_' {
+			safe = append(safe, r)
+		} else {
+			safe = append(safe, '_')
+		}
+	}
+	base := filepath.Join(dataDir, SiteDirName, name, string(safe))
 	return base + ".crt", base + ".key", nil
 }
 
@@ -170,25 +196,25 @@ func LoadCA(dataDir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 
 // ---------- 站点证书 ----------
 
-// IssueSite 用系统根 CA 给站点签一张服务器证书（覆盖已有文件）。
-// hosts 里写域名或 IP；空的话默认 localhost + 回环地址。
-func IssueSite(dataDir, name string, hosts []string) error {
-	cert, key, err := LoadCA(dataDir)
+// issueLeafPEM 用系统根 CA 签一张叶子证书，返回 PEM。cn 写进 CommonName，
+// hosts 写进 SAN。整站证书和 SNI 单域名证书共用这段签发逻辑。
+func issueLeafPEM(dataDir, cn string, hosts []string) (certPEM, keyPEM []byte, err error) {
+	ca, caKey, err := LoadCA(dataDir)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: name, Organization: []string{"godb"}},
+		Subject:      pkix.Name{CommonName: cn, Organization: []string{"godb"}},
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.AddDate(2, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
@@ -196,17 +222,36 @@ func IssueSite(dataDir, name string, hosts []string) error {
 	}
 	dns, ips := splitHosts(hosts)
 	tmpl.DNSNames, tmpl.IPAddresses = dns, ips
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, cert, &leafKey.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &leafKey.PublicKey, caKey)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	leafDER, err := x509.MarshalECPrivateKey(leafKey)
 	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafDER})
+	return certPEM, keyPEM, nil
+}
+
+// IssueSite 用系统根 CA 给站点签一张整站服务器证书（老模式，覆盖已有文件）。
+// hosts 里写域名或 IP；空的话默认 localhost + 回环地址。
+func IssueSite(dataDir, name string, hosts []string) error {
+	certPEM, keyPEM, err := issueLeafPEM(dataDir, name, hosts)
+	if err != nil {
 		return err
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafDER})
 	return SaveSite(dataDir, name, certPEM, keyPEM)
+}
+
+// IssueDomain 用系统根 CA 给 SNI 模式下某一个域名签一张证书（SAN 只有它自己）。
+func IssueDomain(dataDir, name, host string) error {
+	certPEM, keyPEM, err := issueLeafPEM(dataDir, host, []string{host})
+	if err != nil {
+		return err
+	}
+	return SaveDomain(dataDir, name, host, certPEM, keyPEM)
 }
 
 // SaveSite 保存站点证书与私钥。先做 X509KeyPair 校验，避免把一对不匹配的材料
@@ -222,12 +267,64 @@ func SaveSite(dataDir, name string, certPEM, keyPEM []byte) error {
 	return writeFiles(certPath, keyPath, certPEM, keyPEM)
 }
 
-// SiteStatus 读站点证书状态（没创建返回 Exists=false）。
+// SiteStatus 读整站证书状态（没创建返回 Exists=false）。
 func SiteStatus(dataDir, name string) SiteInfo {
 	certPath, _, err := SitePaths(dataDir, name)
 	if err != nil {
 		return SiteInfo{Error: err.Error()}
 	}
+	return certStatus(dataDir, certPath)
+}
+
+// LoadSite 加载站点证书给 TLS listener 用。
+func LoadSite(dataDir, name string) (*tls.Certificate, error) {
+	certPath, keyPath, err := SitePaths(dataDir, name)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("站点 %s 的证书无法加载：%w", name, err)
+	}
+	return &cert, nil
+}
+
+// SaveDomain 保存 SNI 模式下某域名的证书与私钥，同样先做 X509KeyPair 校验。
+func SaveDomain(dataDir, name, host string, certPEM, keyPEM []byte) error {
+	certPath, keyPath, err := DomainPaths(dataDir, name, host)
+	if err != nil {
+		return err
+	}
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return fmt.Errorf("证书与私钥不匹配：%w", err)
+	}
+	return writeFiles(certPath, keyPath, certPEM, keyPEM)
+}
+
+// LoadDomain 加载某域名的证书给 SNI 用。
+func LoadDomain(dataDir, name, host string) (*tls.Certificate, error) {
+	certPath, keyPath, err := DomainPaths(dataDir, name, host)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("域名 %s 的证书无法加载：%w", host, err)
+	}
+	return &cert, nil
+}
+
+// DomainStatus 读某域名证书状态。复用整站证书的解析逻辑，只是换路径。
+func DomainStatus(dataDir, name, host string) SiteInfo {
+	certPath, _, err := DomainPaths(dataDir, name, host)
+	if err != nil {
+		return SiteInfo{Error: err.Error()}
+	}
+	return certStatus(dataDir, certPath)
+}
+
+// certStatus 是 SiteStatus 的解析主体：读路径、识别来源。
+func certStatus(dataDir, certPath string) SiteInfo {
 	b, err := os.ReadFile(certPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -247,7 +344,7 @@ func SiteStatus(dataDir, name string) SiteInfo {
 		NotAfter:  cert.NotAfter.Format("2006-01-02"),
 		DNSNames:  strings.Join(append(append([]string{}, cert.DNSNames...), ipStrings(cert.IPAddresses)...), ", "),
 	}
-	// 来源 = 颁发者是不是我们的根 CA（不看 config，看证书本身）
+	// 来源 = 颁发者是不是我们的根 CA（看证书本身，不看 config）。
 	caPath, _ := Paths(dataDir)
 	if caPEM, err := os.ReadFile(caPath); err == nil {
 		if caCert, err := parseCertPEM(caPEM); err == nil && cert.CheckSignatureFrom(caCert) == nil {
@@ -260,22 +357,26 @@ func SiteStatus(dataDir, name string) SiteInfo {
 	return info
 }
 
-// LoadSite 加载站点证书给 TLS listener 用。
-func LoadSite(dataDir, name string) (*tls.Certificate, error) {
-	certPath, keyPath, err := SitePaths(dataDir, name)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("站点 %s 的证书无法加载：%w", name, err)
-	}
-	return &cert, nil
-}
-
 // DeleteSite 删除站点证书（站点被删时清理；不删根 CA）。
 func DeleteSite(dataDir, name string) error {
 	certPath, keyPath, err := SitePaths(dataDir, name)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{certPath, keyPath} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	// SNI 模式下域名证书放在 name/ 子目录，整棵清掉。
+	dir := filepath.Join(dataDir, SiteDirName, name)
+	_ = os.RemoveAll(dir) // 只在上面 name 已校验过、且只在这个固定目录下操作
+	return nil
+}
+
+// DeleteDomain 删除某域名的 SNI 证书（域名被移除时清理）。
+func DeleteDomain(dataDir, name, host string) error {
+	certPath, keyPath, err := DomainPaths(dataDir, name, host)
 	if err != nil {
 		return err
 	}

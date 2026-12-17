@@ -1850,7 +1850,8 @@ URL 与目录的对应关系：
 | `enabled` | 默认 `true`；`false` 表示启动时不监听 |
 | `hosts` | 这个站点的域名（多个用数组）。一字段两用：HTTPS 证书 SAN + 主站点端口上的 Host 分流，详见下方 |
 | `httpsPort` | 该站点的 HTTPS 端口，`0`（默认）= 不开。和 `port` 是两个独立端口，两个协议可同时服务 |
-| `certSource` | `ca`（默认，系统根证书签发）/ `custom`（自有证书） |
+| `certSource` | `ca`（默认，系统根证书签发）/ `custom`（自有证书）。整站一张证书时用 |
+| `domainCerts` | SNI 用：`[{host,source},...]`，给同一站点的不同域名各自指定证书来源。空 = 整站共用一张（老行为）；详见下方 |
 | `forceHttps` | 默认 `false`。`true` 时 `port` 上的 GET/HEAD 会 301 到 `httpsPort`，并让 HTTPS 响应带 HSTS。需要 `httpsPort > 0` 才生效 |
 
 #### 全局 Server 响应头
@@ -1865,6 +1866,35 @@ HTTPS 都一样）响应头 `Server` 的值，出厂预填 `SmartDev`：
 设置页「连接 → 端口 → 服务器名称」可以改，**改完立即生效、不用重启**；留空就
 不发这个头（回到 Go 默认的不暴露状态）。老配置文件里没有这个字段时启动时自动
 补成 `SmartDev`；显式清空（写成 `""`）不会被覆盖。
+
+#### 每域名独立证书（SNI）
+
+一个站点可以绑多个域名，而不同域名可能用不同来源的证书（例如一个自签、一个是
+外部 CA 签的），一张证书装不下不同的信任链。`domainCerts` 让每个域名各自一张，
+TLS 握手时按客户端发来的域名（SNI）选对应证书：
+
+```json
+{
+  "name": "default", "httpsPort": 18443,
+  "hosts": ["a.example.com", "b.example.com"],
+  "domainCerts": [
+    { "host": "a.example.com", "source": "ca" },
+    { "host": "b.example.com", "source": "custom" }
+  ]
+}
+```
+
+- `source=ca`：用系统根证书给这个域名单独签一张（SAN 只有它自己）；`source=custom`：
+  上传自有证书/私钥。
+- `domainCerts` 为空（默认）时**完全走老行为**：整站一张证书，`hosts` 全写进它的
+  SAN，不影响任何现存配置。
+- 证书文件存在 `tls/sites/<站点名>/<域名>.crt|key`（私钥 0600），改任一域名证书
+  都会自动重绑 HTTPS 监听，不用重启。
+- IP 直连或客户端不带 SNI 时退回第一张能加载的证书（浏览器可能提示域名不匹配，
+  属正常）。
+- 控制台「JS 应用 → 站点 → HTTPS」卡片勾选「每个域名独立证书」后，逐域名选来源、
+  签发或上传；状态直接显示每个域名证书的到期日。
+- 重建根证书时，只重签 `ca` 来源的域名证书，`custom` 的不动。
 
 老配置里写在 JSON 中的 `dbs` / `defaultDB` 会在启动时自动迁进对应站点的 `db.js`，
 并从 `config.json` 清掉 —— 之后只有 `db.js` 一处生效。

@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"godb/config"
 )
 
 func tlsReq(t *testing.T, s *Server, method, body, remote string) (*httptest.ResponseRecorder, map[string]interface{}) {
@@ -77,6 +79,59 @@ func TestTLSAPI(t *testing.T) {
 		if rec, _ := tlsReq(t, s, http.MethodPost, bad, "127.0.0.1:1"); rec.Code != http.StatusBadRequest {
 			t.Errorf("坏请求 %s 应被拒，实际 %d", bad, rec.Code)
 		}
+	}
+}
+
+// SNI：按域名签发上传后，状态接口能在 domains 里看到各域名的证书。
+func TestTLSDomainAPI(t *testing.T) {
+	s, store, _ := newConfigServer(t)
+	if rec, out := tlsReq(t, s, http.MethodPost, `{"action":"create-ca"}`, "127.0.0.1:1"); rec.Code != 200 || out["ok"] != true {
+		t.Fatal("建根证书失败")
+	}
+	// 给 default 配两个域名证书来源，再存进 store，状态接口才会列 domains
+	c := store.Get()
+	c.Sites[0].HTTPSPort = 18443
+	c.Sites[0].Hosts = []string{"a.example.com", "b.example.com"}
+	c.Sites[0].DomainCerts = []config.DomainCert{
+		{Host: "a.example.com", Source: "ca"},
+		{Host: "b.example.com", Source: "custom"},
+	}
+	if _, err := store.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	// 签发域名 a（ca 来源）
+	if rec, out := tlsReq(t, s, http.MethodPost,
+		`{"action":"issue-domain","site":"default","host":"a.example.com"}`, "127.0.0.1:1"); rec.Code != 200 || out["ok"] != true {
+		t.Fatalf("签发域名失败：%d %s", rec.Code, rec.Body.String())
+	}
+	// 缺 host 要被拒
+	if rec, _ := tlsReq(t, s, http.MethodPost, `{"action":"issue-domain","site":"default"}`, "127.0.0.1:1"); rec.Code != http.StatusBadRequest {
+		t.Errorf("缺 host 应被拒，实际 %d", rec.Code)
+	}
+	// 状态里 domains.default 应能看到 a（已签发 ca）、b（未签发）
+	_, out := tlsReq(t, s, http.MethodGet, "", "127.0.0.1:1")
+	domains, ok := out["domains"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("状态里没有 domains：%v", out)
+	}
+	dm := domains["default"].(map[string]interface{})
+	a := dm["a.example.com"].(map[string]interface{})
+	if a["exists"] != true || a["source"] != "ca" {
+		t.Errorf("域名 a 状态不对：%+v", a)
+	}
+	b := dm["b.example.com"].(map[string]interface{})
+	if b["exists"] != false {
+		t.Errorf("域名 b 不该有证书：%+v", b)
+	}
+	// config 视图里 sniOn 与 domainCerts 都在
+	cfgv := out["config"].([]interface{})[0].(map[string]interface{})
+	if cfgv["sniOn"] != true || len(cfgv["domainCerts"].([]interface{})) != 2 {
+		t.Errorf("config 视图 SNI 字段不对：%+v", cfgv)
+	}
+	// 删除域名证书
+	if rec, out := tlsReq(t, s, http.MethodPost,
+		`{"action":"delete-domain","site":"default","host":"a.example.com"}`, "127.0.0.1:1"); rec.Code != 200 || out["ok"] != true {
+		t.Fatalf("删除域名证书失败：%d %s", rec.Code, rec.Body.String())
 	}
 }
 

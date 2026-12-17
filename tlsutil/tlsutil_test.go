@@ -171,3 +171,70 @@ func TestFilePaths(t *testing.T) {
 		t.Fatalf("路径不对：%s / %s", a, b)
 	}
 }
+
+func TestDomainCerts(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := CreateCA(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	// 同一站点两个域名各自一张证书，互不覆盖，SAN 各只有自己。
+	for _, host := range []string{"a.example.com", "b.example.com"} {
+		if err := IssueDomain(dir, "default", host); err != nil {
+			t.Fatalf("签发域名 %s: %v", host, err)
+		}
+	}
+	a, _, _ := DomainPaths(dir, "default", "a.example.com")
+	b, _, _ := DomainPaths(dir, "default", "b.example.com")
+	if a == b {
+		t.Fatal("两个域名的证书路径不能相同")
+	}
+	caPEM, _ := os.ReadFile(a)
+	cbPEM, _ := os.ReadFile(b)
+	if string(caPEM) == string(cbPEM) {
+		t.Fatal("两个域名不该共用同一张证书")
+	}
+	// SAN 精确匹配各自域名
+	for _, tc := range []struct{ path, host string }{{a, "a.example.com"}, {b, "b.example.com"}} {
+		block, _ := pem.Decode(mustRead(t, tc.path))
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cert.DNSNames) != 1 || cert.DNSNames[0] != tc.host {
+			t.Errorf("%s 的 SAN 应只有 %s，实际 %v", tc.host, tc.host, cert.DNSNames)
+		}
+	}
+	// 状态识别来源为 ca、加载成功、删除干净。
+	if st := DomainStatus(dir, "default", "a.example.com"); !st.Exists || st.Source != "ca" {
+		t.Fatalf("域名证书状态不对：%+v", st)
+	}
+	if _, err := LoadDomain(dir, "default", "b.example.com"); err != nil {
+		t.Fatalf("加载域名证书: %v", err)
+	}
+	if err := DeleteDomain(dir, "default", "a.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if DomainStatus(dir, "default", "a.example.com").Exists {
+		t.Fatal("删除后不该还有该域名的证书")
+	}
+	if !DomainStatus(dir, "default", "b.example.com").Exists {
+		t.Fatal("删一个域名不该影响另一个")
+	}
+	// IPv6 的冒号不能做文件名，但域名仍合法
+	if _, _, err := DomainPaths(dir, "default", "::1"); err != nil {
+		t.Fatalf("IPv6 域名应允许：%v", err)
+	}
+	// 路径分隔符必须挡住
+	if _, _, err := DomainPaths(dir, "default", "evil/../x"); err == nil {
+		t.Fatal("域名含路径分隔符必须拒绝")
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

@@ -30,6 +30,13 @@ type Site struct {
 	// Hosts 是签发给本站点证书的 SAN（域名或 IP）。留空时用 localhost + 回环地址，
 	// 给局域网 / 公网访问的话必须在这里写上实际域名或 IP，否则浏览器会报证书不匹配。
 	Hosts []string `json:"hosts,omitempty"`
+	// DomainCerts 启用 SNI：给同一站点的不同域名各自指定一张证书。
+	//   - 空（默认）—— 老行为：整站一张证书，hosts 全写进它的 SAN（兼容老配置）。
+	//   - 非空      —— 每个域名一张独立证书，TLS 握手按 SNI 的 ServerName 选；
+	//                 每项的 Host 必须在 Hosts 里，Source 决定 ca 签发还是 custom 上传。
+	// 一个站点可以绑多个域名，而不同域名可能来自不同 CA（如一个自有证书、一个自签），
+	// 一张证书装不下不同来源/不同信任链，所以按域名拆开。
+	DomainCerts []DomainCert `json:"domainCerts,omitempty"`
 	// ForceHTTPS 打开后，这个站点的 HTTP 端口会把 GET/HEAD 301 到 HTTPS 端口，
 	// 并让 HTTPS 响应带 HSTS 头。**默认关**，原因有两个：
 	//   - 本地开发常直接用 127.0.0.1:8080，一跳就变成自签证书页面，反而麻烦；
@@ -47,6 +54,12 @@ type Site struct {
 	DBs []string `json:"dbs,omitempty"`
 	// DefaultDB 同上，迁移后恒为空。
 	DefaultDB string `json:"defaultDB,omitempty"`
+}
+
+// DomainCert 是 SNI 模式下某一个域名的证书来源。
+type DomainCert struct {
+	Host   string `json:"host"`   // 域名或 IP，必须在站点的 Hosts 里
+	Source string `json:"source"` // "ca"（系统根证书签发）| "custom"（自有证书上传）
 }
 
 // siteNameRe 和库名同一套规则：小写字母/数字/下划线，首字符不能是数字。
@@ -83,6 +96,10 @@ func (s Site) ForceHTTPSOn() bool { return s.ForceHTTPS && s.OnHTTPS() }
 
 // UseCA 报告证书是否由系统根 CA 签发（空值按 CA 处理）。
 func (s Site) UseCA() bool { return s.CertSource == "" || s.CertSource == "ca" }
+
+// SNIOn 报告这个站点是否启用"每域名一张证书"（TLS 按 ServerName 选证书）。
+// 空 DomainCerts = 老行为：整站一张证书。
+func (s Site) SNIOn() bool { return len(s.DomainCerts) > 0 }
 
 // Root 返回这个站点的内容根目录（脚本 + wwwroot 都在这里面）。
 // 自定义目录只能是数据目录下面的相对路径，校验在 validateSites 里做。
@@ -199,6 +216,7 @@ func (c *Config) normalizeSites() {
 			// 主站点端口上按 Host 头分流的依据（不开 HTTPS 也要能分流）。
 			s.HTTPSPort = 0
 			s.CertSource = ""
+			s.DomainCerts = nil // SNI 证书是纯 HTTPS 字段，跟着一起清
 		}
 		// hosts 去空白、去重、转小写，和 HTTPS 开关无关（分流也要用）。
 		// 签发证书时这份名单当 SAN，Host 分流时当匹配键，两边口径必须一致。
@@ -213,6 +231,29 @@ func (c *Config) normalizeSites() {
 			hosts = append(hosts, h)
 		}
 		s.Hosts = hosts
+		// DomainCerts 同样归一化：小写、去重、source 空按 ca。
+		// host 不在 Hosts 里的条目丢弃（它的证书没地方挂，留着是死配置）。
+		if len(s.DomainCerts) > 0 {
+			dcs := make([]DomainCert, 0, len(s.DomainCerts))
+			dcSeen := map[string]bool{}
+			hostSet := map[string]bool{}
+			for _, h := range hosts {
+				hostSet[h] = true
+			}
+			for _, dc := range s.DomainCerts {
+				h := strings.ToLower(strings.TrimSpace(dc.Host))
+				if h == "" || dcSeen[h] || !hostSet[h] {
+					continue
+				}
+				src := strings.ToLower(strings.TrimSpace(dc.Source))
+				if src == "" {
+					src = "ca"
+				}
+				dcSeen[h] = true
+				dcs = append(dcs, DomainCert{Host: h, Source: src})
+			}
+			s.DomainCerts = dcs
+		}
 	}
 	if strings.TrimSpace(c.MainSite) == "" {
 		c.MainSite = DefaultSiteName
@@ -258,6 +299,7 @@ func (c *Config) validateSites() error {
 		byName[s.Name] = true
 
 		// hosts 现在一字段两用（证书 SAN + Host 分流），合法性校验不挂在 HTTPS 开关下。
+		hostSet := map[string]bool{}
 		for _, h := range s.Hosts {
 			if strings.ContainsAny(h, " \t\r\n/\\") {
 				return fmt.Errorf("站点 %s 的域名 %q 不合法（不能含空白或路径分隔符）", s.Name, h)
@@ -266,6 +308,22 @@ func (c *Config) validateSites() error {
 				return fmt.Errorf("域名 %s 同时配在站点 %s 和 %s 上：一个 Host 只能归一个站点", h, other, s.Name)
 			}
 			byHost[h] = s.Name
+			hostSet[h] = true
+		}
+		// SNI 域名证书：host 必须在本站点的 hosts 里，source 只能是 ca/custom。
+		domainSeen := map[string]bool{}
+		for _, dc := range s.DomainCerts {
+			if !hostSet[dc.Host] {
+				return fmt.Errorf("站点 %s 的域名证书 %q 不在它的域名列表里", s.Name, dc.Host)
+			}
+			if domainSeen[dc.Host] {
+				return fmt.Errorf("站点 %s 的域名 %q 配了多张证书", s.Name, dc.Host)
+			}
+			domainSeen[dc.Host] = true
+			if dc.Source != "ca" && dc.Source != "custom" {
+				return fmt.Errorf("站点 %s 的域名 %s 证书来源只能是 ca 或 custom，当前是 %q",
+					s.Name, dc.Host, dc.Source)
+			}
 		}
 
 		if err := checkSiteDir(s.Dir); err != nil {

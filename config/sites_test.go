@@ -91,3 +91,61 @@ func TestSiteAllowsDB(t *testing.T) {
 		t.Errorf("名单匹配不对：%+v", one)
 	}
 }
+
+// SNI：归一化清洗 + 校验。
+func TestDomainCertsNormalizeValidate(t *testing.T) {
+	c := Default()
+	c.Sites = []Site{{
+		Name: "default", Port: 18001, HTTPSPort: 18443,
+		Hosts: []string{"A.Example.com", "b.example.com", " a.example.com "},
+		DomainCerts: []DomainCert{
+			{Host: "A.EXAMPLE.COM", Source: ""},
+			{Host: "b.example.com", Source: "custom"},
+			{Host: "not-in-hosts.example.com", Source: "ca"}, // 不在 hosts：应丢弃
+		},
+	}}
+	c.MainSite = "console"
+	c.Sites = append(c.Sites, Site{Name: "console", Port: c.Network.HTTPPort})
+	c.Normalize()
+
+	s, _ := c.SiteByName("default")
+	if len(s.DomainCerts) != 2 {
+		t.Fatalf("应保留 2 条域名证书（不在 hosts 的丢掉），得到 %+v", s.DomainCerts)
+	}
+	if s.DomainCerts[0].Host != "a.example.com" || s.DomainCerts[0].Source != "ca" {
+		t.Errorf("第一条归一化不对：%+v", s.DomainCerts[0])
+	}
+	if s.DomainCerts[1].Source != "custom" {
+		t.Errorf("第二条来源不对：%+v", s.DomainCerts[1])
+	}
+	if !s.SNIOn() {
+		t.Error("有域名证书时 SNIOn 应为真")
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("合法 SNI 配置应通过校验：%v", err)
+	}
+
+	// 非法来源要被拦
+	c2 := c
+	c2.Sites = append([]Site(nil), c.Sites...)
+	c2.Sites[0].DomainCerts = []DomainCert{{Host: "a.example.com", Source: "bogus"}}
+	if err := c2.Validate(); err == nil || !strings.Contains(err.Error(), "ca 或 custom") {
+		t.Errorf("非法证书来源应报错：%v", err)
+	}
+	// host 不在 hosts 要被拦（直接构造、不归一化）
+	c3 := c
+	c3.Sites = append([]Site(nil), c.Sites...)
+	c3.Sites[0].DomainCerts = []DomainCert{{Host: "ghost.example.com", Source: "ca"}}
+	if err := c3.Validate(); err == nil || !strings.Contains(err.Error(), "不在它的域名列表") {
+		t.Errorf("域名不在列表应报错：%v", err)
+	}
+	// 关掉 HTTPS 时 DomainCerts 要清空
+	c4 := c
+	c4.Sites = append([]Site(nil), c.Sites...)
+	c4.Sites[0].HTTPSPort = 0
+	c4.Normalize()
+	s4, _ := c4.SiteByName("default")
+	if len(s4.DomainCerts) != 0 {
+		t.Errorf("关 HTTPS 应清掉域名证书：%+v", s4.DomainCerts)
+	}
+}

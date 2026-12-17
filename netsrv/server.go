@@ -54,10 +54,10 @@ type SiteState struct {
 	Running bool   `json:"running"`
 	// HTTPSAddr/HTTPSRunning 是 HTTPS 端口的实际状态（没配就是空串/false）。
 	// 两个 listener 彼此独立：HTTP 端口被占不影响 HTTPS 起来，反过来也一样。
-	HTTPSAddr     string `json:"httpsAddr,omitempty"`
-	HTTPSRunning  bool   `json:"httpsRunning"`
-	HTTPSError    string `json:"httpsError,omitempty"`
-	Error         string `json:"error,omitempty"`
+	HTTPSAddr    string `json:"httpsAddr,omitempty"`
+	HTTPSRunning bool   `json:"httpsRunning"`
+	HTTPSError   string `json:"httpsError,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // siteListener 是一个站点正在跑的那套东西。
@@ -73,10 +73,10 @@ type siteListener struct {
 
 // Manager 持有所有站点的 HTTP listener 与一个 PG listener 的生命周期。
 type Manager struct {
-	cfg      *config.Store
-	db       *db.DB      // 默认库（兜底）
-	dbs      *db.Manager // 多库：PG 连接按 database 参数选库
-	handler  http.Handler
+	cfg     *config.Store
+	db      *db.DB      // 默认库（兜底）
+	dbs     *db.Manager // 多库：PG 连接按 database 参数选库
+	handler http.Handler
 	// handlers 按站点名造 handler；为 nil 时所有站点共用 handler（单站点/测试）。
 	handlers func(site string) http.Handler
 	logf     func(format string, args ...interface{})
@@ -88,9 +88,9 @@ type Manager struct {
 	httpsErrs map[string]string // 站点名 → 最近一次 HTTPS 监听失败原因（HTTP 不受影响）
 	httpAddr  string            // 主站点 HTTP 地址（兼容旧字段与日志）
 	httpsAddr string            // 主站点 HTTPS 地址（同样只给日志/状态用）
-	pgSrv    *pgwire.Server
-	pgLns    []net.Listener
-	pgAddr   string
+	pgSrv     *pgwire.Server
+	pgLns     []net.Listener
+	pgAddr    string
 	// tlsCert 是当前 PG 监听用的证书；nil 表示不加密
 	tlsCert *tls.Certificate
 }
@@ -258,9 +258,24 @@ func (m *Manager) siteSig(s config.Site) string {
 	parts := []string{s.Addr(), s.HTTPSAddr(), s.CertSource}
 	parts = append(parts, s.Hosts...)
 	if s.OnHTTPS() {
-		cert, key, err := tlsutil.SitePaths(m.dataDir(), s.Name)
-		if err == nil {
-			for _, p := range []string{cert, key} {
+		paths := [][2]string{}
+		if s.SNIOn() {
+			// SNI 模式：把每个域名的证书与来源都算进指纹。
+			for _, dc := range s.DomainCerts {
+				parts = append(parts, "dc="+dc.Host+":"+dc.Source)
+				cert, key, err := tlsutil.DomainPaths(m.dataDir(), s.Name, dc.Host)
+				if err == nil {
+					paths = append(paths, [2]string{cert, key})
+				}
+			}
+		} else {
+			cert, key, err := tlsutil.SitePaths(m.dataDir(), s.Name)
+			if err == nil {
+				paths = append(paths, [2]string{cert, key})
+			}
+		}
+		for _, pair := range paths {
+			for _, p := range pair {
 				if st, err := os.Stat(p); err == nil {
 					parts = append(parts, fmt.Sprintf("%s:%d:%d", p, st.Size(), st.ModTime().UnixNano()))
 				} else {
@@ -278,6 +293,48 @@ func (m *Manager) dataDir() string {
 		return ""
 	}
 	return filepath.Dir(m.cfg.Path())
+}
+
+// buildTLSConfig 为一个站点造 tls.Config。
+//   - 老模式（DomainCerts 空）：整站一张证书，静态 Certificates。
+//   - SNI 模式：每个域名一张，GetCertificate 按 ClientHello 的 ServerName 选；
+//     没配/没匹配到就退回第一张能加载的（IP 直连、curl 不带 SNI 的情况）。
+//     某张域名证书坏了只是那张选不到，不影响其它域名和 HTTP 端口（软失败）。
+func (m *Manager) buildTLSConfig(s config.Site) (*tls.Config, error) {
+	if !s.SNIOn() {
+		cert, err := tlsutil.LoadSite(m.dataDir(), s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}, nil
+	}
+	certs := make(map[string]*tls.Certificate, len(s.DomainCerts))
+	var first *tls.Certificate
+	var loadErrs []string
+	for _, dc := range s.DomainCerts {
+		cert, err := tlsutil.LoadDomain(m.dataDir(), s.Name, dc.Host)
+		if err != nil {
+			loadErrs = append(loadErrs, err.Error())
+			continue
+		}
+		certs[strings.ToLower(dc.Host)] = cert
+		if first == nil {
+			first = cert
+		}
+	}
+	if first == nil {
+		return nil, fmt.Errorf("SNI 证书都不可用：%s", strings.Join(loadErrs, "；"))
+	}
+	fallback := first
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if c, ok := certs[strings.ToLower(strings.TrimSpace(hello.ServerName))]; ok {
+				return c, nil
+			}
+			return fallback, nil
+		},
+	}, nil
 }
 
 // startSiteLocked 起一个站点的 HTTP（+可选 HTTPS）监听。调用方需持有 m.mu。
@@ -302,7 +359,7 @@ func (m *Manager) startSiteLocked(name string, s config.Site, sig string) (error
 
 	var httpsErr error
 	if s.OnHTTPS() {
-		cert, err := tlsutil.LoadSite(m.dataDir(), s.Name)
+		cfg, err := m.buildTLSConfig(s)
 		if err != nil {
 			httpsErr = err
 		} else {
@@ -310,7 +367,6 @@ func (m *Manager) startSiteLocked(name string, s config.Site, sig string) (error
 			if err != nil {
 				httpsErr = fmt.Errorf("HTTPS 端口 %s 无法监听：%w", s.HTTPSAddr(), err)
 			} else {
-				cfg := &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}
 				for i, ln := range httpsLns {
 					httpsLns[i] = tls.NewListener(ln, cfg)
 				}

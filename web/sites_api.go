@@ -37,6 +37,8 @@ type siteView struct {
 	// CertSource / Hosts 决定这张证书从哪来、覆盖哪些域名。
 	CertSource string   `json:"certSource,omitempty"`
 	Hosts      []string `json:"hosts,omitempty"`
+	// DomainCerts 是 SNI 模式下的「域名 → 证书来源」清单（空 = 整站一张证书的老模式）。
+	DomainCerts []config.DomainCert `json:"domainCerts,omitempty"`
 	// ForceHTTPS 是「HTTP 端口 301 到 HTTPS」的开关（默认关）。
 	ForceHTTPS   bool     `json:"forceHttps,omitempty"`
 	HTTPSRunning bool     `json:"httpsRunning"`
@@ -388,6 +390,16 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			// SNI 每域名证书：domainCerts 是 JSON 数组 [{host,source},...]。
+			// 显式传了就整体替换（传 [] = 关掉 SNI 回到整站一张）。
+			if r.URL.Query().Has("domainCerts") {
+				var dcs []config.DomainCert
+				if err := json.Unmarshal([]byte(r.URL.Query().Get("domainCerts")), &dcs); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "domainCerts 不是合法的 JSON 数组"})
+					return
+				}
+				st.DomainCerts = dcs
+			}
 			// 强制 HTTPS：HTTP 端口 301 到 HTTPS 端口。默认关，只有显式传 1 才开；
 			// 没开 HTTPS 端口时它不起作用（config.Site.ForceHTTPSOn 会再判一次）。
 			if r.URL.Query().Has("forceHttps") {
@@ -675,25 +687,26 @@ func (s *Server) writeSiteList(w http.ResponseWriter) {
 		calls, errsCnt := jsStat.siteCounts(site.Name)
 		dbs, defDB := s.siteDBView(site)
 		v := siteView{
-			Name:       site.Name,
-			Dir:        site.Dir,
-			Root:       site.Root(s.dataRoot()),
-			Scripts:    s.countSiteScripts(site.Name),
-			Calls:      calls,
-			Errors:     errsCnt,
-			Addr:       site.Addr(),
-			Port:       site.Port,
-			HTTPSAddr:  site.HTTPSAddr(),
-			HTTPSPort:  site.HTTPSPort,
-			CertSource: site.CertSource,
-			Hosts:      site.Hosts,
-			ForceHTTPS: site.ForceHTTPS,
-			AllowDBs:   dbs,
-			DefaultDB:  defDB,
-			Remote:     site.Remote,
-			Enabled:    site.EnabledOn(),
-			Main:       strings.EqualFold(site.Name, conf.MainSite),
-			Error:      errs[key],
+			Name:        site.Name,
+			Dir:         site.Dir,
+			Root:        site.Root(s.dataRoot()),
+			Scripts:     s.countSiteScripts(site.Name),
+			Calls:       calls,
+			Errors:      errsCnt,
+			Addr:        site.Addr(),
+			Port:        site.Port,
+			HTTPSAddr:   site.HTTPSAddr(),
+			HTTPSPort:   site.HTTPSPort,
+			CertSource:  site.CertSource,
+			Hosts:       site.Hosts,
+			DomainCerts: site.DomainCerts,
+			ForceHTTPS:  site.ForceHTTPS,
+			AllowDBs:    dbs,
+			DefaultDB:   defDB,
+			Remote:      site.Remote,
+			Enabled:     site.EnabledOn(),
+			Main:        strings.EqualFold(site.Name, conf.MainSite),
+			Error:       errs[key],
 		}
 		v.HTTPSRunning = httpsRunning[key]
 		v.HTTPSError = httpsErr[key]

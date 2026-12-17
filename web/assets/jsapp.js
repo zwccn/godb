@@ -1304,6 +1304,25 @@ function renderSiteHome(body, d) {
   httpsFields.appendChild(fPort); httpsFields.appendChild(fSrc); httpsFields.appendChild(fHost);
   cHttps.appendChild(httpsFields);
 
+  /* SNI：一个站点绑多个域名时，每个域名可以各自一张证书（ca 签发 / custom 上传）。
+     sniCfg 是「域名 → 来源」的可编辑副本，保存域名时序列化进 domainCerts。 */
+  const sniCfg = {};
+  for (const dc of (cur.domainCerts || [])) sniCfg[dc.host] = dc.source || 'ca';
+  const sniOn = el('div', 'jsa-field-row');
+  const sniLab = el('label', 'jsa-check');
+  const sniIn = document.createElement('input');
+  sniIn.type = 'checkbox';
+  sniIn.checked = (cur.domainCerts || []).length > 0;
+  sniIn.addEventListener('change', () => renderSNIRows());
+  sniLab.appendChild(sniIn);
+  sniLab.appendChild(el('span', '', '每个域名独立证书（SNI）'));
+  sniOn.appendChild(sniLab);
+  cHttps.appendChild(sniOn);
+  cHttps.appendChild(el('div', 'jsa-field-note',
+    '关闭时整站共用一张证书（上面的证书来源/域名即它的 SAN）。打开后，下面每个域名各自选来源、单独签发或上传。'));
+  const sniList = el('div', 'jsa-sni-list');
+  cHttps.appendChild(sniList);
+
   /* 强制 HTTPS：默认关。打开后 HTTP 端口上的 GET/HEAD 会 301 到 HTTPS 端口，
      带 body 的请求不动（301 会把方法和 body 吃掉）。
      没开 HTTPS 端口时它不生效 —— 后端会再判一次，这里直接禁用，免得留个假开关。 */
@@ -1338,12 +1357,22 @@ function renderSiteHome(body, d) {
   saveHttps.addEventListener('click', async () => {
     const p = parseInt(hpIn.value, 10);
     if (isNaN(p) || p < 0 || p > 65535) { toast('HTTPS 端口要在 0~65535 之间', true); return; }
+    const hosts = hostIn.value.replace(/[，、]/g, ',').split(',').map(x => x.trim()).filter(Boolean);
+    // 把界面上每行的来源写回 sniCfg，再序列化成 domainCerts。
+    sniList.querySelectorAll('[data-sni-host]').forEach(row => {
+      const sel = row.querySelector('select');
+      if (sel) sniCfg[row.getAttribute('data-sni-host')] = sel.value;
+    });
+    const domainCerts = sniIn.checked
+      ? hosts.map(h => ({ host: h, source: sniCfg[h] || 'ca' }))
+      : [];
     saveHttps.disabled = true;
     try {
       const res = await fetch('/api/sites?action=set&name=' + encodeURIComponent(cur.name)
         + '&httpsPort=' + p + '&certSource=' + encodeURIComponent(srcIn.value)
         + '&forceHttps=' + (fIn.checked && p > 0 ? '1' : '0')
-        + '&hosts=' + encodeURIComponent(hostIn.value.replace(/[，、]/g, ',')));
+        + '&hosts=' + encodeURIComponent(hosts.join(','))
+        + '&domainCerts=' + encodeURIComponent(JSON.stringify(domainCerts)));
       const dd = await res.json().catch(() => ({}));
       if (dd.error) { toast(dd.error, true); saveHttps.disabled = false; return; }
       toast('域名与 HTTPS 设置已保存' + (p ? '（HTTPS 端口 ' + p + '）' : '（HTTPS 关闭）'));
@@ -1353,6 +1382,10 @@ function renderSiteHome(body, d) {
   const issueBtn = el('button', 'btn btn-sm', '签发 / 更新证书');
   issueBtn.type = 'button';
   issueBtn.addEventListener('click', async () => {
+    if (sniIn.checked) {
+      toast('SNI 已开启：请用下面每个域名行里的「签发」按钮', true);
+      return;
+    }
     issueBtn.disabled = true;
     try {
       const res = await fetch('/api/tls', {
@@ -1370,8 +1403,9 @@ function renderSiteHome(body, d) {
   httpsOps.appendChild(saveHttps); httpsOps.appendChild(issueBtn);
   cHttps.appendChild(httpsOps);
 
-  // 自有证书：两个 textarea 贴 PEM，走 upload（私钥不回显，别指望这里能读回来）
-  if ((cur.certSource || 'ca') === 'custom') {
+  // 自有证书：两个 textarea 贴 PEM，走 upload（私钥不回显，别指望这里能读回来）。
+  // SNI 模式下改用每个域名行里的上传，不显示整站上传区。
+  if (!sniIn.checked && (cur.certSource || 'ca') === 'custom') {
     const upCert = document.createElement('textarea');
     upCert.className = 'set-textarea'; upCert.rows = 3; upCert.placeholder = '-----BEGIN CERTIFICATE-----';
     const upKey = document.createElement('textarea');
@@ -1398,6 +1432,95 @@ function renderSiteHome(body, d) {
     });
     const upOps = el('div', 'jsa-acc-actions'); upOps.appendChild(upBtn); cHttps.appendChild(upOps);
   }
+
+  // SNI 每行：域名 + 来源 + 证书状态 + 签发/上传按钮。行按已保存的域名生成；
+  // 状态从 /api/tls 读（证书是材料、不在 /api/sites 里）。
+  const renderSNIRows = () => {
+    sniList.innerHTML = '';
+    if (!sniIn.checked) {
+      sniList.appendChild(el('div', 'jsa-field-note', '（SNI 关闭）'));
+      return;
+    }
+    const hosts = (cur.domainCerts && cur.domainCerts.length)
+      ? cur.domainCerts.map(d => d.host)
+      : (cur.hosts || []);
+    if (!hosts.length) {
+      sniList.appendChild(el('div', 'jsa-field-note', '（先在上面填域名并保存，再为每个域名配证书）'));
+      return;
+    }
+    for (const host of hosts) {
+      const row = el('div', 'jsa-sni-row');
+      row.setAttribute('data-sni-host', host);
+      row.appendChild(el('span', 'jsa-sni-host', host));
+      const sel = document.createElement('select');
+      sel.className = 'jsa-add-in';
+      for (const [v, t] of [['ca', '根 CA 签发'], ['custom', '自有证书']]) {
+        const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o);
+      }
+      sel.value = sniCfg[host] || 'ca';
+      row.appendChild(sel);
+      const st = el('span', 'jsa-sni-status', '读取中…');
+      row.appendChild(st);
+      const act = el('button', 'btn btn-sm', '签发');
+      act.type = 'button';
+      act.addEventListener('click', async () => {
+        const source = sel.value;
+        act.disabled = true;
+        try {
+          if (source === 'custom') {
+            // 展开该行的 PEM 输入（贴进去，私钥不回显）
+            if (row.querySelector('.jsa-sni-pem')) { row.querySelector('.jsa-sni-pem').remove(); return; }
+            const pem = el('div', 'jsa-sni-pem');
+            const c = document.createElement('textarea'); c.className = 'set-textarea'; c.rows = 3;
+            c.placeholder = '-----BEGIN CERTIFICATE-----';
+            const k = document.createElement('textarea'); k.className = 'set-textarea'; k.rows = 3;
+            k.placeholder = '-----BEGIN PRIVATE KEY-----';
+            const up = el('button', 'btn btn-sm', '上传'); up.type = 'button';
+            up.addEventListener('click', async () => {
+              up.disabled = true;
+              try {
+                const res = await fetch('/api/tls', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'upload-domain', site: cur.name, host, cert: c.value, key: k.value }),
+                });
+                const dd = await res.json().catch(() => ({}));
+                if (dd.error) { toast(dd.error, true); up.disabled = false; return; }
+                toast('域名 ' + host + ' 的自有证书已保存'); await refresh();
+              } catch (e) { toast('上传失败：' + e.message, true); up.disabled = false; }
+            });
+            pem.appendChild(c); pem.appendChild(k); pem.appendChild(up);
+            row.parentNode.insertBefore(pem, row.nextSibling);
+            act.disabled = false;
+            return;
+          }
+          const res = await fetch('/api/tls', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'issue-domain', site: cur.name, host }),
+          });
+          const dd = await res.json().catch(() => ({}));
+          if (dd.error) { toast(dd.error, true); act.disabled = false; return; }
+          toast('域名 ' + host + ' 的证书已签发'); await refresh();
+        } catch (e) { toast('操作失败：' + e.message, true); act.disabled = false; }
+      });
+      row.appendChild(act);
+      sniList.appendChild(row);
+    }
+    // 异步填状态
+    fetch('/api/tls').then(r => r.json()).then(d => {
+      const dom = (d.domains && d.domains[cur.name]) || {};
+      sniList.querySelectorAll('[data-sni-host]').forEach(r => {
+        const h = r.getAttribute('data-sni-host');
+        const info = dom[h] || {};
+        const span = r.querySelector('.jsa-sni-status');
+        if (info.exists) span.textContent = (info.source === 'ca' ? '已签发' : '自有证书') + ' · 至 ' + info.notAfter;
+        else if (info.error) span.textContent = '错误：' + info.error;
+        else span.textContent = '未签发';
+      });
+    }).catch(() => {
+      sniList.querySelectorAll('.jsa-sni-status').forEach(s => { s.textContent = '状态读取失败'; });
+    });
+  };
+  renderSNIRows();
 
   const httpsNote = el('div', 'jsa-note');
   httpsNote.textContent = cur.httpsRunning

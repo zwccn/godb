@@ -4203,11 +4203,14 @@ class CDP {
         const inTree = [...document.querySelectorAll('.jsw-tree .jsw-node')]
           .some(n => n.textContent.indexOf('__uitest.js') >= 0);
         const hasTemplate = !!created && created.indexOf('/app/api/__uitest') >= 0;
+        const tabBeforeDel = jsw.tabs.some(t => t.path === 'api/__uitest.js');
         window.prompt = () => '';
         await jswDelete('api/__uitest.js');
         const gone = ![...document.querySelectorAll('.jsw-tree .jsw-node')]
           .some(n => n.textContent.indexOf('__uitest.js') >= 0);
-        return { inTree: inTree, gone: gone, hasTemplate: hasTemplate };
+        const tabAfterDel = jsw.tabs.some(t => t.path === 'api/__uitest.js');
+        return { inTree: inTree, gone: gone, hasTemplate: hasTemplate,
+          tabBeforeDel: tabBeforeDel, tabAfterDel: tabAfterDel };
       } finally {
         window.prompt = oldPrompt; window.confirm = oldConfirm;
       }
@@ -4215,6 +4218,26 @@ class CDP {
     check('工作区：新建文件后出现在树里，内容带访问路径模板',
       !!crud && crud.inTree && crud.hasTemplate, JSON.stringify(crud));
     check('工作区：删除后从树里消失（文件进了回收站）', !!crud && crud.gone, JSON.stringify(crud));
+    check('工作区：手动删除打开的文件后，对应 tab 自动关闭',
+      !!crud && crud.tabBeforeDel === true && crud.tabAfterDel === false, JSON.stringify(crud));
+
+    /* AI 删除走的也是 jswCloseDeletedTabs（ai.js deleteFile 调它）——
+       直接调这个公共函数验证：开着的文件删掉后标签消失，且是 force（不弹确认）。 */
+    const aiDelTab = await cdp.eval(`(() => {
+      const oldConfirm = window.confirm; let asked = 0;
+      window.confirm = () => { asked++; return true; };
+      try {
+        const before = jsw.tabs.length;
+        window.jswCloseDeletedTabs('db.js');
+        return { before: before, after: jsw.tabs.length,
+          stillOpen: jsw.tabs.some(t => t.path === 'db.js'), asked: asked };
+      } finally { window.confirm = oldConfirm; }
+    })()`);
+    check('工作区：AI 删除路径（jswCloseDeletedTabs）关掉对应 tab 且不弹确认',
+      !!aiDelTab && aiDelTab.before > aiDelTab.after && !aiDelTab.stillOpen && aiDelTab.asked === 0,
+      JSON.stringify(aiDelTab));
+    await cdp.eval(`jswOpen('db.js')`); // 恢复供后续断言
+    await waitFor(cdp, `jsw.tabs.some(t => t.path === 'db.js')`, { label: '恢复 db.js 标签' });
 
     /* 右键菜单：右键是隐藏入口，坏了没人会发现（而且它真的坏过一次 ——
        document 上的全局右键处理把刚弹出的菜单立刻收掉了）。 */

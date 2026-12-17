@@ -3028,6 +3028,21 @@ async function jswRename(path) {
   toast('已改名为 ' + r.path);
 }
 
+/* 删除文件/目录后，把还开着的对应标签关掉——手动删和 AI 删都走这里。
+   不询问：文件已经不在磁盘上，留着标签点开只会读到不存在的文件。
+   目录删除用前缀匹配，把目录里所有开着的标签一起关。
+   复用 jswCloseTab(path, true) 的 force 分支：跳过 dirty 确认、走完整的
+   激活切换 / 渲染 / jswRefreshProblems 收尾，别在两处各写一遍。 */
+function jswCloseDeletedTabs(path) {
+  const p = String(path || '').replace(/\/+$/, '');
+  if (!p) return;
+  for (const t of jsw.tabs.slice()) {
+    if (t.path === p || t.path.startsWith(p + '/')) {
+      jswCloseTab(t.path, true);
+    }
+  }
+}
+
 async function jswDelete(path) {
   const isDir = jsw.dirs.indexOf(path) >= 0;
   const hint = isDir
@@ -3037,19 +3052,7 @@ async function jswDelete(path) {
   const r = await jswFileOp('delete', { path: path });
   if (!r) return;
 
-  // 被删的东西如果开着，把相关标签一起关掉（不询问：文件已经不在磁盘上了）
-  for (const t of jsw.tabs.slice()) {
-    if (t.path === path || t.path.startsWith(path + '/')) {
-      const idx = jsw.tabs.indexOf(t);
-      clearTimeout(t.timer);
-      if (t.pane) t.pane.remove();
-      jsw.tabs.splice(idx, 1);
-      if (jsw.active === t.path) {
-        jsw.active = '';
-        jsfileCM = null;
-      }
-    }
-  }
+  jswCloseDeletedTabs(path); // 被删的东西如果开着，标签直接关（不询问）
   await jswRefresh(false);
   jswRenderTree();
   jswRenderTabs();
@@ -3250,6 +3253,7 @@ window.jswOpen = jswOpen;
 window.jswNewFile = jswNewFile;
 window.jswNewDir = jswNewDir;
 window.jswDelete = jswDelete;
+window.jswCloseDeletedTabs = jswCloseDeletedTabs;
 window.jswRename = jswRename;
 window.jswSave = jswSave;
 window.jswRun = jswRun;

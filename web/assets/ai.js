@@ -1788,6 +1788,10 @@
   async function deleteFile(path, signal) {
     const d = await api(jurl('/api/jsapp/delete'), { path: path }, signal);
     if (d && d.error) throw new Error(d.error);
+    // 文件已经删了，开着的相关标签直接关掉（不询问）。手动删除也走同一个函数。
+    try {
+      if (typeof window.jswCloseDeletedTabs === 'function') window.jswCloseDeletedTabs(path);
+    } catch (e) {}
     return d;
   }
 

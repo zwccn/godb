@@ -8059,6 +8059,24 @@ html[data-theme="sky"], html[data-theme="taro"], html[data-theme="mint"] {
 }
 .jsw-tab-x:hover { background: var(--hint-active-bg); color: var(--text); }
 .jsw-tab-empty { padding: 6px 12px; font-size: calc(11px * var(--fs)); color: var(--text-3); }
+/* tab 栏尾部「关闭」按钮：弹出关闭其他 / 关闭全部。贴右，不随标签滚动挤掉。 */
+.jsw-tabs-close {
+  margin-left: auto;
+  flex: 0 0 auto;
+  align-self: center;
+  appearance: none;
+  border: 1px solid var(--border-soft);
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: calc(11px * var(--fs));
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.jsw-tabs-close:hover:not(:disabled) { background: var(--hint-active-bg); color: var(--text); }
+.jsw-tabs-close:disabled { opacity: .5; cursor: default; }
 
 .jsw-editors { flex: 1 1 auto; min-height: 0; position: relative; background: var(--bg); }
 .jsw-ed { position: absolute; inset: 0; display: none; }

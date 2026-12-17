@@ -4143,6 +4143,54 @@ class CDP {
     check('工作区：切回第一个标签，内容还是原来那份（不是重新拉一遍）',
       !!backText && backText === origText, (backText || '').slice(0, 40));
 
+    /* tab 关闭：栏尾「关闭」按钮 + 右键菜单（关闭/关闭其他/关闭全部）。
+       用 CDP 直接读菜单项与调批量函数，避免真实 confirm 在无头浏览器里挂住。 */
+    const tabClose = await cdp.eval(`(() => {
+      const btn = document.querySelector('.jsw-tabs-close');
+      const tab = document.querySelector('.jsw-tab');
+      const menu = jswTabMenuItems('index.js').map(m => m.label || ('sep'));
+      const ctxBound = !!(tab && tab.__ctxReady !== false); // 结构存在即可，下面用真实右键验证
+      return {
+        hasBtn: !!btn, btnTitle: (btn && btn.title) || '',
+        hasX: !!document.querySelector('.jsw-tab-x'),
+        menu: menu, tabCount: jsw.tabs.length,
+      };
+    })()`);
+    check('工作区：tab 栏有「关闭」按钮，每个标签仍有 ×',
+      tabClose.hasBtn && tabClose.hasX && /关闭其他/.test(tabClose.btnTitle), JSON.stringify(tabClose));
+    check('工作区：关闭菜单含 关闭/关闭其他/关闭全部 三项',
+      tabClose.menu.indexOf('关闭') >= 0 && tabClose.menu.indexOf('关闭其他') >= 0
+        && tabClose.menu.indexOf('关闭全部') >= 0, JSON.stringify(tabClose.menu));
+
+    // 真实右键 tab：应弹出含三项的菜单（showCtxMenu 走 app.js 全局）
+    const tabCtx = await cdp.eval(`(() => {
+      const tab = document.querySelector('.jsw-tab');
+      if (!tab) return { ok: false };
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }));
+      const m = document.getElementById('ctxMenu') || document.querySelector('.ctx-menu');
+      const labels = m ? [...m.querySelectorAll('.ctx-item')].map(b => b.textContent.replace(/Ctrl\+W/,'').trim()) : [];
+      return { ok: !!m && !m.classList.contains('hidden'), labels: labels };
+    })()`);
+    check('工作区：在 tab 上右键弹出关闭菜单',
+      !!tabCtx.ok && tabCtx.labels.some(s => /关闭其他/.test(s)) && tabCtx.labels.some(s => /关闭全部/.test(s)),
+      JSON.stringify(tabCtx));
+    await cdp.eval(`typeof hideCtxMenu==='function' && hideCtxMenu()`);
+
+    // 批量关闭「其他」：关掉 db.js，保留 index.js
+    const closed = await cdp.eval(`(() => {
+      const oldConfirm = window.confirm; window.confirm = () => true;
+      try {
+        jswCloseTabs('index.js');
+        return { count: jsw.tabs.length, active: jsw.active, paths: jsw.tabs.map(t => t.path) };
+      } finally { window.confirm = oldConfirm; }
+    })()`);
+    check('工作区：关闭其他后只剩保留的那个标签',
+      closed.count === 1 && closed.paths.indexOf('index.js') >= 0, JSON.stringify(closed));
+
+    // 恢复第二个标签供后续断言使用
+    await cdp.eval(`jswOpen('db.js')`);
+    await waitFor(cdp, `jsw.tabs.length === 2`, { label: '恢复第二标签' });
+
     /* 新建 + 删除：prompt/confirm 在 CDP 里会卡住整个页面，先换成自动应答。
        删除必须进回收站、且从清单里消失 —— 这条比"能新建"更重要。 */
     const crud = await cdp.eval(`(async () => {

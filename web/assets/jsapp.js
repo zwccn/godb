@@ -1917,6 +1917,13 @@ function jswRenderTabs() {
     });
     tab.appendChild(x);
     tab.addEventListener('click', () => jswActivate(t.path));
+    // 右键 tab：关闭当前 / 关闭其他 / 关闭全部（批量确认合并成一次）
+    tab.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (jsw.active !== t.path) jswActivate(t.path);
+      showCtxMenu(ev.clientX, ev.clientY, jswTabMenuItems(t.path));
+    });
     tab.title = t.isResult
       ? (viewTab ? '界面预览（静态网页真实页面，关闭即丢弃）' : '运行结果（关闭即丢弃，不改变脚本）')
       : t.path;
@@ -1925,6 +1932,28 @@ function jswRenderTabs() {
   if (!jsw.tabs.length) {
     box.appendChild(el('div', 'jsw-tab-empty', '没有打开的文件'));
   }
+  // 栏尾按钮：一键「关闭其他 / 关闭全部」，不必逐个点 ×
+  const closeBtn = el('button', 'jsw-tabs-close', '关闭');
+  closeBtn.type = 'button';
+  closeBtn.title = '关闭其他标签 / 关闭全部（也可在标签上右键）';
+  closeBtn.disabled = jsw.tabs.length === 0;
+  closeBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const r = closeBtn.getBoundingClientRect();
+    showCtxMenu(r.left, r.bottom + 2, jswTabMenuItems(jsw.active));
+  });
+  box.appendChild(closeBtn);
+}
+
+// tab 右键 / 栏尾按钮共用的菜单项
+function jswTabMenuItems(path) {
+  const others = jsw.tabs.length > 1;
+  return [
+    { label: '关闭', hint: 'Ctrl+W', run: () => jswCloseTab(path) },
+    { label: '关闭其他', disabled: !others, run: () => jswCloseTabs(path) },
+    { sep: true },
+    { label: '关闭全部', danger: true, disabled: jsw.tabs.length === 0, run: () => jswCloseTabs(null) },
+  ];
 }
 
 function jswRenderEditorEmpty() {
@@ -2123,11 +2152,11 @@ function jswActivate(path) {
   if (tab.canEdit && tab.cm) tab.cm.focus();
 }
 
-function jswCloseTab(path) {
+function jswCloseTab(path, force) {
   const idx = jsw.tabs.findIndex((t) => t.path === path);
   if (idx < 0) return;
   const tab = jsw.tabs[idx];
-  if (tab.dirty && !confirm('「' + path + '」还有未保存的改动，确定关闭？')) return;
+  if (tab.dirty && !force && !confirm('「' + path + '」还有未保存的改动，确定关闭？')) return;
   clearTimeout(tab.timer);
   if (tab.pane) tab.pane.remove();
   jsw.tabs.splice(idx, 1);
@@ -2147,6 +2176,18 @@ function jswCloseTab(path) {
     jswRenderTree();
   }
   jswRefreshProblems();
+}
+
+/* 批量关闭：把多个文件的「未保存」确认合并成一次，别逐个弹窗烦人。
+   keep 为要保留的 path（关闭「其他」时传当前 tab）；不传就是关闭全部。 */
+function jswCloseTabs(keep) {
+  const targets = jsw.tabs.filter(t => t.path !== keep);
+  if (!targets.length) return;
+  const dirty = targets.filter(t => t.dirty);
+  if (dirty.length && !confirm('还有 ' + dirty.length + ' 个文件未保存：\n'
+    + dirty.map(t => t.path).join('\n') + '\n\n确定关闭？')) return;
+  // force：确认已经在上面统一做过，这里不再逐个弹
+  for (const t of targets.slice()) jswCloseTab(t.path, true);
 }
 
 // 标题栏：当前文件 + 大小/时间/未保存

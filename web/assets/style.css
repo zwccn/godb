@@ -9487,8 +9487,45 @@ body[data-nav="off"] .er { left: 0; }
 
 /* 编辑页标题栏：只有一排操作按钮，居中。原来左右分栏（左边标题、右边按钮），
    左边那个「编辑 + 路径」和上面标签页重复，删掉后整条居中更稳。 */
-.jsw-head { justify-content: center; }
+.jsw-head { justify-content: center; position: relative; }
 .jsw-head-actions { gap: 6px; }
+/* 左上只读站点徽标：绝对定位，不挤占按钮条的居中空间。窄屏下按钮多时会重叠，
+   所以窄屏把徽标收成省略号，仍保按钮可读。 */
+.jsw-head-site {
+  position: absolute;
+  left: var(--set-gut, 16px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 30%;
+  min-width: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-1);
+  font-size: calc(11px * var(--fs));
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.jsw-head-site-tag {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: calc(10px * var(--fs));
+}
+.jsw-head-site-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  color: var(--accent);
+}
+@media (max-width: 860px) {
+  .jsw-head-site { padding: 2px 6px; }
+  .jsw-head-site-tag { display: none; }
+}
 
 /* 工作区顶部工具栏：纯图标按钮，统一 28×28 点击区（对齐 AI 面板 jsw-ai-tool） */
 .jsw-head-tool {

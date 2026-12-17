@@ -1754,6 +1754,33 @@ function jsaApi(u, body, signal) {
   return api(jsaUrl(u), body, signal);
 }
 
+// 编辑页左上的只读「当前站点」徽标。要回答的是「我在改哪个站点的脚本」：
+// 代管站点（jswSite 非空）直接用它的名字；本站按当前端口从站点表反查。
+// 地址一起显示，避免主站代管时 default 端口却改着别的站点还看不出来。
+function jswUpdateSiteBadge() {
+  const nameEl = document.getElementById('jswHeadSiteName');
+  const boxEl = document.getElementById('jswHeadSite');
+  if (!nameEl || !boxEl) return;
+  let site = null;
+  if (jswSite) {
+    site = jsaSites.find(x => x.name === jswSite);
+  } else {
+    const port = String(location.port || (location.protocol === 'https:' ? '443' : '80'));
+    site = jsaSites.find(x => String(x.port) === port);
+  }
+  // 控制台站点（main）被 jsaVisibleSites 过滤，端口反查不到它；
+  // 退回从脚本目录 web/<站点>/ 的末段取真实站点名，绝不笼统显示「本站」。
+  let dirName = '';
+  if (jsw.host) {
+    const m = String(jsw.host).replace(/\\/g, '/').replace(/\/+$/, '').split('/');
+    dirName = m[m.length - 1] || '';
+  }
+  const name = (site && site.name) || jswSite || dirName || '本站';
+  const addr = (site && site.addr) || '';
+  nameEl.textContent = name;
+  boxEl.title = '当前内容管理：' + name + (addr ? '（' + addr + '）' : '');
+}
+
 // openWorkspace 是「进编辑页」的统一入口：可选带一个要打开的文件。
 //
 // 原来这里先弹一句「进入工作区」确认。入口收敛成站点主页的「内容」卡之后，
@@ -1763,6 +1790,7 @@ function jsaApi(u, body, signal) {
 async function openWorkspace(path, site) {
   // site 为空 = 当前端口那个站点；带名字 = 由主站点代管别的站点
   jswSite = site || '';
+  jswUpdateSiteBadge();
   toggleMonitor(false);
   if (!settingsPanel.classList.contains('hidden')) closeSettings(true);
   jsappPanel.classList.add('hidden');
@@ -1770,6 +1798,9 @@ async function openWorkspace(path, site) {
   syncTopNav();
 
   await jswRefresh(false);
+  // refresh 后 jsw.host 才是本次站点的 webRoot：控制台站点端口反查不到，
+  // 靠它把徽标兜底成真实站点名（如 console）。
+  jswUpdateSiteBadge();
   if (path) {
     await jswOpen(path);
   } else if (jsw.active) {

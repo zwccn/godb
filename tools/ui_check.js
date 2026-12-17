@@ -3766,6 +3766,23 @@ class CDP {
       gate ? '仍然弹了：' + gate.title : '无确认框，直接进');
     await waitFor(cdp, `!document.getElementById('jsfilePanel').classList.contains('hidden')
       && !!jsfileCM && jsfileCM.getValue().length > 0`, { label: '打开 index.js' });
+    // 编辑页左上的只读「当前站点」徽标：本站按端口反查、代管站点按 jswSite 名字，
+    // 两种都要显示具体站点名（进内容管理后不能看不出在改哪个站点）。
+    const siteBadge = await cdp.eval(`(() => {
+      const n = document.getElementById('jswHeadSiteName');
+      const b = document.getElementById('jswHeadSite');
+      if (!n || !b) return null;
+      const cur = { name: n.textContent.trim(), title: b.title || '' };
+      const old = jswSite;
+      let managed = '';
+      try { jswSite = 'test'; jswUpdateSiteBadge(); managed = n.textContent.trim(); }
+      finally { jswSite = old; jswUpdateSiteBadge(); }
+      return { name: cur.name, title: cur.title, managed: managed };
+    })()`);
+    check('编辑页左上有只读「当前站点」徽标，本站与代管站点都能显示站点名',
+      !!siteBadge && !!siteBadge.name && siteBadge.name !== '—' && siteBadge.name !== '本站'
+        && /当前内容管理/.test(siteBadge.title) && siteBadge.managed === 'test',
+      JSON.stringify(siteBadge));
     await cdp.eval(`(() => { window.__jsOrig = jsfileCM.getValue(); jsfileCM.setValue(''); jsfileCM.focus(); return true; })()`);
     await sleep(120);
 

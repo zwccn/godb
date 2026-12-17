@@ -1077,9 +1077,13 @@ try {
 <!-- 编辑页：左边文件列表、右边多标签编辑器、底边问题/输出/试运行。
      从站点主页的「内容」表点进来（点哪个文件就打开哪个），「← 站点」回去。 -->
 <section id="jsfilePanel" class="mon set-page hidden" aria-label="编辑">
-  <!-- 标题栏只留操作按钮，居中排。左边原本还有「编辑 + 当前路径」，
-       但标签页上已经写着文件名，路径对改代码没有帮助。 -->
+  <!-- 标题栏：按钮居中；左上挂一个只读的「当前站点」徽标 —— 进内容管理后
+       标签页只有文件名、看不出在编辑哪个站点，尤其主站代管别的站点时最容易搞混。 -->
   <div class="mon-head jsw-head">
+    <div id="jswHeadSite" class="jsw-head-site" title="当前内容管理所属站点">
+      <span class="jsw-head-site-tag">站点</span>
+      <span id="jswHeadSiteName" class="jsw-head-site-name">—</span>
+    </div>
     <div class="mon-head-actions jsw-head-actions">
       <button id="btnJSFileBack" class="jsw-head-tool" type="button" title="回到站点主页（Esc）" aria-label="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m0 0 6-6m-6 6 6 6"/></svg></button>
       <button id="btnJSFileRun" class="jsw-head-tool jsw-head-run" type="button" title="保存并运行（Ctrl+Enter）" aria-label="运行"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>

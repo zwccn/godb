@@ -68,9 +68,13 @@ type Storage struct {
 type Network struct {
 	HTTPPort   int  `json:"httpPort"`
 	HTTPRemote bool `json:"httpRemote"`
-	PGEnabled  bool `json:"pgEnabled"`
-	PGPort     int  `json:"pgPort"`
-	PGRemote   bool `json:"pgRemote"`
+	// ServerName 是所有 HTTP 站点（控制台 + 各网站）响应头里 Server 的值。
+	// 出厂预填 SmartDev；Normalize 只给「老配置里没这个字段」补默认，
+	// 不会覆盖显式清空 —— 清空（指向空串）就表示不写这个头。
+	ServerName *string `json:"serverName,omitempty"`
+	PGEnabled  bool    `json:"pgEnabled"`
+	PGPort     int     `json:"pgPort"`
+	PGRemote   bool    `json:"pgRemote"`
 
 	// SSLEnabled 打开 PostgreSQL 协议的 TLS。证书留空时用数据目录里
 	// 自签的那张（首次启动自动生成）。
@@ -149,6 +153,18 @@ func (p Performance) MaxConns() int {
 
 // Bool 返回 v 的指针，给「可选布尔」字段用。
 func Bool(v bool) *bool { return &v }
+
+// Str 返回 v 的指针，给「可选字符串」字段用（当前只有 Network.ServerName）。
+func Str(v string) *string { return &v }
+
+// ServerHeader 返回要写进 HTTP Server 响应头的值；空串表示不写这个头。
+// 指针nil（老配置缺字段）由 Normalize 补成 SmartDev，这里只做兜底。
+func (n Network) ServerHeader() string {
+	if n.ServerName == nil {
+		return "SmartDev"
+	}
+	return strings.TrimSpace(*n.ServerName)
+}
 
 // Timeouts 是监控面板底部的四个超时保护。
 //
@@ -354,6 +370,7 @@ func Default() Config {
 		Network: Network{
 			HTTPPort:   8080,
 			HTTPRemote: false,
+			ServerName: Str("SmartDev"),
 			PGEnabled:  true,
 			PGPort:     6432,
 			PGRemote:   false,
@@ -505,6 +522,12 @@ func (c *Config) Normalize() {
 	// 会被 omitempty 跳过，设置页拿不到这个字段，用户看配置文件也看不出
 	// /app/* 到底开没开。显式化之后「文件里写了什么 = 实际在跑什么」。
 	c.normalizeSites()
+	// 老配置文件里没有 serverName（nil）：补成出厂默认 SmartDev，让升级后
+	// 默认值和用户显式写进文件的行为一致。显式清空（指向空串）不覆盖 ——
+	// 那是用户主动选择不写 Server 头。
+	if c.Network.ServerName == nil {
+		c.Network.ServerName = Str("SmartDev")
+	}
 	if c.JS.Enabled == nil {
 		c.JS.Enabled = Bool(true)
 	}
@@ -603,12 +626,12 @@ func (c *Config) Normalize() {
 				Hosts:   append([]string(nil), old.Hosts...), // 复制，别和老切片共底
 				Enabled: Bool(true),
 			}
-			c.Sites[0].Port       = 18001
-			c.Sites[0].HTTPSPort  = 0
+			c.Sites[0].Port = 18001
+			c.Sites[0].HTTPSPort = 0
 			c.Sites[0].CertSource = ""
-			c.Sites[0].Hosts      = nil
-			c.Sites              = append(c.Sites, console)
-			c.MainSite           = ConsoleSiteName
+			c.Sites[0].Hosts = nil
+			c.Sites = append(c.Sites, console)
+			c.MainSite = ConsoleSiteName
 		}
 		c.Version = 5
 	}

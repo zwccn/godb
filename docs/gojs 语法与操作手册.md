@@ -1852,6 +1852,19 @@ URL 与目录的对应关系：
 | `certSource` | `ca`（默认，系统根证书签发）/ `custom`（自有证书） |
 | `forceHttps` | 默认 `false`。`true` 时 `port` 上的 GET/HEAD 会 301 到 `httpsPort`，并让 HTTPS 响应带 HSTS。需要 `httpsPort > 0` 才生效 |
 
+#### 全局 Server 响应头
+
+`config.json` 的 `network.serverName` 是所有 HTTP 站点（控制台 + 各网站，HTTP 与
+HTTPS 都一样）响应头 `Server` 的值，出厂预填 `SmartDev`：
+
+```json
+{ "network": { "serverName": "SmartDev", "httpPort": 18000, "..." : "..." } }
+```
+
+设置页「连接 → 端口 → 服务器名称」可以改，**改完立即生效、不用重启**；留空就
+不发这个头（回到 Go 默认的不暴露状态）。老配置文件里没有这个字段时启动时自动
+补成 `SmartDev`；显式清空（写成 `""`）不会被覆盖。
+
 老配置里写在 JSON 中的 `dbs` / `defaultDB` 会在启动时自动迁进对应站点的 `db.js`，
 并从 `config.json` 清掉 —— 之后只有 `db.js` 一处生效。
 

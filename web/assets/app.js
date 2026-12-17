@@ -7982,6 +7982,11 @@ function renderConnPane(box, d, rt) {
     '密码以 PBKDF2-SHA256 哈希存在配置文件里，接口不会回显；留空表示保持不变。'));
 
   box.appendChild(el('div', 'set-sec', '端口'));
+  const serverName = textInput('setServerName', d.network.serverName || '', 'SmartDev');
+  serverName.maxLength = 128;
+  box.appendChild(setRow('服务器名称', serverName, '所有站点 HTTP 响应头 Server 的值'));
+  box.appendChild(el('div', 'set-hint',
+    '所有站点（控制台与各网站）的响应都会带上这个名称；留空则不发送 Server 头。改完立即生效，不用重启。'));
   box.appendChild(setRow('控制台端口', numInput('setHTTPPort', d.network.httpPort, 1, 65535),
     '当前 ' + (rt.httpAddr || '—')));
   box.appendChild(setRow('PostgreSQL', checkInput('setPGEnabled', d.network.pgEnabled), '启用 PG 协议端口'));
@@ -8629,6 +8634,7 @@ async function saveSettings() {
       bufferPoolPages: val('setPoolPages'),
     },
     network: {
+      serverName: document.getElementById('setServerName').value.trim(),
       httpPort: val('setHTTPPort'),
       httpRemote: document.getElementById('setHTTPRemote').checked,
       pgEnabled: document.getElementById('setPGEnabled').checked,

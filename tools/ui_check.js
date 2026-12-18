@@ -8616,6 +8616,49 @@ class CDP {
         && storeView[1].role === 'assistant' && /已完成/.test(storeView[1].content),
       storeView ? JSON.stringify(storeView) : 'historyForStore 未暴露');
 
+    // P0：query_db 只读闸门要走服务端 parser（前端正则挡不住多语句/EXPLAIN ANALYZE）。
+    const readOnlyGuard = await cdp.eval(`(async () => {
+      const post = (sql, readOnly) => fetch('/api/query', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({sql: sql, readOnly: readOnly})
+      }).then(r => r.json());
+      const evil1 = await post('SELECT 1; DELETE FROM __nope__', true);
+      const evil2 = await post('EXPLAIN ANALYZE DELETE FROM __nope__', true);
+      const good  = await post('SELECT 1 AS n', true);
+      return { evil1: !!evil1.error, evil2: !!evil2.error, good: !good.error };
+    })()`);
+    check('AI query_db 只读闸门：多语句夹带与 EXPLAIN ANALYZE 被服务端拒绝',
+      !!readOnlyGuard && readOnlyGuard.evil1 && readOnlyGuard.evil2 && readOnlyGuard.good,
+      readOnlyGuard ? JSON.stringify(readOnlyGuard) : '无响应');
+
+    // P1：结构化压缩不调模型、保留目标/文件/工具尾部；打转阈值 warn=3 fuse=5。
+    const optCaps = await cdp.eval(`(() => {
+      const ap = window.aiPanel || {};
+      if (typeof ap.compressHistory !== 'function') return null;
+      const long = [];
+      for (let i = 0; i < 160; i++) {  // 160 轮 × ~300 字 > 4 万字符阈值
+        long.push({ role:'user', content:'第'+i+'轮：请做一个七彩进度条页面' });
+        long.push({ role:'assistant', content:'', tool_calls:[
+          {id:'t'+i, function:{name:'write_file', arguments:JSON.stringify({path:'wwwroot/p'+i+'.html', content:'x'})}}
+        ] });
+        long.push({ role:'tool', tool_call_id:'t'+i, content:'已写 wwwroot/p'+i+'.html，'+'y'.repeat(300)+'ERROR: bad end '+i });
+      }
+      const out = ap.compressHistory(long);
+      const head = out[0] && out[0].content || '';
+      return {
+        fused: !!(ap.repeatLimits && ap.repeatLimits.fuse === 5),
+        hasGoal: /用户目标/.test(head) && /七彩进度条/.test(head),
+        hasFiles: /已涉及文件/.test(head) && /p0\.html/.test(head),
+        hasTail: /ERROR: bad end/.test(head),
+        headIsUser: out[0] && out[0].role === 'user',
+        shorter: out.length < long.length,
+      };
+    })()`);
+    check('AI 结构化压缩：保留目标/文件/工具尾部，不调模型摘要',
+      !!optCaps && optCaps.fused && optCaps.hasGoal && optCaps.hasFiles && optCaps.hasTail
+        && optCaps.headIsUser && optCaps.shorter,
+      optCaps ? JSON.stringify(optCaps) : 'compressHistory 未暴露');
+
     // AI 面板不再用系统 confirm：应用内 askConfirm 弹窗可断言、不阻塞 CDP。
     const aiConfirm = await cdp.eval(`(async () => {
       const f = window.askConfirm;

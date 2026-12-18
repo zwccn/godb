@@ -470,11 +470,22 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		SQL string `json:"sql"`
+		SQL      string `json:"sql"`
+		ReadOnly bool   `json:"readOnly"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无法解析请求体"})
 		return
+	}
+	// AI 的 query_db 走 readOnly：前端正则只认开头，挡不住「SELECT 1; DELETE ...」
+	// 与 EXPLAIN ANALYZE（带 ANALYZE 真的执行）。这里用 parser 逐条验语句类型，
+	// 只放行 SELECT / VALUES / EXPLAIN(无 ANALYZE) / SET / SHOW 这类无副作用语句。
+	// 普通 SQL 编辑器不传 readOnly，行为完全不变。
+	if req.ReadOnly {
+		if err := guardReadOnlySQL(req.SQL); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	d := s.currentDB(r)
 	// 一次性会话：请求结束即弃；只有控制台显式开「保持事务」才跨请求复用。

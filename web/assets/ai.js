@@ -47,6 +47,7 @@
   const MAX_FIX_ROUNDS = 3;               // 校验/运行错误回灌上限
   const MAX_HISTORY_MSGS = 24;            // 对话历史上限（条）；超了丢最旧的，防撑爆上下文
   const MAX_TOOL_ROUNDS = 8;              // tools 模式工具调用循环上限（读/写/删可能多轮）
+  const REPEAT_WARN = 3, REPEAT_FUSE = 5; // 相同参数连续调用：3 次提醒、5 次熔断本轮
   // 任务模式步数上限：本机偏好（设置面板可改），默认 100，范围 20–1000。
   // 不要求走满，AI 按复杂度自己停（done）；到顶仍可「重试」续跑。
   const TASK_STEPS_KEY = 'jsw.aiTaskSteps';
@@ -394,14 +395,41 @@
   }
 
   // 把一批旧消息拼成摘要输入
+  // 结构化压缩：不再另调一次模型摘要（那笔钱白花、失败还静默降级成硬裁）。
+  // 直接从老消息里抽取「用户要做什么 / 改了哪些文件 / 工具结果尾部」，拼成一条
+  // user 摘要钉在最近原文前面。确定、零额外请求；细节丢了还能 read_file 找回来。
   function digestOld(oldMsgs) {
-    const lines = oldMsgs.map(m => (m.role === 'user' ? '用户：' : 'AI：') + contentToText(m.content));
-    return '以下是之前的对话片段，请压缩成不超过 400 字的要点，保留：用户要做什么、已生成/修改了哪些文件、还有哪些没解决。只输出要点，不要客套。\n\n'
-      + lines.join('\n\n');
+    const goals = [], files = [], toolTails = [];
+    for (const m of oldMsgs) {
+      const text = contentToText(m.content);
+      if (m.role === 'user' && text) {
+        // 跳过之前压缩插入的摘要消息，别把摘要再摘要（会滚雪球）
+        if (!text.startsWith('【此前对话摘要')) goals.push(text);
+      }
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+        for (const c of m.tool_calls) {
+          const fn = c && c.function;
+          if (!fn) continue;
+          try {
+            const a = JSON.parse(fn.arguments || '{}');
+            if (a.path) files.push(a.path);
+          } catch (e) {}
+        }
+      }
+      if (m.role === 'tool' && text) {
+        // 工具结果只留尾部：报错与结论一般在末尾，正文常是大段源码/JSON
+        toolTails.push(text.slice(-120));
+      }
+    }
+    const L = ['【此前对话摘要】以下是早期对话的结构化要点，原文已省略；需要细节请用 read_file / query_db 重新取。'];
+    if (goals.length) L.push('用户目标：' + goals[0].slice(0, 200));
+    if (files.length) L.push('已涉及文件：' + Array.from(new Set(files)).slice(0, 40).join('、'));
+    if (toolTails.length) L.push('工具结果摘录（各取末尾）：\n' + toolTails.slice(-12).map(t => '- ' + t).join('\n'));
+    return L.join('\n');
   }
 
   // 返回压缩后的历史数组（不直接改 history，便于失败时降级）
-  async function compressHistory(list) {
+  function compressHistory(list) {
     if (histChars(list) <= COMPRESS_CHARS) return list;
     const oldMsgs = list.slice(0, Math.max(0, list.length - KEEP_RECENT));
     const recent = list.slice(Math.max(0, list.length - KEEP_RECENT));
@@ -410,24 +438,10 @@
     // 若它在被摘要的老消息里，摘要后原样钉回最前；若已在 recent 里则不动，别重复插。
     const anchorKept = taskAnchor && recent.indexOf(taskAnchor) < 0 && oldMsgs.indexOf(taskAnchor) >= 0
       ? taskAnchor : null;
-    let summary = '';
-    try {
-      // 非流式、短回复；未配置/失败会抛，走下面的硬裁兜底
-      const r = await api('/api/ai/chat', {
-        system: '你是对话摘要器，只输出紧凑要点。',
-        messages: [{ role: 'user', content: digestOld(oldMsgs) }],
-      });
-      if (r && r.reply && r.reply.trim()) summary = r.reply.trim();
-    } catch (e) { summary = ''; }
-    let merged;
-    if (summary) {
-      lastSummary = (lastSummary ? '（更早的摘要）' + lastSummary + '\n\n' : '') + summary;
-      merged = [{ role: 'user', content: '【此前对话摘要】\n' + lastSummary }].concat(recent);
-    } else {
-      // 摘要失败：退化。别丢上下文太多，就保留最近一半。
-      merged = list.slice(Math.max(0, list.length - Math.ceil(list.length / 2)));
-    }
-    // 摘要后仍超阈值：继续硬裁最近若干条（摘要本身很短，一般不会走到这）
+    const summary = digestOld(oldMsgs);
+    lastSummary = summary;
+    let merged = [{ role: 'user', content: summary }].concat(recent);
+    // 摘要后仍超阈值：继续硬裁最近若干条（摘要本身有上限，一般不会走到这）
     let guard = 0;
     while (histChars(merged) > COMPRESS_CHARS && merged.length > 2 && guard++ < 20) {
       merged = merged.slice(Math.max(0, merged.length - Math.ceil(merged.length * 0.6)));
@@ -1673,11 +1687,15 @@
       if (name === 'query_db') {
         const sql = String(args.sql || '').trim();
         if (!sql) return '错误：缺少 sql';
-        // 只读闸门：只允许 SELECT / WITH 开头的查询，挡住 AI 用这个工具偷偷改库
-        if (!/^(select|with|explain)\b/i.test(sql)) {
-          return '错误：query_db 只允许只读 SELECT（收到：' + sql.slice(0, 60) + '）。写操作请用脚本 + run_http。';
+        // 只读闸门（前端快速提示）：开头必须是查询类语句，且挡住 EXPLAIN ANALYZE
+        // 与多语句夹带。真正的闸门在服务端 readOnly（用 parser 逐条验），这里只
+        // 让 AI 早一点拿到明确反馈，不依赖正则做安全判定。
+        if (!/^(select|with|values|explain|show)\b/i.test(sql)
+          || /;\s*\S/.test(sql)
+          || /^explain\s+analyze\b/i.test(sql)) {
+          return '错误：query_db 只允许单条只读 SELECT（收到：' + sql.slice(0, 60) + '）。写操作请用脚本 + run_http。';
         }
-        const r = await api(jurl('/api/query'), { sql: sql }, signal);
+        const r = await api(jurl('/api/query'), { sql: sql, readOnly: true }, signal);
         if (!r || r.error) return '查库失败：' + ((r && (typeof r.error === 'string' ? r.error : (r.error.message || JSON.stringify(r.error)))) || '无响应');
         const results = Array.isArray(r.results) ? r.results : [];
         const first = results[0] || {};
@@ -2205,24 +2223,34 @@
           // 只读工具（不改文件、不起浏览器）可并行，缩短"列文件+读三个文件"的等待。
           const READ_ONLY = { list_files: 1, read_file: 1, describe_table: 1, query_db: 1 };
           const sig = toolCtl && toolCtl.signal;
-          // 原地打转检测：同一工具 + 同一参数连续重复 ≥3 次就回灌提醒，不烧光步数。
-          // done 不计数；触发提醒后清零，给模型一次改过的机会。
+          // 原地打转检测：同一工具 + 同一参数连续 REPEAT_WARN 次提醒、REPEAT_FUSE 次熔断。
+          // 提醒不清零（让计数继续涨到熔断），熔断则停掉本轮剩余工具调用——
+          // 只提醒不刹车的话，模型会一遍遍重试直到烧光 8/100 轮步数。
+          // done 不计数；熔断后清零，给「重试」一个新回合的机会。
+          let fused = false;
           const repeatHint = (call) => {
             const nm = (call.function && call.function.name) || '?';
             if (nm === 'done') return '';
             const key = nm + '|' + String((call.function && call.function.arguments) || '');
             const n = (toolRepeat.get(key) || 0) + 1;
             toolRepeat.set(key, n);
-            if (n < 3) return '';
-            toolRepeat.set(key, 0);
-            return '你已连续 ' + n + ' 次用完全相同的参数调用 ' + nm
+            if (n < REPEAT_WARN) return '';
+            if (n >= REPEAT_FUSE) {
+              toolRepeat.set(key, 0);
+              fused = true;
+              return '⛔ 原地打转熔断：你已连续 ' + n + ' 次用完全相同的参数调用 ' + nm
+                + '。本轮剩余工具调用已停止。请立刻换一种做法，或用 done(summary) 说明卡在哪里；'
+                + '继续用相同参数调用只会被再次熔断。';
+            }
+            return '⚠ 你已连续 ' + n + ' 次用完全相同的参数调用 ' + nm
               + '。请在下一条回复里换一种做法，或直接用 done(summary) 说明卡在哪里——不要再用相同参数重试。';
           };
           const applyHint = (call, hint) => {
             const nm = (call.function && call.function.name) || '?';
             history.push({ role: 'tool', tool_call_id: call.id, name: nm, content: hint });
-            trace(nm, '⚠ 检测到原地打转', 'bad');
-            lines.push({ text: '工具 ' + nm + ' → ⚠ 检测到原地打转，已提醒 AI 换思路' });
+            const isFuse = hint.indexOf('⛔') === 0;
+            trace(nm, isFuse ? '⛔ 原地打转熔断' : '⚠ 检测到原地打转', 'bad');
+            lines.push({ text: '工具 ' + nm + ' → ' + (isFuse ? '⛔ 原地打转熔断，已停止本轮' : '⚠ 检测到原地打转，已提醒 AI 换思路') });
           };
           const applyResult = (call, out) => {
             const nm = (call.function && call.function.name) || '?';
@@ -2249,10 +2277,12 @@
           };
           let ci = 0;
           while (ci < calls.length) {
-            if (aborted) break; // 工具阶段点了停止：不再启动后续工具
+            if (aborted || fused) break; // 点了停止、或原地打转熔断：不再启动后续工具
             const nm0 = (calls[ci].function && calls[ci].function.name) || '?';
             if (READ_ONLY[nm0]) {
               // 把连续的只读调用打包并行；执行完按原顺序应用结果。
+              // 先算完所有 hint 再决定是否并行：一旦有调用触发熔断，本批其余直接回灌停止提示，
+              // 不真去执行（否则熔断形同虚设）。
               const batch = [];
               while (ci < calls.length) {
                 const nm = (calls[ci].function && calls[ci].function.name) || '?';
@@ -2260,10 +2290,10 @@
                 batch.push(calls[ci]); ci++;
               }
               updateTaskBar({ cur: '并行读取 ' + batch.length + ' 项' });
-              const jobs = batch.map(c => {
-                const hint = repeatHint(c);
-                return hint ? Promise.resolve({ c, hint: hint }) : execToolCall(c, sig).then(out => ({ c, out: out }));
-              });
+              const hints = batch.map(c => repeatHint(c));
+              const jobs = batch.map((c, i) => hints[i]
+                ? Promise.resolve({ c, hint: hints[i] })
+                : execToolCall(c, sig).then(out => ({ c, out: out })));
               const results = await Promise.all(jobs);
               if (aborted) break; // 执行中点了停止：结果不回灌
               results.forEach(r => { if (r.hint) applyHint(r.c, r.hint); else applyResult(r.c, r.out); });
@@ -2691,6 +2721,8 @@
     getSteerQueue: () => steerQueue.slice(),
     evalExpect: evalExpect, formatSchema: formatSchema, loadSchema: loadSchema,
     readOnlyTools: ['list_files', 'read_file', 'describe_table', 'query_db'],
+    compressHistory: compressHistory, // 供 ui_check 验证结构化压缩（不调模型）
+    repeatLimits: { warn: REPEAT_WARN, fuse: REPEAT_FUSE },
     taskStepLimit: taskStepLimit, // 供 ui_check 验证步数参数（默认 100，夹取 20–1000）
     pullStore: pullStore, pushStore: pushStore,
   }; // 供 ui_check / 手动调试

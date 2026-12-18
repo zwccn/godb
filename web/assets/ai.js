@@ -463,7 +463,7 @@
   /* ---- 消息渲染 ----
      AI 回复里的 ```js:/html:/css:路径 / ```del:路径 代码块用 <pre><code> 展示，
      带一个「复制」按钮。其余文本走一个安全的 markdown 子集渲染器
-     （列表 / 标题 / 加粗 / 行内代码 / 普通围栏代码块）。
+     （列表 / 标题 / 表格 / 加粗 / 行内代码 / 普通围栏代码块）。
      全程只用 textContent + createElement，绝不用 innerHTML —— AI 输出不可信。 */
 
   // 行内 markdown：**加粗** 与 `行内代码`。纯 DOM 拼装，文本一律 textContent。
@@ -510,7 +510,61 @@
     container.appendChild(copy);
   }
 
-  // markdown 段落：按行处理列表 / 标题 / 普通围栏，其余行合并成段落走行内渲染。
+  // 管道表行：只在「表头 + 分隔行」都合法时才认，避免把普通带竖线的段落误吞。
+  // 首尾的 | 只是包裹符，去掉；中间单元格按 | 切分并 trim。
+  function splitTableRow(line) {
+    const s = String(line).trim();
+    if (!s.includes('|')) return null;
+    const parts = s.split('|');
+    if (parts[0].trim() === '') parts.shift();
+    if (parts.length && parts[parts.length - 1].trim() === '') parts.pop();
+    return parts.map(x => x.trim());
+  }
+
+  // GFM 分隔行：--- / :--- / ---: / :---:，至少三个连字符。
+  function isTableDivider(cells) {
+    return cells.length > 0 && cells.every(c => /^:?-{3,}:?$/.test(c));
+  }
+
+  function tableAlign(cells) {
+    return cells.map(c => {
+      const left = c.startsWith(':'), right = c.endsWith(':');
+      return left && right ? 'center' : left ? 'left' : right ? 'right' : '';
+    });
+  }
+
+  function pushTable(container, header, aligns, rows) {
+    const wrap = document.createElement('div');
+    wrap.className = 'jsw-ai-md-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'jsw-ai-md-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    header.forEach((c, i) => {
+      const th = document.createElement('th');
+      if (aligns[i]) th.style.textAlign = aligns[i];
+      renderInline(th, c);
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    const tbody = document.createElement('tbody');
+    rows.forEach(row => {
+      const tr = document.createElement('tr');
+      row.forEach((c, i) => {
+        const td = document.createElement('td');
+        if (aligns[i]) td.style.textAlign = aligns[i];
+        renderInline(td, c);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(thead);
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+  }
+
+  // markdown 段落：按行处理表格 / 列表 / 标题 / 普通围栏，其余行合并成段落走行内渲染。
   function pushMarkdown(container, text) {
     if (!text) return;
     const lines = text.split('\n');
@@ -535,6 +589,27 @@
         if (i < lines.length) i++; // 跳过收尾 ```
         pushFence(container, fence[1], body.join('\n'));
         continue;
+      }
+      // 管道表：表头 + 合法分隔行才算；数据行列数必须一致，否则退回普通段落。
+      if (i + 1 < lines.length) {
+        const headCells = splitTableRow(line);
+        const divCells = splitTableRow(lines[i + 1]);
+        if (headCells && divCells && headCells.length === divCells.length
+            && isTableDivider(divCells)) {
+          flush();
+          const aligns = tableAlign(divCells);
+          const rows = [];
+          let j = i + 2;
+          while (j < lines.length) {
+            const cells = splitTableRow(lines[j]);
+            if (!cells || cells.length !== headCells.length || isTableDivider(cells)) break;
+            rows.push(cells);
+            j++;
+          }
+          pushTable(container, headCells, aligns, rows);
+          i = j;
+          continue;
+        }
       }
       // 无序列表：- / * / + 开头
       if (/^\s*[-*+]\s+/.test(line)) {

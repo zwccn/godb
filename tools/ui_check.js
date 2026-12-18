@@ -8486,6 +8486,10 @@ class CDP {
         '- wwwroot/index.html：前端登录框',
         '1. 第一步',
         '2. 第二步',
+        '| 路径 | 说明 |',
+        '| --- | --- |',
+        '| db.js | 数据库白名单配置 |',
+        '| index.js | 示例脚本 |',
         F + 'js',
         'const a = 1;',
         F,
@@ -8502,6 +8506,11 @@ class CDP {
         ulItems: host.querySelectorAll('ul.jsw-ai-md-list li').length,
         olItems: host.querySelectorAll('ol.jsw-ai-md-list li').length,
         fences: host.querySelectorAll('pre').length,
+        tables: host.querySelectorAll('table.jsw-ai-md-table').length,
+        th: host.querySelectorAll('table.jsw-ai-md-table th').length,
+        td: host.querySelectorAll('table.jsw-ai-md-table td').length,
+        tableHasPath: (host.querySelector('table.jsw-ai-md-table') || { textContent: '' }).textContent.includes('db.js'),
+        rawTableLine: host.textContent.indexOf('| 路径 |') >= 0,
         // 普通围栏复制按钮带 .jsw-ai-copy；文件代码块的复制按钮是内联 btn
         copyBtns: host.querySelectorAll('.jsw-ai-copy').length,
         allBtns: host.querySelectorAll('button').length,
@@ -8512,9 +8521,10 @@ class CDP {
         textHasTag: host.textContent.indexOf('<img') >= 0,
       };
     })()`);
-    check('AI 回复 markdown：列表/标题/加粗/行内代码/普通围栏安全渲染，文件代码块不受影响',
+    check('AI 回复 markdown：列表/标题/表格/加粗/行内代码/普通围栏安全渲染，文件代码块不受影响',
       !!md && md.head === 1 && md.strong === 1 && md.inlineCode === 1
         && md.ulItems === 2 && md.olItems === 2 && md.fences === 2
+        && md.tables === 1 && md.th === 2 && md.td === 4 && md.tableHasPath && !md.rawTableLine
         && md.copyBtns === 1 && md.allBtns === 2 && md.fileLabel
         && !md.xss && md.imgTags === 0 && md.textHasTag,
       JSON.stringify(md));

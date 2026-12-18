@@ -8306,6 +8306,32 @@ html[data-jsw-ai="0"] .jsw-ai-split { display: none; }
   color: var(--text);
   white-space: normal;
 }
+/* AI 回复里的 markdown 表格：外层横向滚动，窄屏不撑破气泡；
+   单元格里的加粗/行内代码走同一套行内渲染，颜色全用主题变量。 */
+.jsw-ai-msg .bubble .jsw-ai-md-table-wrap {
+  margin: 6px 0 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: normal;
+}
+.jsw-ai-msg .bubble .jsw-ai-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(11px * var(--fs));
+}
+.jsw-ai-msg .bubble .jsw-ai-md-table th,
+.jsw-ai-msg .bubble .jsw-ai-md-table td {
+  border: 1px solid var(--border-soft);
+  padding: 4px 6px;
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+}
+.jsw-ai-msg .bubble .jsw-ai-md-table th {
+  background: var(--hint-active-bg);
+  color: var(--text);
+  font-weight: 600;
+}
 .jsw-ai-msg .bubble .jsw-ai-copy {
   font-size: calc(10px * var(--fs));
   margin: 2px 0 6px;

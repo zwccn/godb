@@ -334,35 +334,8 @@ func (in *Interp) execStmt(s Stmt, sc *Scope) (ctrl, error) {
 		}
 		return ctrl{}, nil
 
-	case *While:
-		for {
-			if err := in.tick(st.Pos()); err != nil {
-				return ctrl{}, err
-			}
-			test, err := in.eval(st.Test, sc)
-			if err != nil {
-				return ctrl{}, err
-			}
-			if !toBool(test) {
-				return ctrl{}, nil
-			}
-			c, err := in.execStmt(st.Body, sc)
-			if err != nil {
-				return ctrl{}, err
-			}
-			switch c.kind {
-			case ctrlBreak:
-				return ctrl{}, nil
-			case ctrlReturn:
-				return c, nil
-			}
-		}
-
 	case *For:
 		return in.execFor(st, sc)
-
-	case *Switch:
-		return in.execSwitch(st, sc)
 
 	case *Break:
 		return ctrlOf(ctrlBreak), nil
@@ -585,53 +558,6 @@ func (s *Scope) Get0(name string) Value {
 		return b.val
 	}
 	return Null
-}
-
-// execSwitch 执行 switch。语义与 C 一致：不写 break 会贯穿。
-func (in *Interp) execSwitch(st *Switch, sc *Scope) (ctrl, error) {
-	disc, err := in.eval(st.Disc, sc)
-	if err != nil {
-		return ctrl{}, err
-	}
-
-	// 找第一个匹配的 case；没匹配上就找 default
-	start := -1
-	def := -1
-	for i, c := range st.Cases {
-		if c.Test == nil {
-			def = i
-			continue
-		}
-		v, err := in.eval(c.Test, sc)
-		if err != nil {
-			return ctrl{}, err
-		}
-		if start < 0 && strictEqual(disc, v) {
-			start = i
-		}
-	}
-	if start < 0 {
-		if def < 0 {
-			return ctrl{}, nil
-		}
-		start = def
-	}
-
-	for i := start; i < len(st.Cases); i++ {
-		for _, s := range st.Cases[i].Body {
-			c, err := in.execStmt(s, sc)
-			if err != nil {
-				return ctrl{}, err
-			}
-			switch c.kind {
-			case ctrlBreak:
-				return ctrl{}, nil // break 只跳出 switch
-			case ctrlContinue, ctrlReturn:
-				return c, nil
-			}
-		}
-	}
-	return ctrl{}, nil
 }
 
 // ---- 表达式 ----

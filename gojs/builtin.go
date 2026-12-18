@@ -1,10 +1,20 @@
 package gojs
 
 import (
+	"crypto/hmac"
+	"crypto/md5"
+	crand "crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/rand"
+	matrand "math/rand"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -168,7 +178,7 @@ func installBuiltins(in *Interp) {
 		return Number(out), nil
 	}))
 	m.Set("random", nativeMethod("random", func([]Value) (Value, error) {
-		return Number(rand.Float64()), nil
+		return Number(matrand.Float64()), nil
 	}))
 	g.Set("Math", m)
 
@@ -176,8 +186,13 @@ func installBuiltins(in *Interp) {
 	j := NewObject()
 	j.Set("stringify", nativeMethod("stringify", func(args []Value) (Value, error) {
 		v := argValue(args, 0)
+		indent := jsonIndentArg(argValue(args, 2)) // 第二参数 replacer 忽略
 		var b strings.Builder
-		if err := encodeJSON(&b, v, map[interface{}]bool{}); err != nil {
+		if indent == "" {
+			if err := encodeJSON(&b, v, map[interface{}]bool{}); err != nil {
+				return Null, err
+			}
+		} else if err := encodeJSONIndent(&b, v, map[interface{}]bool{}, indent, 0); err != nil {
 			return Null, err
 		}
 		return String(b.String()), nil
@@ -211,6 +226,128 @@ func installBuiltins(in *Interp) {
 	c.Set("warn", nativeMethod("warn", logAt("warn")))
 	c.Set("error", nativeMethod("error", logAt("error")))
 	g.Set("console", c)
+
+	// ---- Crypto（P0）----
+	// 全部走 Go 标准库 crypto/*，纯 Go、零第三方依赖、跨平台一致。
+	// 约定：输入/输出都是字符串（hex 或 base64 文本），符合 gojs"字符串进出"的风格；
+	// 解析失败不抛错而是返回 null（和 JSON.parse 一致 —— 这里没有 try/catch）。
+	g.Set("Crypto", buildCrypto())
+
+	// ---- URI 编解码（P0）----
+	// 对齐浏览器同名全局：编码用 QueryEscape/PathEscape，解码失败返回 null。
+	g.Set("encodeURIComponent", nativeMethod("encodeURIComponent", func(args []Value) (Value, error) {
+		return String(url.QueryEscape(argString(args, 0))), nil
+	}))
+	g.Set("decodeURIComponent", nativeMethod("decodeURIComponent", func(args []Value) (Value, error) {
+		s, err := url.QueryUnescape(argString(args, 0))
+		if err != nil {
+			return Null, nil // 不合法转义序列 → null，不打断脚本
+		}
+		return String(s), nil
+	}))
+}
+
+// buildCrypto 造 Crypto 内置对象。
+//
+// 方法清单（都返回字符串，除了 timingSafeEqual 返回布尔）：
+//
+//	md5 / sha1 / sha256 / sha512(s)  → 小写 hex
+//	hmacSha256(key, msg)             → 小写 hex（Webhook / API 验签）
+//	base64Encode / base64Decode(s)   → base64 文本 / null
+//	base64UrlEncode / base64UrlDecode(s) → URL 安全版（去掉 =，+/ 换成 -_）
+//	randomBytes(n)                   → n 字节的 hex（密码学安全随机）
+//	uuid()                           → UUID v4 字符串
+//	timingSafeEqual(a, b)            → 常量时间比较，签名比对用
+//
+// 刻意**不做** AES 加解密：密钥/IV/模式的管理比算法本身更容易出错，
+// 教学级语言里放一把容易误用的枪，不如不放（见方案讨论的原则）。
+func buildCrypto() *Object {
+	c := NewObject()
+
+	c.Set("md5", nativeMethod("md5", func(args []Value) (Value, error) {
+		h := md5.New()
+		h.Write([]byte(argString(args, 0)))
+		return String(hex.EncodeToString(h.Sum(nil))), nil
+	}))
+	c.Set("sha1", nativeMethod("sha1", func(args []Value) (Value, error) {
+		h := sha1.New()
+		h.Write([]byte(argString(args, 0)))
+		return String(hex.EncodeToString(h.Sum(nil))), nil
+	}))
+	c.Set("sha256", nativeMethod("sha256", func(args []Value) (Value, error) {
+		h := sha256.New()
+		h.Write([]byte(argString(args, 0)))
+		return String(hex.EncodeToString(h.Sum(nil))), nil
+	}))
+	c.Set("sha512", nativeMethod("sha512", func(args []Value) (Value, error) {
+		h := sha512.New()
+		h.Write([]byte(argString(args, 0)))
+		return String(hex.EncodeToString(h.Sum(nil))), nil
+	}))
+	c.Set("hmacSha256", nativeMethod("hmacSha256", func(args []Value) (Value, error) {
+		h := hmac.New(sha256.New, []byte(argString(args, 0)))
+		h.Write([]byte(argString(args, 1)))
+		return String(hex.EncodeToString(h.Sum(nil))), nil
+	}))
+
+	c.Set("base64Encode", nativeMethod("base64Encode", func(args []Value) (Value, error) {
+		return String(base64.StdEncoding.EncodeToString([]byte(argString(args, 0)))), nil
+	}))
+	c.Set("base64Decode", nativeMethod("base64Decode", func(args []Value) (Value, error) {
+		b, err := base64.StdEncoding.DecodeString(argString(args, 0))
+		if err != nil {
+			return Null, nil
+		}
+		return String(b), nil
+	}))
+	c.Set("base64UrlEncode", nativeMethod("base64UrlEncode", func(args []Value) (Value, error) {
+		return String(base64.RawURLEncoding.EncodeToString([]byte(argString(args, 0)))), nil
+	}))
+	c.Set("base64UrlDecode", nativeMethod("base64UrlDecode", func(args []Value) (Value, error) {
+		b, err := base64.RawURLEncoding.DecodeString(argString(args, 0))
+		if err != nil {
+			return Null, nil
+		}
+		return String(b), nil
+	}))
+
+	// randomBytes(n)：n 是字节数，夹到 [1, 1024]，避免一次申请过大。
+	c.Set("randomBytes", nativeMethod("randomBytes", func(args []Value) (Value, error) {
+		n := argInt(args, 0, 16)
+		if n < 1 {
+			n = 1
+		}
+		if n > 1024 {
+			n = 1024
+		}
+		buf := make([]byte, n)
+		if _, err := crand.Read(buf); err != nil {
+			return Null, fmt.Errorf("Crypto.randomBytes 生成随机数失败: %v", err)
+		}
+		return String(hex.EncodeToString(buf)), nil
+	}))
+
+	// uuid()：RFC 4122 v4，版本位=4、variant=10。
+	c.Set("uuid", nativeMethod("uuid", func([]Value) (Value, error) {
+		b := make([]byte, 16)
+		if _, err := crand.Read(b); err != nil {
+			return Null, fmt.Errorf("Crypto.uuid 生成随机数失败: %v", err)
+		}
+		b[6] = (b[6] & 0x0f) | 0x40
+		b[8] = (b[8] & 0x3f) | 0x80
+		return String(fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])), nil
+	}))
+
+	// timingSafeEqual(a, b)：比较两个字符串的字节，长度不同直接 false。
+	c.Set("timingSafeEqual", nativeMethod("timingSafeEqual", func(args []Value) (Value, error) {
+		a, b := []byte(argString(args, 0)), []byte(argString(args, 1))
+		if len(a) != len(b) {
+			return Bool(false), nil
+		}
+		return Bool(subtle.ConstantTimeCompare(a, b) == 1), nil
+	}))
+
+	return c
 }
 
 // jsRound 是 JS 的 Math.round：.5 时向 +∞ 取整。
@@ -829,6 +966,110 @@ func encodeJSON(b *strings.Builder, v Value, seen map[interface{}]bool) error {
 		b.WriteString("null")
 	default:
 		b.WriteString("null")
+	}
+	return nil
+}
+
+// jsonIndentArg 把 JSON.stringify 的第三参数 space 变成缩进串，对齐 JS 语义：
+//
+//   - 数字：0~10 个空格（负数当 0，超过 10 夹到 10）
+//   - 字符串：直接用它，最多取前 10 个字符
+//   - 其它 / 省略：不缩进
+//
+// JS 里 space 是字符串时只取前 10 个代码单元；这里按 rune 取前 10 个字符，
+// 和其它字符串方法一致（中文不会被切一半）。
+func jsonIndentArg(v Value) string {
+	if v == nil || v.Kind() != KindNumber && v.Kind() != KindString {
+		return ""
+	}
+	switch x := v.(type) {
+	case Number:
+		n := int(x.Float())
+		if n <= 0 {
+			return ""
+		}
+		if n > 10 {
+			n = 10
+		}
+		return strings.Repeat(" ", n)
+	case String:
+		rs := []rune(string(x))
+		if len(rs) > 10 {
+			rs = rs[:10]
+		}
+		return string(rs)
+	}
+	return ""
+}
+
+// encodeJSONIndent 是带缩进的序列化，格式和 JS JSON.stringify(v, null, space) 一致：
+//
+//	{
+//	  "a": 1,
+//	  "b": [
+//	    2
+//	  ]
+//	}
+//
+// 空对象/空数组保持 {} / []，不会撑成多行 —— 这一点最容易和"递归排版"写错。
+func encodeJSONIndent(b *strings.Builder, v Value, seen map[interface{}]bool, indent string, depth int) error {
+	newline := func() {
+		b.WriteByte('\n')
+		b.WriteString(strings.Repeat(indent, depth))
+	}
+	switch x := v.(type) {
+	case *Array:
+		if seen[v] {
+			return fmt.Errorf("Converting circular structure to JSON")
+		}
+		seen[v] = true
+		defer delete(seen, v)
+		if len(x.Items) == 0 {
+			b.WriteString("[]")
+			return nil
+		}
+		b.WriteByte('[')
+		for i, item := range x.Items {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('\n')
+			b.WriteString(strings.Repeat(indent, depth+1))
+			if err := encodeJSONIndent(b, item, seen, indent, depth+1); err != nil {
+				return err
+			}
+		}
+		newline()
+		b.WriteByte(']')
+	case *Object:
+		if seen[v] {
+			return fmt.Errorf("Converting circular structure to JSON")
+		}
+		seen[v] = true
+		defer delete(seen, v)
+		keys := x.Keys()
+		if len(keys) == 0 {
+			b.WriteString("{}")
+			return nil
+		}
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('\n')
+			b.WriteString(strings.Repeat(indent, depth+1))
+			b.WriteString(jsonQuote(k))
+			b.WriteString(": ")
+			if err := encodeJSONIndent(b, x.Get(k), seen, indent, depth+1); err != nil {
+				return err
+			}
+		}
+		newline()
+		b.WriteByte('}')
+	default:
+		// 标量直接复用紧凑编码（数字/字符串/布尔/null/函数的规则完全一样）
+		return encodeJSON(b, v, seen)
 	}
 	return nil
 }

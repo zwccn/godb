@@ -30,14 +30,14 @@ func lexErr(t *testing.T, src string) *SyntaxError {
 	return se
 }
 
-// 15 个保留字必须都能当关键字切出来。
+// 11 个保留字必须都能当关键字切出来。
 func TestLexReserved(t *testing.T) {
 	words := []string{
-		"let", "const", "if", "else", "for", "while", "break", "continue", "return",
-		"switch", "case", "default", "true", "false", "null",
+		"let", "const", "if", "else", "for", "break", "continue", "return",
+		"true", "false", "null",
 	}
-	if len(words) != 15 {
-		t.Fatalf("保留字应当正好 15 个，这里列了 %d 个", len(words))
+	if len(words) != 11 {
+		t.Fatalf("保留字应当正好 11 个，这里列了 %d 个", len(words))
 	}
 	for _, w := range words {
 		if !reserved[w] {
@@ -68,6 +68,8 @@ func TestLexDisabledKeywords(t *testing.T) {
 		"var", "function", "new", "this", "try", "catch", "finally", "throw",
 		"typeof", "instanceof", "in", "do", "class", "async", "await", "yield",
 		"undefined",
+		// 低频控制流：从 reserved 移过来，必须仍带替代写法
+		"while", "switch", "case", "default",
 	}
 	for _, w := range cases {
 		toks := lex(t, w)
@@ -81,6 +83,20 @@ func TestLexDisabledKeywords(t *testing.T) {
 		// 提示必须说清楚「不支持什么」+「该用什么」，不能只是复述
 		if !strings.Contains(toks[0].Suggest, "gojs") {
 			t.Errorf("%q 的提示没提 gojs：%s", w, toks[0].Suggest)
+		}
+	}
+
+	// 替代写法不能把用户导向另一个已禁用词：`do` 曾提示「请用 while」，
+	// 而 while 自己也被禁用了，照着改只会再撞一次墙。
+	for w, sug := range disabled {
+		clean := sug
+		for _, neg := range []string{"不用 ", "不支持", "没有"} {
+			clean = strings.ReplaceAll(clean, neg, "")
+		}
+		for banned := range disabled {
+			if banned != w && strings.Contains(clean, "用 "+banned) {
+				t.Errorf("%q 的提示把用户导向另一个禁用词 %q：%s", w, banned, sug)
+			}
 		}
 	}
 }

@@ -305,14 +305,13 @@ func TestParseIf(t *testing.T) {
 
 func TestParseLoops(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"while (a) b();", "(while a (call b))"},
 		{"for (;;) b();", "(for nil nil nil (call b))"},
 		{"for (i = 0; i < 3; i++) b();", "(for (= i 0) (< i 3) (++_post i) (call b))"},
 		{"for (let i = 0; i < 3; i++) b();", "(for (let (i 0)) (< i 3) (++_post i) (call b))"},
 		{"for (const i = 0; ; ) b();", "(for (const (i 0)) nil nil (call b))"},
 		{"for (i = 0, j = 9; i < j; i++, j--) { }", "(for (, (= i 0) (= j 9)) (< i j) (, (++_post i) (--_post j)) (block))"},
-		{"while (a) { break; }", "(while a (block break))"},
-		{"while (a) { continue; }", "(while a (block continue))"},
+		{"for (; a;) { break; }", "(for nil a nil (block break))"},
+		{"for (; a;) { continue; }", "(for nil a nil (block continue))"},
 	}
 	for _, c := range cases {
 		if got := parseSrc(t, c.src); got != c.want {
@@ -333,28 +332,19 @@ func TestParseLoops(t *testing.T) {
 	}
 }
 
-func TestParseSwitch(t *testing.T) {
-	got := parseSrc(t, `switch (x) {
-	case 1: a(); break;
-	case 2:
-	case 3: b(); break;
-	default: c();
-}`)
-	want := "(switch x (case 1 (call a) break) (case 2) (case 3 (call b) break) (default (call c)))"
-	if got != want {
-		t.Errorf("switch → %s\n期望 %s", got, want)
+// while/switch/case/default 已退役：报替代写法，不再解析成语法树。
+func TestParseRetiredControlFlow(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"while (a) b();", "for (; 条件;)"},
+		{"switch (x) { case 1: a(); }", "if / else if"},
+		{"case 1: a();", "if / else if"},
+		{"default: a();", "else"},
 	}
-
-	// case 落在 switch 外面要报清楚
-	if err := parseErr(t, "case 1: a();"); !strings.Contains(err.Msg, "只能出现在 switch 里面") {
-		t.Errorf("case 在外的报错是 %q", err.Msg)
-	}
-	if err := parseErr(t, "default: a();"); !strings.Contains(err.Msg, "只能出现在 switch 里面") {
-		t.Errorf("default 在外的报错是 %q", err.Msg)
-	}
-	// switch 里不是 case/default 的内容
-	if err := parseErr(t, "switch (x) { a(); }"); !strings.Contains(err.Msg, "case 或 default") {
-		t.Errorf("switch 里乱写东西的报错是 %q", err.Msg)
+	for _, c := range cases {
+		err := parseErr(t, c.src)
+		if !strings.Contains(err.Msg, c.want) {
+			t.Errorf("%q 的报错是 %q，期望包含 %q", c.src, err.Msg, c.want)
+		}
 	}
 }
 
@@ -478,8 +468,8 @@ func TestParseNodePositions(t *testing.T) {
 	src := `let a = 1;
 if (a) { b(); }
 for (let i = 0; i < 2; i++) { }
-while (a) { }
-switch (a) { case 1: break; }
+for (; a;) { }
+if (a === 1) { break; }
 const f = (x) => x + 1;
 a = f(2);
 return a;`
@@ -496,8 +486,8 @@ return a;`
 		{1, 1, "let a = 1"},
 		{2, 1, "if"},
 		{3, 1, "for"},
-		{4, 1, "while"},
-		{5, 1, "switch"},
+		{4, 1, "for"},
+		{5, 1, "if"},
 		{6, 1, "const f"},
 		{7, 1, "a = f(2)"},
 		{8, 1, "return"},
@@ -693,9 +683,9 @@ func TestAllNodesHavePos(t *testing.T) {
 	src := `let a = 1, b;
 a += 2;
 if (a > 1) { a = 0; } else { a = 1; }
-while (a < 3) { a++; }
+for (; a < 3;) { a++; }
 for (let i = 0, j = 2; i < j; i++, j--) { if (i) { continue; } else { break; } }
-switch (a) { case 1: a = 2; break; default: a = 3; }
+if (a === 1) { a = 2; } else { a = 3; }
 const [x, y] = [1, 2];
 const { p, q } = { p: 1, q: 2 };
 const f = (m, n) => m > n ? m : n;
@@ -746,24 +736,11 @@ return t;`
 			walk(x.Test)
 			walk(x.Cons)
 			walk(x.Alt)
-		case *While:
-			walk(x.Test)
-			walk(x.Body)
 		case *For:
 			walk(x.Init)
 			walk(x.Test)
 			walk(x.Update)
 			walk(x.Body)
-		case *Switch:
-			walk(x.Disc)
-			for _, c := range x.Cases {
-				walk(c)
-			}
-		case *Case:
-			walk(x.Test)
-			for _, s := range x.Body {
-				walk(s)
-			}
 		case *Return:
 			walk(x.X)
 		case *Binary:
@@ -834,7 +811,7 @@ func TestParseDuplicateDecl(t *testing.T) {
 		"const a = 1; let a = 2;",
 		"{ let a = 1; let a = 2; }",
 		"let a = 1; const [a] = [2];",
-		"switch (1) { case 1: let a = 1; case 2: let a = 2; }",
+		"for (;;) { let a = 1; let a = 2; }",
 	}
 	for _, src := range cases {
 		err := parseErr(t, src)

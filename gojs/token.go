@@ -72,23 +72,25 @@ func (t Token) Is(text string) bool { return t.Kind == TokPunct && t.Text == tex
 // IsKw 报告这个 token 是否是某个关键字。
 func (t Token) IsKw(word string) bool { return t.Kind == TokKeyword && t.Text == word }
 
-// reserved 是 15 个保留字。
+// reserved 是 11 个保留字。
 //
 // 从 JS 的 40+ 砍到 15 个（C89 是 32 个，Go 是 25 个），目标是「学过 C 的人
-// 只新学 let 和 null」：
+// 只新学 let 和 null」。又按实际脚本的使用频率砍掉 while/switch 两个：
+// 日常 gojs 脚本几乎用不到，留着只会放大语法面、给 AI 多一条写偏的路。
+// const 保留——它是 gojs 事实上的默认声明写法（手册和现存脚本大量在用），
+// 砍它伤筋动骨，和精简初衷相悖。
 //
-//	let     C 的变量声明
-//	const   C 里就有
-//	if else for while break continue switch case default return   全是 C 的
-//	true false null   true/false 需要 stdbool.h，概念熟悉；null 就是 NULL
+//	let const                 C 的变量声明
+//	if else for break continue return   全是 C 的
+//	true false null           true/false 需要 stdbool.h；null 就是 NULL
 //
-// 被砍掉的写法见 disabled，那里每个都带替代写法。
+// 被砍掉的写法见 disabled，那里每个都带替代写法（含 while -> for(;test;)、
+// switch -> if/else if 链）。
 var reserved = map[string]bool{
 	"let": true, "const": true,
 	"if": true, "else": true,
-	"for": true, "while": true,
+	"for": true,
 	"break": true, "continue": true, "return": true,
-	"switch": true, "case": true, "default": true,
 	"true": true, "false": true, "null": true,
 }
 
@@ -112,12 +114,17 @@ var disabled = map[string]string{
 	"typeof":     "gojs 没有 typeof，判断数组用 Array.isArray()",
 	"instanceof": "gojs 没有 instanceof，判断数组用 Array.isArray()",
 	"in":         "gojs 不支持 in，遍历对象键用 Object.keys(obj)",
-	"do":         "gojs 不支持 do...while，请用 while",
+	"do":         "gojs 不支持 do...while，用 for (;;) { ...; if (!条件) break; } 代替先执行一次再判断",
 	"class":      "gojs 没有 class，对象直接用字面量 { }",
 	"async":      "gojs 的调用都是同步的，不需要 async",
 	"await":      "gojs 的调用都是同步的，不需要 await",
 	"yield":      "gojs 没有生成器",
 	"undefined":  "gojs 没有 undefined，空值统一用 null",
+	// 低频控制流：日常脚本用不到，改用更基础的同义写法。
+	"while":   "gojs 没有 while，用 for (; 条件;) { ... }（for 三段都可以省略）",
+	"switch":  "gojs 没有 switch，用 if / else if 链；gojs 本来也不支持贯穿",
+	"case":    "gojs 没有 switch/case，用 if / else if 链代替分支",
+	"default": "gojs 没有 switch/default，用 if / else if 最后的 else 代替",
 }
 
 // puncts 是运算符与标点，**按长度从长到短**排列。

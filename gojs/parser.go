@@ -219,31 +219,27 @@ func (p *parser) parseStmt() (Stmt, error) {
 	t := p.cur()
 
 	if t.Kind == TokKeyword {
+		// 禁用关键字优先报替代写法，而且要在按 Text 分流之前：
+		// disabled 词仍是 TokKeyword、文本也没变，不改顺序就会命中下面的
+		// case "while"/"switch"，把提示吞掉、当成合法语法解析。
+		if t.Suggest != "" {
+			return nil, p.errf(t, "%s", t.Suggest)
+		}
 		switch t.Text {
 		case "let", "const":
 			return p.parseVarDecl()
 		case "if":
 			return p.parseIf()
-		case "while":
-			return p.parseWhile()
 		case "for":
 			return p.parseFor()
-		case "switch":
-			return p.parseSwitch()
 		case "break", "continue":
 			return p.parseBreakContinue()
 		case "return":
 			return p.parseReturn()
-		case "case", "default":
-			return nil, p.errf(t, "%s 只能出现在 switch 里面", t.Text)
 		case "else":
 			return nil, p.errf(t, "else 前面没有对应的 if")
 		case "true", "false", "null":
 			// 落到表达式语句
-		default:
-			if t.Suggest != "" {
-				return nil, p.errf(t, "%s", t.Suggest)
-			}
 		}
 	}
 
@@ -358,25 +354,6 @@ func (p *parser) parseIf() (Stmt, error) {
 		node.Alt = alt
 	}
 	return node, nil
-}
-
-func (p *parser) parseWhile() (Stmt, error) {
-	kw := p.adv()
-	if _, err := p.want("("); err != nil {
-		return nil, err
-	}
-	test, err := p.parseExpr()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := p.want(")"); err != nil {
-		return nil, err
-	}
-	body, err := p.parseStmt()
-	if err != nil {
-		return nil, err
-	}
-	return &While{node: node{kw.Pos}, Test: test, Body: body}, nil
 }
 
 // parseFor 解析 C 风格的 `for (init; test; update)`。
@@ -684,65 +661,6 @@ func (p *parser) parseVarDeclNoSemi() (Stmt, error) {
 		p.adv()
 	}
 	return decl, nil
-}
-
-func (p *parser) parseSwitch() (Stmt, error) {
-	kw := p.adv()
-	if _, err := p.want("("); err != nil {
-		return nil, err
-	}
-	disc, err := p.parseExpr()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := p.want(")"); err != nil {
-		return nil, err
-	}
-	if _, err := p.want("{"); err != nil {
-		return nil, err
-	}
-
-	st := &Switch{node: node{kw.Pos}, Disc: disc}
-	p.pushScope()
-	defer p.popScope()
-	for !p.at("}") {
-		if p.isEOF() {
-			return nil, p.errf(p.cur(), "switch 没有闭合，缺 }")
-		}
-		t := p.cur()
-		var c *Case
-		switch {
-		case t.IsKw("case"):
-			p.adv()
-			test, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			if _, err := p.want(":"); err != nil {
-				return nil, err
-			}
-			c = &Case{node: node{t.Pos}, Test: test}
-		case t.IsKw("default"):
-			p.adv()
-			if _, err := p.want(":"); err != nil {
-				return nil, err
-			}
-			c = &Case{node: node{t.Pos}}
-		default:
-			return nil, p.unexpected(t, "case 或 default")
-		}
-		// 分支体一直收到下一个 case/default/} 为止
-		for !p.at("}") && !p.atKw("case") && !p.atKw("default") {
-			s, err := p.parseStmt()
-			if err != nil {
-				return nil, err
-			}
-			c.Body = append(c.Body, s)
-		}
-		st.Cases = append(st.Cases, c)
-	}
-	p.adv() // '}'
-	return st, nil
 }
 
 func (p *parser) parseBreakContinue() (Stmt, error) {

@@ -334,13 +334,6 @@ type If struct {
 	Test, Cons, Alt Stmt
 }
 
-// While 是 while 循环。
-type While struct {
-	node
-	Test Expr
-	Body Stmt
-}
-
 // For 是 C 风格的 `for (init; test; update)`。三段都可以省略。
 //
 // Init 是 Stmt（可能是 VarDecl 也可能是 ExprStmt），Test/Update 是 Expr。
@@ -353,24 +346,7 @@ type For struct {
 	Body   Stmt
 }
 
-// Switch 是 switch 语句。
-type Switch struct {
-	node
-	Disc  Expr
-	Cases []*Case
-}
-
-// Case 是一个 case 分支；Test 为 nil 表示 default。
-//
-// Body 不自动收尾：**语义和 C 一致，不写 break 会贯穿到下一段**。
-// C 程序员对 break 是肌肉记忆，改成"自动结束"反而要他们重新学。
-type Case struct {
-	node
-	Test Expr
-	Body []Stmt
-}
-
-// Break 是 break（只用于循环和 switch）。
+// Break 是 break（只用于循环）。
 type Break struct{ node }
 
 // Continue 是 continue（只用于循环）。
@@ -596,12 +572,6 @@ func writeSexpr(b *strings.Builder, n Node) {
 			writeSexpr(b, x.Alt)
 		}
 		b.WriteString(")")
-	case *While:
-		b.WriteString("(while ")
-		writeSexpr(b, x.Test)
-		b.WriteString(" ")
-		writeSexpr(b, x.Body)
-		b.WriteString(")")
 	case *For:
 		b.WriteString("(for ")
 		writeSexpr(b, x.Init)
@@ -611,24 +581,6 @@ func writeSexpr(b *strings.Builder, n Node) {
 		writeSexpr(b, x.Update)
 		b.WriteString(" ")
 		writeSexpr(b, x.Body)
-		b.WriteString(")")
-	case *Switch:
-		b.WriteString("(switch ")
-		writeSexpr(b, x.Disc)
-		for _, c := range x.Cases {
-			b.WriteString(" (")
-			if c.Test == nil {
-				b.WriteString("default")
-			} else {
-				b.WriteString("case ")
-				writeSexpr(b, c.Test)
-			}
-			for _, s := range c.Body {
-				b.WriteString(" ")
-				writeSexpr(b, s)
-			}
-			b.WriteString(")")
-		}
 		b.WriteString(")")
 	case *Break:
 		b.WriteString("break")

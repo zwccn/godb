@@ -661,10 +661,42 @@ interface GojsNumberConstructor {
 declare const Number: GojsNumberConstructor;
 
 interface GojsJSON {
-    stringify(v: any): string;
+    /** space 为数字(0~10 空格)或字符串(缩进串,最多 10 字符)；replacer 暂忽略 */
+    stringify(v: any, replacer?: null, space?: number | string): string;
     parse(s: string): any;
 }
 declare const JSON: GojsJSON;
+
+/**
+ * 哈希与编码工具。全部基于 Go 标准库，纯字符串进出、跨平台一致。
+ *
+ *     Crypto.sha256("abc");              // 小写 hex
+ *     Crypto.hmacSha256(secret, body);   // Webhook / API 验签
+ *     Crypto.base64Encode(s);            // base64 文本
+ *     Crypto.randomBytes(16);            // 16 字节的 hex（密码学安全）
+ *     Crypto.uuid();                     // UUID v4
+ */
+interface GojsCrypto {
+    md5(s: string): string;
+    sha1(s: string): string;
+    sha256(s: string): string;
+    sha512(s: string): string;
+    /** HMAC-SHA256，返回小写 hex。key 是密钥，msg 是待签消息 */
+    hmacSha256(key: string, msg: string): string;
+    base64Encode(s: string): string;
+    /** 解码失败返回 null，不抛错 */
+    base64Decode(s: string): string | null;
+    /** URL 安全版（无 =，+/ 换成 -_） */
+    base64UrlEncode(s: string): string;
+    base64UrlDecode(s: string): string | null;
+    /** n 字节的 hex，n 夹到 [1,1024]，默认 16 */
+    randomBytes(n?: number): string;
+    /** UUID v4 字符串 */
+    uuid(): string;
+    /** 常量时间比较，验签比对用，防时序攻击 */
+    timingSafeEqual(a: string, b: string): boolean;
+}
+declare const Crypto: GojsCrypto;
 
 interface GojsArrayConstructor {
     isArray(v: any): v is any[];
@@ -680,6 +712,10 @@ interface GojsObjectConstructor {
 declare const Object: GojsObjectConstructor;
 
 declare function String(v: any): string;
+
+/** URL 编码（对齐浏览器同名全局）。解码失败返回 null，不抛错。 */
+declare function encodeURIComponent(s: string): string;
+declare function decodeURIComponent(s: string): string | null;
 
 // ---- 语言边界（写给编辑器的提醒，也写给读代码的人）----
 //

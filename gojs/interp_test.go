@@ -318,13 +318,13 @@ for (let i = 0; i < 5; i++) {
 console.log(s);
 `, "0 + 1 + 3 = 4"[:0]+"4")
 
+	// while 退役后用 for (;test;)；三段都可以省
 	wantLogs(t, `
 let n = 0;
-while (true) { n = n + 1; if (n >= 3) { break; } }
+for (; true;) { n = n + 1; if (n >= 3) { break; } }
 console.log(n);
 `, "3")
 
-	// for 的三段都可以省
 	wantLogs(t, `
 let i = 0;
 for (;;) { i = i + 1; if (i > 2) { break; } }
@@ -332,45 +332,26 @@ console.log(i);
 `, "3")
 }
 
-func TestSwitchFallthrough(t *testing.T) {
-	// 不写 break 会贯穿（和 C 一致）
-	wantLogs(t, `
-let out = "";
-switch (2) {
-    case 1: out = out + "1";
-    case 2: out = out + "2";
-    case 3: out = out + "3";
-}
-console.log(out);
-`, "23")
-
-	// 写 break 就停
-	wantLogs(t, `
-let out = "";
-switch (2) {
-    case 2: out = out + "2"; break;
-    case 3: out = out + "3"; break;
-}
-console.log(out);
-`, "2")
-
-	// default 的两种位置：匹配不上才走
+// switch 退役后，多分支用 if/else if 链；这里验证替代写法行为等价。
+func TestBranchByIfChain(t *testing.T) {
 	wantLogs(t, `
 const f = (x) => {
-    switch (x) { case 1: return "one"; default: return "other"; }
+    if (x === 1) { return "one"; }
+    else if (x === 2) { return "two"; }
+    else { return "other"; }
 };
-console.log(f(1), f(9));
-`, "one other")
+console.log(f(1), f(2), f(9));
+`, "one two other")
 
-	// break 在 switch 里只跳出 switch，不影响外层循环
+	// if 链里的 break 只跳出外层循环，不影响计数
 	wantLogs(t, `
 let n = 0;
 for (let i = 0; i < 3; i++) {
-    switch (i) { case 1: break; }
+    if (i === 1) { continue; }
     n = n + 1;
 }
 console.log(n);
-`, "3")
+`, "2")
 }
 
 func TestReturnFromNested(t *testing.T) {
@@ -641,7 +622,7 @@ func TestTimeout(t *testing.T) {
 	in := NewInterp()
 	in.SetTimeout(40 * time.Millisecond)
 	start := time.Now()
-	_, err := in.RunSource("t.js", `while (true) { }`)
+	_, err := in.RunSource("t.js", `for (;;) { }`)
 	elapsed := time.Since(start)
 
 	var te *TimeoutError
@@ -652,7 +633,7 @@ func TestTimeout(t *testing.T) {
 		t.Errorf("超时用了 %v，说明检查点没起作用", elapsed)
 	}
 
-	// 函数里的死循环（不经过 while）也要能被打断
+	// 函数里的死循环（不经过 for）也要能被打断
 	in2 := NewInterp()
 	in2.SetTimeout(40 * time.Millisecond)
 	_, err = in2.RunSource("t.js", `const f = (n) => f(n + 1); f(0);`)

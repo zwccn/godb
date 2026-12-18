@@ -429,7 +429,7 @@ outer();
 	}
 
 	// 超时：504，且 error 是 timeout（和脚本 bug 区分开）
-	writeScript(t, root, "loop.js", `while (true) { }`)
+	writeScript(t, root, "loop.js", `for (;;) { }`)
 	seed := config.Default()
 	seed.JS.TimeoutSec = 1 // 别让测试等 5 秒
 	store, err := config.Load(t.TempDir(), seed, nil)

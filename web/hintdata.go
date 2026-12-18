@@ -163,8 +163,25 @@ var jsHintGlobals = []hintGlobal{
 	{
 		Name: "JSON", Kind: "object",
 		Members: []hintMember{
-			{Name: "stringify", Sig: "(v)"},
+			{Name: "stringify", Sig: "(v, null, space) · space=数字/缩进串"},
 			{Name: "parse", Sig: "(s)"},
+		},
+	},
+	{
+		Name: "Crypto", Kind: "object",
+		Members: []hintMember{
+			{Name: "md5", Sig: "(s) → hex"},
+			{Name: "sha1", Sig: "(s) → hex"},
+			{Name: "sha256", Sig: "(s) → hex"},
+			{Name: "sha512", Sig: "(s) → hex"},
+			{Name: "hmacSha256", Sig: "(key, msg) → hex"},
+			{Name: "base64Encode", Sig: "(s)"},
+			{Name: "base64Decode", Sig: "(s) → 字符串 | null"},
+			{Name: "base64UrlEncode", Sig: "(s)"},
+			{Name: "base64UrlDecode", Sig: "(s) → 字符串 | null"},
+			{Name: "randomBytes", Sig: "(n?) → hex"},
+			{Name: "uuid", Sig: "() → UUID v4"},
+			{Name: "timingSafeEqual", Sig: "(a, b) → 布尔"},
 		},
 	},
 	{
@@ -188,6 +205,8 @@ var jsHintGlobals = []hintGlobal{
 		},
 	},
 	{Name: "String", Kind: "fn", Sig: "(v)"},
+	{Name: "encodeURIComponent", Kind: "fn", Sig: "(s) → 编码串"},
+	{Name: "decodeURIComponent", Kind: "fn", Sig: "(s) → 字符串 | null"},
 	{Name: "fetch", Kind: "fn", Sig: "(url, opts)"},
 	{Name: "require", Kind: "fn", Sig: "(path)"},
 	{Name: "type", Kind: "fn", Sig: "(table | shape)"},
@@ -196,14 +215,14 @@ var jsHintGlobals = []hintGlobal{
 	{Name: "exports", Kind: "object"},
 }
 
-// jsHintKeywords 是 gojs 的全部关键字（15 个，见 token.go 的 reserved）。
+// jsHintKeywords 是 gojs 的全部关键字（11 个，见 token.go 的 reserved）。
 //
 // 写死在这里而不是从 Go 那边导出：关键字表在 gojs 包里是未导出的 map，
 // 为它开个导出接口只为了让前端显示，代价大于收益。数量少、变动几乎为零，
 // 但 hintdata_test.go 会拿 token.go 的源码比对，改了忘了同步会报错。
 var jsHintKeywords = []string{
-	"let", "const", "if", "else", "for", "while", "return",
-	"break", "continue", "switch", "case", "default", "true", "false", "null",
+	"let", "const", "if", "else", "for", "break", "continue", "return",
+	"true", "false", "null",
 }
 
 // jsHintView 是下发前端的补全数据。

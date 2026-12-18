@@ -1,7 +1,8 @@
 // gojs 的 CodeMirror 模式。
 //
-// 为什么自己写而不 vendor 一个 javascript 模式：gojs 只认 15 个关键字，
-// 没有 var / function / class / this / new / try；用 JS 模式的高亮会把
+// 为什么自己写而不 vendor 一个 javascript 模式：gojs 只认 11 个关键字，
+// 没有 var / function / class / this / new / try，也没有 while/switch；
+// 用 JS 模式的高亮会把
 // `var x = 1` 里的 var 染成关键字 —— 那等于告诉用户"这么写是对的"。
 // 自己写一份 150 行的模式，反而更准。
 //
@@ -10,16 +11,18 @@
   'use strict';
 
   // 和 gojs/token.go 的 reserved 一致（hintdata_test.go 会比对）
+  // while/switch/case/default 已禁用，和 var/function 一样不染成关键字色。
   const KEYWORDS = {
-    let: 1, const: 1, if: 1, else: 1, for: 1, while: 1, return: 1,
-    break: 1, continue: 1, switch: 1, case: 1, default: 1,
+    let: 1, const: 1, if: 1, else: 1, for: 1, return: 1,
+    break: 1, continue: 1,
   };
   const ATOMS = { true: 1, false: 1, null: 1 };
 
   // 宿主注入的名字：给它们一个区别于普通变量的颜色，一眼能看出"这是环境给的"
   const GLOBALS = {
     db: 1, Request: 1, Response: 1, console: 1,
-    Math: 1, JSON: 1, Number: 1, String: 1, Array: 1, Object: 1,
+    Math: 1, JSON: 1, Crypto: 1, Number: 1, String: 1, Array: 1, Object: 1,
+    encodeURIComponent: 1, decodeURIComponent: 1,
     fetch: 1, require: 1, module: 1, exports: 1,
   };
 

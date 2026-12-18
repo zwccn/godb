@@ -199,21 +199,22 @@ for (let i = 0; i < rows.length; i++) {
     console.log(rows[i].name);
 }
 
-while (count > 0) {
+// while 和 switch 不在关键字表里，写出来会提示替代写法：
+for (; count > 0;) {          // while (count > 0)
     count--;
 }
 
-switch (Request.Method) {
-case "GET":
+if (Request.Method === "GET") {       // switch / case
     console.log("读");
-    break;
-case "POST":
+} else if (Request.Method === "POST") {
     console.log("写");
-    break;
-default:
+} else {                              // default
     console.log("其他");
 }
 ```
+
+`while` 用 `for (; 条件;)` 代替（三段都可以省略），`switch/case/default` 用
+`if / else if / else` 链代替。gojs 的 `switch` 本来就不支持贯穿，换成 if 链不丢能力。
 
 
 ### 3.5 函数
@@ -367,14 +368,45 @@ const handlers = { ok, fail };           // 一组函数当"命名空间"
 | 名称 | 用途 |
 |---|---|
 | `console.log(x, y)` | 打印到服务端日志 |
-| `JSON.stringify(obj)` | 对象转字符串 |
+| `JSON.stringify(obj, null, space)` | 对象转字符串；`space` 可给缩进（数字 0~10 或字符串，最多 10 字符），省略则紧凑输出 |
 | `JSON.parse(str)` | 字符串转对象，失败返回 `null` |
 | `Math.round/floor/ceil/abs/max/min/random` | 数学 |
 | `Number(x)` / `String(x)` | 类型转换 |
 | `Array.isArray(x)` | 判断是不是数组 |
-| `Object.keys(obj)` | 取所有键，返回数组 |
+| `Object.keys/values/entries(obj)` | 取键 / 值 / 键值对，返回数组 |
+| `encodeURIComponent(s)` / `decodeURIComponent(s)` | URL 编解码（对齐浏览器同名全局）；解码失败返回 `null` |
+| `Crypto.*` | 哈希与编码工具，见下表 |
 
 日期没有专门类型：SQL 的 `timestamp` 取回来就是字符串，取日期部分用 `substring(0, 10)`。
+
+### 3.8.1 `Crypto`：哈希与编码
+
+全部基于 Go 标准库，**纯字符串进出、跨平台一致、无第三方依赖**。所有返回字符串（hex 或 base64）的失败路径不抛错——解析失败返回 `null`。
+
+| 方法 | 用途 |
+|---|---|
+| `Crypto.md5(s)` / `sha1(s)` / `sha256(s)` / `sha512(s)` | 哈希，返回小写 hex。校验和、ETag、幂等键 |
+| `Crypto.hmacSha256(key, msg)` | HMAC-SHA256，返回小写 hex。**Webhook / 支付回调 / API 验签** |
+| `Crypto.base64Encode(s)` / `base64Decode(s)` | base64 编解码；解码失败返回 `null` |
+| `Crypto.base64UrlEncode(s)` / `base64UrlDecode(s)` | URL 安全版（去掉 `=`，`+`/`/` 换成 `-`/`_`） |
+| `Crypto.randomBytes(n)` | `n` 字节的 hex（密码学安全随机），`n` 夹到 1~1024，默认 16 |
+| `Crypto.uuid()` | UUID v4 字符串 |
+| `Crypto.timingSafeEqual(a, b)` | 常量时间比较，验签比对用，防时序攻击 |
+
+```js
+// 验一个 Webhook 签名（签名值是对方用同样 key+body 算出来的 hex）
+const expect = Crypto.hmacSha256("my-secret", Request.Body);
+const got = Request.Headers["x-signature"] || "";
+if (!Crypto.timingSafeEqual(expect, got)) {
+  Response.Fail(401, "签名不对");
+}
+
+// 生成会话令牌 / 幂等键
+const token = Crypto.randomBytes(32);
+const id = Crypto.uuid();
+```
+
+**没有 AES 加解密**：密钥、IV、模式的管理比算法本身更容易出错，教学级语言里放一把容易误用的枪，不如不放。需要对称加密时，用标准库写一个独立服务再让脚本通过 `fetch` 调用。
 
 ## 四、宿主 API
 
@@ -991,7 +1023,7 @@ cookie → `defaultDB` → 全局默认库）。它和全局默认库一致时**
 
 名单外的库即使物理存在，`?db=库名` 也会返回 400（报错里会写出允许哪些）。
 控制台「站点管理 → 访问控制」的两个输入框就是读写这个文件；也可以直接在编辑器里
-打开站点根目录的 `db.js` 编辑保存（它**置顶在内容管理文件树第一位**、目录之前都能找到；但「运行」按钮是置灰的——它不是接口脚本），
+打开站点根目录的 `db.js` 编辑保存（内容管理文件树分两段：**后端文件**是服务端 gojs、对外 `/app/*`，**前端文件**是 `/wwwroot/*` 原样发给浏览器；`db.js` 置顶在「后端文件」第一位、目录之前都能找到，但「运行」按钮是置灰的——它不是接口脚本），
 下一次请求就生效，不用重启。字符串要用双引号（和脚本同一套限制）。
 配置写错时站点会拒绝执行脚本并写日志，不会退回"不限库"。
 
@@ -1406,7 +1438,7 @@ db.db1.from("orders").one();        // db.js 里 db1 = from("shop")
 | 删除与标签 | 删除文件（手动右键或 AI `delete_file`）后进回收站，**对应标签自动关闭、不询问**（文件已不在磁盘上，留着只会读到不存在）；删目录则把它下面开着的标签一起关 |
 | 多标签 | 同时开多个文件，切走再切回**内容与光标都还在**（每个标签一个编辑器实例，不是重新拉一遍） |
 | 未保存标记 | 标签上一个小圆点，树里同名的文件也有一个 |
-| 语法高亮 | 自写的 `gojs` 模式：只有 15 个关键字，不会把 `var` / `function` 染成关键字（用 JS 模式会，那等于告诉用户"这么写是对的"） |
+| 语法高亮 | 自写的 `gojs` 模式：只有 11 个关键字，不会把 `var` / `function` / `while` / `switch` 染成关键字（用 JS 模式会，那等于告诉用户"这么写是对的"） |
 | 补全 | `Ctrl+Space`：内置全局（`db` / `Response` / `Request`…）、本文件的名字、**`require` 进来的模块导出**；打在点后面自动弹 |
 | 静态前端文件 | `wwwroot/` 下的 `.html/.css/.js` 按各自标准模式高亮，补全都用本地 vendor 的 CodeMirror 5 模式 + 常用标准候选（HTML 标签/属性、CSS 属性/取值/选择器、ES 内置/DOM API，外加本文件声明与 `id/class`）。HTML 里的内嵌 `<script>` / `<style>` 跟随所在区域给 JS / CSS 补全，不会拿标签候选去补 JS；只做标准提示，不推断类型、不建跨文件索引；gojs 脚本仍走原来的模式与补全 |
 | 实时检查 | 停手 300ms 后调后端解析（只解析，不执行），出错那行标红，**底部「问题」页签**里写「文件 行:列 + 人话」；点一条直接跳到那一行 |
@@ -2175,8 +2207,8 @@ reply.ok({ count: rows.length, rows: rows });
 | `if (x > 0 && y > 0)` | 一样 |
 | `x ? a : b` | 一样 |
 | `for (int i = 0; i < n; i++)` | `for (let i = 0; i < n; i++)` |
-| `while (x > 0)` | 一样 |
-| `switch / case / break` | 一样，不写 `break` 会贯穿到下一段 |
+| `while (x > 0)` | `for (; x > 0;)`（没有 while，写出来会提示替代写法） |
+| `switch / case / break` | `if / else if / else` 链（没有 switch；gojs 本来也不支持贯穿） |
 | `#include "x.h"` | `require("./x")` |
 | `malloc` / `free` | 不需要，自动回收 |
 | 指针 / 取地址 | 没有 |

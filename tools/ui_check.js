@@ -4124,6 +4124,72 @@ class CDP {
     check('选中 index.html 不影响库配置：db.js 运行按钮仍禁用',
       idxRun.dbDisabled === true, JSON.stringify(idxRun));
 
+    /* 静态前端文件（wwwroot 下）的语法模式与标准提示：按路径分流，gojs 脚本不受影响。
+       用一个脱离页面的 CodeMirror 实例直接问补全结果，不污染当前标签。 */
+    const fhint = await cdp.eval(`(() => {
+      const modeOf = {
+        html: jswEditorMode('wwwroot/index.html'),
+        css: jswEditorMode('wwwroot/style.css'),
+        js: jswEditorMode('wwwroot/app.js'),
+        gojs: jswEditorMode('index.js'),
+        api: jswEditorMode('api/users.js'),
+      };
+      const kindOf = {
+        html: jswFrontendKind('wwwroot/index.html'),
+        js: jswFrontendKind('wwwroot/app.js'),
+        gojs: jswFrontendKind('index.js'),
+      };
+      const ask = (value, kind) => {
+        const path = kind === 'javascript' ? 'wwwroot/x.js' : 'wwwroot/x.' + kind;
+        const ta = document.createElement('textarea');
+        document.body.appendChild(ta);
+        const cm = CodeMirror.fromTextArea(ta, { mode: jswEditorMode(path) });
+        cm.setValue(value);
+        const lines = value.split('\\n');
+        cm.setCursor({ line: lines.length - 1, ch: lines[lines.length - 1].length });
+        const r = window.FrontendHint.complete(cm, kind);
+        const list = r ? r.list.map(x => x.text) : [];
+        cm.toTextArea();
+        ta.parentNode.removeChild(ta);
+        return list;
+      };
+      const tag = ask('<di', 'html');
+      const attr = ask('<div cla', 'html');
+      const css = ask('.card { color: re', 'css');
+      const js = ask('document.', 'javascript');
+      // HTML 文件里的内嵌 <script>/<style>：补全要跟着 htmlmixed 的高亮分流走。
+      const inlineJs = ask('<body>\\n<script>\\nvar word = "abc";\\ndocu', 'html');
+      const inlineJsMember = ask('<script>\\ndocument.', 'html');
+      const inlineCss = ask('<style>\\n.card { color: re', 'html');
+      const htmlOutside = ask('<div>\\n<di', 'html');
+      const all = tag.concat(attr).concat(css).concat(js).concat(inlineJs).concat(inlineJsMember)
+        .concat(inlineCss).concat(htmlOutside);
+      return {
+        modeOf: modeOf, kindOf: kindOf,
+        loaded: !!(window.FrontendHint && CodeMirror.modes.htmlmixed
+          && CodeMirror.modes.javascript && CodeMirror.modes.css && CodeMirror.modes.xml),
+        htmlTag: tag.indexOf('div') >= 0,
+        htmlAttr: attr.indexOf('class') >= 0,
+        cssValue: css.indexOf('relative') >= 0,
+        jsMember: js.indexOf('querySelector()') >= 0,
+        inlineKeyword: inlineJs.indexOf('document') >= 0,
+        inlineMember: inlineJsMember.indexOf('querySelector()') >= 0,
+        inlineCssValue: inlineCss.indexOf('relative') >= 0,
+        inlineHtmlTag: htmlOutside.indexOf('div') >= 0,
+        noGojs: !all.some(x => x === 'db' || x === 'Response' || x === 'GojsSchema'),
+      };
+    })()`);
+    check('前端文件：wwwroot 按扩展名走 html/css/js 模式与标准提示，gojs 脚本不受影响',
+      !!fhint && fhint.loaded
+        && fhint.modeOf.html === 'text/html' && fhint.modeOf.css === 'text/css'
+        && fhint.modeOf.js === 'javascript' && fhint.modeOf.gojs === 'gojs' && fhint.modeOf.api === 'gojs'
+        && fhint.kindOf.html === 'html' && fhint.kindOf.js === 'javascript' && fhint.kindOf.gojs === ''
+        && fhint.htmlTag && fhint.htmlAttr && fhint.cssValue && fhint.jsMember && fhint.noGojs,
+      JSON.stringify(fhint));
+    check('HTML 内嵌 <script>/<style> 走 JS/CSS 补全，标签外仍是 HTML 补全',
+      !!fhint && fhint.inlineKeyword && fhint.inlineMember && fhint.inlineCssValue && fhint.inlineHtmlTag,
+      JSON.stringify(fhint));
+
     /* 两类结果标签并存：先跑 index.js（API 结果），再跑 index.html（界面预览），
        两个标签都在、内容互不覆盖，标签标题分别叫「运行结果」「界面预览」。 */
     const dualTabs = await cdp.eval(`(async () => {

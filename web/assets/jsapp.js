@@ -42,6 +42,7 @@ function hideHover() {
 // 取词用 getTokenAt(pos)（不带 precise）：带 precise 时 token 会在光标处截断，
 // `db` 可能只给 "d"，后面所有判断都失效 —— 这个坑踩过一次。
 function hoverInfo(cm, pos) {
+  if (cm.jswFrontendKind) return null; // 前端文件没有 gojs 语义，别弹错说明
   const tok = cm.getTokenAt(pos);
   const type = (tok && tok.type) || '';
   if (type.indexOf('string') >= 0 || type.indexOf('comment') >= 0) return null;
@@ -1690,9 +1691,29 @@ function jswRunSource() {
   return t ? t.path : '';
 }
 
-function jsHintOptions() {
+// wwwroot 下是浏览器直接吃的静态文件，按扩展名走前端模式 + 前端标准提示；
+// 其他 .js 仍是 gojs 脚本，保持原来的 db / Response 那套补全。
+function jswFrontendKind(path) {
+  const p = String(path || '').toLowerCase();
+  if (!/^wwwroot\//.test(p)) return '';
+  if (/\.html?$/.test(p)) return 'html';
+  if (/\.css$/.test(p)) return 'css';
+  if (/\.js$/.test(p)) return 'javascript';
+  return '';
+}
+function jswEditorMode(path) {
+  const kind = jswFrontendKind(path);
+  if (kind === 'html') return 'text/html';
+  if (kind === 'css') return 'text/css';
+  if (kind === 'javascript') return 'javascript';
+  return 'gojs';
+}
+function jsHintOptions(path) {
+  const kind = jswFrontendKind(path);
   return {
-    hint: (cm) => (window.GojsHint ? window.GojsHint.complete(cm) : null),
+    hint: (cm) => kind
+      ? (window.FrontendHint ? window.FrontendHint.complete(cm, kind) : null)
+      : (window.GojsHint ? window.GojsHint.complete(cm) : null),
     completeSingle: false,
     completeOnSingleClick: true,
   };
@@ -2136,7 +2157,7 @@ function jswCreateEditor(tab) {
   jswEl.editors.appendChild(pane);
 
   const cm = CodeMirror.fromTextArea(ta, {
-    mode: 'gojs',
+    mode: jswEditorMode(tab.path),
     theme: 'godb',
     lineNumbers: true,
     lineWrapping: false,
@@ -2144,7 +2165,7 @@ function jswCreateEditor(tab) {
     tabSize: 2,
     readOnly: !tab.canEdit,
     placeholder: '（空文件）',
-    hintOptions: jsHintOptions(),
+    hintOptions: jsHintOptions(tab.path),
     extraKeys: {
       'Ctrl-Space': 'autocomplete',
       'Ctrl-S': () => { jswSave(tab.path); return false; },
@@ -2155,14 +2176,21 @@ function jswCreateEditor(tab) {
       'Cmd-W': () => { jswCloseTab(tab.path); return false; },
     },
   });
+  // 悬停说明只服务 gojs；前端文件里别拿 db/Response 的语义去解释 CSS/HTML。
+  cm.jswFrontendKind = jswFrontendKind(tab.path);
 
-  // 打字就弹补全：正在写一个词（re）、刚打完点号（Response.）、
-  // 刚开了注解里的引号（GojsSchema["…）。空格/逗号/括号之后不弹 ——
+  // 打字就弹补全：前端文件认 < : . - 和字母（标签/属性/取值/选择器）；
+  // gojs 仍是正在写的词、刚打完的点号、注解里的引号。空格/逗号/括号之后不弹 ——
   // 那会儿弹出来只会挡住下一行代码。
   cm.on('inputRead', (c, ch) => {
     if (c.state.completionActive) return;
     const typed = (ch.text || []).join('');
     const last = typed.slice(-1);
+    if (cm.jswFrontendKind) {
+      if (!/[A-Za-z_<:.-]/.test(last)) return;
+      c.showHint(jsHintOptions(tab.path));
+      return;
+    }
     if (!/[A-Za-z_$."]/.test(last)) return;
     const cur = c.getCursor();
     const before = c.getLine(cur.line).slice(0, cur.ch);
@@ -2173,7 +2201,7 @@ function jswCreateEditor(tab) {
         return;
       }
     }
-    c.showHint(jsHintOptions());
+    c.showHint(jsHintOptions(tab.path));
   });
   attachHover(cm);
 

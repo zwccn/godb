@@ -1661,6 +1661,12 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 
 <script src="/vendor/codemirror/lib/codemirror.js"></script>
 <script src="/vendor/codemirror/mode/sql.js"></script>
+<!-- 静态前端文件（wwwroot 下）的语法模式：htmlmixed 依赖 xml/js/css，顺序不能换。
+     全部本地 vendor，跟 codemirror 5.65.16 同版本，不走 CDN。 -->
+<script src="/vendor/codemirror/mode/xml/xml.js"></script>
+<script src="/vendor/codemirror/mode/css/css.js"></script>
+<script src="/vendor/codemirror/mode/javascript/javascript.js"></script>
+<script src="/vendor/codemirror/mode/htmlmixed/htmlmixed.js"></script>
 <script src="/vendor/codemirror/addon/hint/show-hint.js"></script>
 <!-- 执行探测的全屏查看：算子一多（十几行）+ 每行三段数字，半屏根本读不完。
      点卡片右上角的 ⛶ 把整张探测卡搬进来，退出时原样搬回去（节点不重建，
@@ -1680,6 +1686,7 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 <!-- gojs：语法高亮（自写模式）+ 补全。都只服务「JS 应用」页里的脚本查看 -->
 <script src="/gojs-mode.js"></script>
 <script src="/gojs-hint.js"></script>
+<script src="/frontend-hint.js"></script>
 <script src="/sql-format.js"></script>
 <script src="/app.js"></script>
 <script src="/jsapp.js"></script>

@@ -1688,6 +1688,8 @@ SELECT pg_size_pretty(pg_database_size(current_database()));</pre>
 <script src="/gojs-hint.js"></script>
 <script src="/frontend-hint.js"></script>
 <script src="/sql-format.js"></script>
+<!-- 编辑器的跳到定义 / 前进后退：必须在 jsapp.js 之前，jswCreateEditor 会调 JumpNav.attach -->
+<script src="/jump-nav.js"></script>
 <script src="/app.js"></script>
 <script src="/jsapp.js"></script>
 <script src="/ai.js"></script>

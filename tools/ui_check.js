@@ -3783,6 +3783,63 @@ class CDP {
       !!siteBadge && !!siteBadge.name && siteBadge.name !== '—' && siteBadge.name !== '本站'
         && /当前内容管理/.test(siteBadge.title) && siteBadge.managed === 'test',
       JSON.stringify(siteBadge));
+    /* Ctrl+单击跳到定义 + Ctrl+←/→ 前进后退（覆盖 CM 默认的按词移动）。
+       probe 是纯解析钩子，不用真鼠标就能验四种定义口径；历史栈用 goto/back/forward
+       走一遍，确认能回到出发位置。注意 CDP 字符串里的 \\n 要写成 \\\\n。 */
+    const jumpNav = await cdp.eval(`(async () => {
+      const nav = window.JumpNav;
+      if (!nav) return { missing: true };
+      const view = {
+        symbols: { decls: [{ name: 'pay', line: 7 }], exports: [] },
+        modules: [{ module: 'fmt', file: 'lib/format.js', exports: [{ name: 'money', line: 12 }] }],
+      };
+      const sameFile = await nav.probe('const pay = 1;\\nconst x = pay;', 'index.js', 'pay', view);
+      const crossFile = await nav.probe('const m = fmt.money();', 'index.js', 'money', view);
+      const htmlDef = await nav.probe('<div id="app"></div>', 'wwwroot/index.html', 'app', null);
+      const cssDef = await nav.probe('.box { color: red; }', 'wwwroot/a.css', 'box', null);
+      const jsDef = await nav.probe('function hello() {}', 'wwwroot/app.js', 'hello', null);
+      const keys = jsfileCM.getOption('extraKeys') || {};
+      const hasKeys = typeof keys['Ctrl-Left'] === 'function' && typeof keys['Ctrl-Right'] === 'function';
+      nav.resetHistory();
+      const before = jsfileCM.getCursor();
+      const targetLine = Math.min(2, Math.max(0, jsfileCM.lineCount() - 1));
+      await nav.goto(jsfileCM.jswPath, targetLine, 0, true);
+      const mid = jsfileCM.getCursor();
+      await nav.back();
+      const back = jsfileCM.getCursor();
+      await nav.forward();
+      const fwd = jsfileCM.getCursor();
+      return {
+        sameFile: sameFile, crossFile: crossFile,
+        htmlDef: htmlDef, cssDef: cssDef, jsDef: jsDef,
+        hasKeys: hasKeys, attached: !!jsfileCM.jswPath,
+        before: before, mid: mid, back: back, fwd: fwd,
+        state: nav.navState(), targetLine: targetLine,
+      };
+    })()`);
+    check('JumpNav 已加载并挂到编辑器（Ctrl+单击解析 + Ctrl+←/→ 覆盖默认键）',
+      !!jumpNav && !jumpNav.missing && jumpNav.attached && jumpNav.hasKeys,
+      JSON.stringify(jumpNav));
+    check('跳到定义：gojs 同文件符号按行号定位',
+      !!jumpNav && jumpNav.sameFile && jumpNav.sameFile.path === 'index.js'
+        && jumpNav.sameFile.line === 6 && jumpNav.sameFile.via === 'decl',
+      jumpNav ? JSON.stringify(jumpNav.sameFile) : '无');
+    check('跳到定义：require 成员跨文件定位到模块与行号',
+      !!jumpNav && jumpNav.crossFile && jumpNav.crossFile.path === 'lib/format.js'
+        && jumpNav.crossFile.line === 11,
+      jumpNav ? JSON.stringify(jumpNav.crossFile) : '无');
+    check('跳到定义：HTML id / CSS class / 前端 JS function 同文件定位',
+      !!jumpNav && jumpNav.htmlDef && jumpNav.htmlDef.line === 0
+        && jumpNav.cssDef && jumpNav.cssDef.line === 0
+        && jumpNav.jsDef && jumpNav.jsDef.line === 0,
+      jumpNav ? JSON.stringify([jumpNav.htmlDef, jumpNav.cssDef, jumpNav.jsDef]) : '无');
+    check('跳转历史：Ctrl+←/→ 跨位置回退前进（栈非空且回到原位）',
+      !!jumpNav && jumpNav.mid && jumpNav.mid.line === jumpNav.targetLine
+        && jumpNav.back && jumpNav.back.line === jumpNav.before.line
+        && jumpNav.fwd && jumpNav.fwd.line === jumpNav.targetLine
+        && jumpNav.state && jumpNav.state.back.length >= 1,
+      jumpNav ? JSON.stringify({ before: jumpNav.before, mid: jumpNav.mid,
+        back: jumpNav.back, fwd: jumpNav.fwd, st: jumpNav.state }) : '无');
     // 关键字收紧：while/switch/case/default 退役，const 仍在（手册和现存脚本都在用）。
     // 用独立 CodeMirror 实例问 GojsHint.complete，避免污染当前编辑器与弹层时序。
     const kwCheck = await cdp.eval(`(() => {

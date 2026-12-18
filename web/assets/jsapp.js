@@ -2191,6 +2191,12 @@ function jswCreateEditor(tab) {
       'Cmd-Enter': () => { jswRun(tab.path); return false; },
       'Ctrl-W': () => { jswCloseTab(tab.path); return false; },
       'Cmd-W': () => { jswCloseTab(tab.path); return false; },
+      // 跳到定义的历史：覆盖 CM 默认的 Ctrl+←/→（按词移动）。Ctrl+单击跳定义在
+      // JumpNav.attach 里挂；这两个键走同一份 back/forward 栈，跨文件也能退回。
+      'Ctrl-Left': () => { if (window.JumpNav) JumpNav.back(); return true; },
+      'Ctrl-Right': () => { if (window.JumpNav) JumpNav.forward(); return true; },
+      'Cmd-Left': () => { if (window.JumpNav) JumpNav.back(); return true; },
+      'Cmd-Right': () => { if (window.JumpNav) JumpNav.forward(); return true; },
     },
   });
   // 悬停说明只服务 gojs；前端文件里别拿 db/Response 的语义去解释 CSS/HTML。
@@ -2221,6 +2227,7 @@ function jswCreateEditor(tab) {
     c.showHint(jsHintOptions(tab.path));
   });
   attachHover(cm);
+  if (window.JumpNav) window.JumpNav.attach(cm, tab); // Ctrl+单击跳到定义
 
   // 右键菜单必须绑在**这个**实例的 wrapper 上并 stopPropagation：
   // app.js 在 document 上挂了「目标是 .CodeMirror 就弹 SQL 编辑器菜单」，

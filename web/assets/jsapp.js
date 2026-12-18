@@ -1723,8 +1723,11 @@ function jsHintOptions(path) {
 // 危险操作走 confirmDanger（删表/清库那套），这里只用于"知道一下"。
 function askConfirm(opt) {
   const modal = document.getElementById('askModal');
+  if (!modal.classList.contains('hidden')) return Promise.resolve(false); // 别重复弹
   document.getElementById('askTitle').textContent = opt.title || '确认';
-  document.getElementById('askDesc').textContent = opt.desc || '';
+  const desc = document.getElementById('askDesc');
+  desc.textContent = opt.desc || '';
+  desc.style.whiteSpace = 'pre-wrap'; // 长 diff / 文件清单能正常换行
   const list = document.getElementById('askList');
   list.innerHTML = '';
   for (const line of (opt.lines || [])) {
@@ -1736,6 +1739,8 @@ function askConfirm(opt) {
   const ok = document.getElementById('askOk');
   const cancel = document.getElementById('askCancel');
   ok.textContent = opt.okText || '继续';
+  ok.classList.toggle('btn-danger', opt.danger !== false);
+  ok.classList.toggle('btn-primary', opt.danger === false);
   cancel.textContent = opt.cancelText || '取消';
   modal.classList.remove('hidden');
   ok.focus();
@@ -1745,6 +1750,8 @@ function askConfirm(opt) {
     const finish = (v) => {
       if (done) return;
       done = true;
+      document.removeEventListener('keydown', onKey, true);
+      modal.removeEventListener('click', onMask);
       modal.classList.add('hidden');
       ok.removeEventListener('click', onOk);
       cancel.removeEventListener('click', onCancel);
@@ -1753,6 +1760,13 @@ function askConfirm(opt) {
     };
     const onOk = () => finish(true);
     const onCancel = () => finish(false);
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(true); }
+    };
+    const onMask = e => { if (e.target === modal) finish(false); }; // 点遮罩算取消
+    document.addEventListener('keydown', onKey, true);
+    modal.addEventListener('click', onMask);
     ok.addEventListener('click', onOk);
     cancel.addEventListener('click', onCancel);
     document.getElementById('askClose').addEventListener('click', onCancel);
@@ -1929,10 +1943,12 @@ function jswRenderTree() {
   box.innerHTML = '';
 
   /* 两类文件在同一个编辑器里，但跑的地方不一样：
-       脚本   —— 服务端执行，访问 /app/<路径>
-       静态   —— 原样发给浏览器，访问 /<路径>
-     混在一棵树里最容易问「为什么我改了 html 页面没变」—— 因为那压根不是脚本。
-     分两段，标题就写清楚谁执行。 */
+       后端文件 —— 服务端 gojs 执行，访问 /app/<路径>
+       前端文件 —— 原样发给浏览器，访问 /<路径>
+     标题用「后端/前端」讲清跑在哪边，? 里再写准具体路径与例外：
+     db.js 是库配置、lib/ 是模块，都不是接口；wwwroot/ 里也不只有代码，
+     图片等资源同样在这里。以前叫「脚本/静态文件」，有人把 wwwroot 下的
+     JS 当后端脚本改，补全跑偏就是这个误解引起的。 */
   /* 每段 = 标题 + 自己的滚动区；两段各占一半高度。
      helpOnly：说明收到「?」后面，默认不占地方（静态段的那句太长，
      常驻会把整个树往下推）。点一下展开，再点收起，hover 也有原生提示。 */
@@ -2015,7 +2031,7 @@ function jswRenderTree() {
       host.appendChild(row);
     };
 
-    // db.js 决定本站能访问哪些库，比任何脚本都该先看到：提到脚本段顶端，
+    // db.js 决定本站能访问哪些库，比任何脚本都该先看到：提到后端文件段顶端，
     // 排在 api/、lib/ 这些目录之前。只有根层的真配置享受这个待遇 ——
     // 子目录里的同名文件是普通模块（见 jswIsConfig），静态段也不参与。
     const pinned = pinConfig && depth === 0
@@ -2049,22 +2065,23 @@ function jswRenderTree() {
     }
   };
 
-  const scriptList = section('脚本', '服务端执行 · 访问 /app/ 下的路径', true);
+  const scriptList = section('后端文件',
+    '服务端 gojs 脚本，访问 /app/ 下的路径；db.js 是库配置、lib/ 是模块，都不算接口', true);
   walk(buildTree(jsw.scripts, jsw.dirs), 0, scriptList, true);
   if (!jsw.scripts.length && !jsw.dirs.length) {
-    scriptList.appendChild(el('div', 'jsa-empty', '还没有脚本。右上角 + 新建一个。'));
+    scriptList.appendChild(el('div', 'jsa-empty', '还没有后端文件。右上角 + 新建一个。'));
   }
 
   const statics = jsw.statics || [];
-  const staticList = section('静态文件',
-    '原样发给浏览器 · 访问 /wwwroot/ 下的路径（/ 默认给 index.html）', true);
+  const staticList = section('前端文件',
+    '原样发给浏览器，访问 /wwwroot/ 下的路径（含图片等资源；/ 默认给 index.html）', true);
   if (statics.length) {
     walk(buildTree(statics, staticDirs(statics)), 0, staticList);
   } else {
-    staticList.appendChild(el('div', 'jsa-empty', '还没有静态文件（放一个 index.html 就是站点首页）。'));
+    staticList.appendChild(el('div', 'jsa-empty', '还没有前端文件（放一个 index.html 就是站点首页）。'));
   }
   // 侧栏只有 232px：字写长了会折成两行，反而看不清
-  jswEl.sideFoot.textContent = jsw.scripts.length + ' 脚本'
+  jswEl.sideFoot.textContent = jsw.scripts.length + ' 后端文件'
     + (jsw.dirs.length ? ' · ' + jsw.dirs.length + ' 目录' : '')
     + ' · 右键操作';
   jswEl.sideFoot.title = '右键文件或目录：新建 / 重命名 / 移动 / 删除';

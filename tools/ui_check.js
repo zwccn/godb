@@ -3783,6 +3783,39 @@ class CDP {
       !!siteBadge && !!siteBadge.name && siteBadge.name !== '—' && siteBadge.name !== '本站'
         && /当前内容管理/.test(siteBadge.title) && siteBadge.managed === 'test',
       JSON.stringify(siteBadge));
+    // 关键字收紧：while/switch/case/default 退役，const 仍在（手册和现存脚本都在用）。
+    // 用独立 CodeMirror 实例问 GojsHint.complete，避免污染当前编辑器与弹层时序。
+    const kwCheck = await cdp.eval(`(() => {
+      const ask = (word) => {
+        const ta = document.createElement('textarea');
+        document.body.appendChild(ta);
+        const cm = CodeMirror.fromTextArea(ta, { mode: 'gojs' });
+        cm.setValue(word);
+        cm.setCursor({ line: 0, ch: word.length });
+        const r = window.GojsHint.complete(cm);
+        const list = r ? r.list.map(x => x.text || x.displayText || '') : [];
+        cm.toTextArea();
+        ta.parentNode.removeChild(ta);
+        return list;
+      };
+      return {
+        constList: ask('con'),
+        letList: ask('le'),
+        whileList: ask('wh'),
+        switchList: ask('swi'),
+        caseList: ask('cas'),
+        defaultList: ask('def'),
+      };
+    })()`);
+    check('gojs 关键字候选：const/let 仍在，while/switch/case/default 已退役',
+      !!kwCheck && kwCheck.constList.indexOf('const') >= 0
+        && kwCheck.letList.indexOf('let') >= 0
+        && kwCheck.whileList.indexOf('while') < 0
+        && kwCheck.switchList.indexOf('switch') < 0
+        && kwCheck.caseList.indexOf('case') < 0
+        && kwCheck.defaultList.indexOf('default') < 0,
+      JSON.stringify(kwCheck));
+
     await cdp.eval(`(() => { window.__jsOrig = jsfileCM.getValue(); jsfileCM.setValue(''); jsfileCM.focus(); return true; })()`);
     await sleep(120);
 
@@ -4239,6 +4272,22 @@ class CDP {
     check('工作区：打开两个文件就有两个标签，当前那个高亮',
       tabsUi.tabs.length === 2 && /db\.js/.test(tabsUi.active), JSON.stringify(tabsUi));
     check('工作区：左边资源管理器列出了文件树', tabsUi.treeNodes >= 3, tabsUi.treeNodes + ' 行');
+
+    // 两段标题按「跑在哪」命名：后端=服务端 gojs，前端=浏览器静态文件。
+    // ? 里仍写清 /app/ 与 /wwwroot/、db.js/lib 的例外，不能只剩一句口号。
+    const groupUi = await cdp.eval(`(() => ({
+      titles: [...document.querySelectorAll('#jswTree .jsw-sec-title')].map(x => x.textContent.trim()),
+      helps: [...document.querySelectorAll('#jswTree .jsw-help')].map(x => x.title),
+      foot: (document.getElementById('jswSideFoot') || {}).textContent || '',
+    }))()`);
+    check('工作区：文件树分组叫「后端文件/前端文件」，帮助仍写清路径与例外',
+      !!groupUi && groupUi.titles.length === 2
+        && groupUi.titles[0] === '后端文件' && groupUi.titles[1] === '前端文件'
+        && groupUi.helps.length === 2 && groupUi.helps[0].indexOf('/app/') >= 0
+        && groupUi.helps[0].indexOf('db.js') >= 0 && groupUi.helps[0].indexOf('lib/') >= 0
+        && groupUi.helps[1].indexOf('/wwwroot/') >= 0 && groupUi.helps[1].indexOf('index.html') >= 0
+        && groupUi.foot.indexOf('后端文件') >= 0,
+      JSON.stringify(groupUi));
 
     await cdp.eval(`jswActivate('index.js')`);
     const backText = await cdp.eval(`jsfileCM.getValue()`);
@@ -8539,6 +8588,58 @@ class CDP {
     check('AI 站点历史隔离：同站点事件不动历史（不同站点才切换写回）',
       !!siteIso && siteIso.sameNoChange,
       siteIso ? JSON.stringify(siteIso) : 'aiPanel 未暴露站点隔离接口');
+
+    // 刷新后一堆「（空回复）」：工具轮次的 assistant 只有 tool_calls、正文为空，
+    // 旧持久化把 tool_calls / tool 剥掉，落下一堆空壳，刷新时被逐个渲染。
+    // historyForStore 必须把工具过程整组剔除，只留真实对话。
+    const storeView = await cdp.eval(`(() => {
+      const f = window.aiPanel && window.aiPanel.historyForStore;
+      if (typeof f !== 'function') return null;
+      const shot = { role:'user', content:[
+        {type:'text',text:'这是刚截的页面截图'},
+        {type:'image_url',image_url:{url:'data:image/png;base64,AAA'}}
+      ]};
+      return f([
+        { role:'user', content:'新建一个网站，首页是七彩进度条' },
+        { role:'assistant', content:'', tool_calls:[
+          {id:'a',function:{name:'list_files',arguments:'{}'}}
+        ] },
+        { role:'tool', tool_call_id:'a', content:'文件列表' },
+        shot,
+        { role:'assistant', content:'' },
+        { role:'assistant', content:'已完成，首页是七彩进度条' },
+      ]);
+    })()`);
+    check('AI 刷新空回复：工具过程与空壳不入持久化视图，真实对话保留',
+      !!storeView && storeView.length === 2
+        && storeView[0].role === 'user' && /七彩进度条/.test(storeView[0].content)
+        && storeView[1].role === 'assistant' && /已完成/.test(storeView[1].content),
+      storeView ? JSON.stringify(storeView) : 'historyForStore 未暴露');
+
+    // AI 面板不再用系统 confirm：应用内 askConfirm 弹窗可断言、不阻塞 CDP。
+    const aiConfirm = await cdp.eval(`(async () => {
+      const f = window.askConfirm;
+      const modal = document.getElementById('askModal');
+      if (typeof f !== 'function' || !modal) return null;
+      const src = await fetch('/ai.js').then(r => r.text());
+      const p = f({ title:'UI_CHECK_CONFIRM', desc:'这是一段说明', okText:'清空', danger:true });
+      const shown = !modal.classList.contains('hidden');
+      const title = (document.getElementById('askTitle') || {}).textContent;
+      const okText = (document.getElementById('askOk') || {}).textContent;
+      document.getElementById('askCancel').click();
+      const cancelled = await p;
+      const closed = modal.classList.contains('hidden');
+      const p2 = f({ title:'UI_CHECK_CONFIRM', desc:'x', okText:'确定' });
+      document.getElementById('askOk').click();
+      const confirmed = await p2;
+      return { shown, title, okText, cancelled, closed, confirmed,
+        noNative: src.indexOf('window.confirm') < 0 };
+    })()`);
+    check('AI 确认框改为应用内弹窗（无原生 confirm，取消/确定可断言）',
+      !!aiConfirm && aiConfirm.shown && aiConfirm.title === 'UI_CHECK_CONFIRM'
+        && aiConfirm.okText === '清空' && aiConfirm.cancelled === false
+        && aiConfirm.closed && aiConfirm.confirmed === true && aiConfirm.noNative,
+      aiConfirm ? JSON.stringify(aiConfirm) : 'askModal 未暴露');
 
     /* AI 回复 markdown：常用子集安全渲染（列表/标题/加粗/行内代码/普通围栏），
        特殊文件代码块 js:路径 不受影响；AI 文本里的 HTML 标签必须当文本，不进 DOM。 */

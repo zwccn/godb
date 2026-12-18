@@ -91,8 +91,9 @@
     try {
       const s = localStorage.getItem(histKey(historySite));
       const arr = s ? JSON.parse(s) : [];
-      // 兼容旧数据：以前把 tool / tool_calls 原样存了下来，刷新后发给后端会 400。
-      history = Array.isArray(arr) ? sanitizeForAPI(arr) : [];
+      // 兼容旧数据：以前把 tool / tool_calls 剥成空壳存了下来，刷新后既会 400
+      // 又会渲染成一堆「（空回复）」。统一走 historyForStore 过滤工具过程消息。
+      history = historyForStore(arr);
     } catch (e) { history = []; }
   }
   // 切站点：先把当前内存历史写回「它真正属于的」key，再载新站点的历史。
@@ -100,7 +101,7 @@
     const now = currentSite();
     if (now === historySite) return false; // 同站点事件（如刷新状态），不动历史
     try {
-      const slim = sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) }));
+      const slim = historyForStore(history);
       localStorage.setItem(histKey(historySite), JSON.stringify(slim));
     } catch (e) {}
     loadHistory();
@@ -116,7 +117,7 @@
     try {
       // 图片 base64 太大不进 localStorage：只存文本（图片仅本次会话内存里有）。
       // 同时把 tool / tool_calls 降级，别让"半成品对话"进持久化（见 sanitizeForAPI）。
-      const slim = sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) }));
+      const slim = historyForStore(history);
       // 写到 history 归属的站点 key，而不是此刻的 jswSite（切站点瞬间可能不一致）。
       const target = historySite || currentSite();
       const str = JSON.stringify(slim);
@@ -194,7 +195,7 @@
   async function pushStore() {
     try {
       const body = {
-        history: sanitizeForAPI(history).map(m => ({ role: m.role, content: contentToText(m.content) })),
+        history: historyForStore(history),
         tasks: loadTasks(),
       };
       const site = currentStoreSite();
@@ -214,7 +215,7 @@
       if (!d || d.ok !== true || d.empty) return;
       // 后端有数据时覆盖本地内存与缓存（后端是权威拷贝）。
       if (Array.isArray(d.history) && d.history.length) {
-        history = sanitizeForAPI(d.history);
+        history = historyForStore(d.history);
         try { localStorage.setItem(histKey(), JSON.stringify(history)); } catch (e) {}
         rerenderMessages();
       }
@@ -316,6 +317,33 @@
         continue;
       }
       out.push({ role: m.role, content: m.content });
+    }
+    return out;
+  }
+
+  /* 持久化 / 恢复用的「对话视图」：只留人看的对话，剔除工具过程消息。
+     工具轮次的 assistant 只有 tool_calls、正文为空；后面的 tool 结果和截图 followup
+     也都是过程。旧版本持久化时把 tool_calls / tool 剥掉，落下一堆 {role:'assistant',
+     content:''} 空壳，刷新后被渲染成「（空回复）」。这里统一收口，写和读都走它。 */
+  function historyForStore(list) {
+    const src = sanitizeForAPI(list);
+    const out = [];
+    for (let i = 0; i < src.length; i++) {
+      const m = src[i];
+      if (!m) continue;
+      if (m.role === 'tool') continue; // 孤立 tool：防御性丢弃
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const text = contentToText(m.content);
+        if (text.trim()) out.push({ role: 'assistant', content: text }); // 正文有意义就留下
+        // 整组跳过配套 tool 结果，以及夹在其中的截图 user 消息（都属于过程）。
+        let j = i + 1;
+        while (j < src.length && src[j] && (src[j].role === 'tool' || isShotFollowup(src[j]))) j++;
+        i = j - 1;
+        continue;
+      }
+      const text = contentToText(m.content);
+      if (m.role === 'assistant' && !text.trim()) continue; // 空壳：含旧存档里的坏数据
+      out.push({ role: m.role, content: text });
     }
     return out;
   }
@@ -747,11 +775,12 @@
   }
 
   // 删除某条 user 及其之后的所有对话
-  function deleteHistoryOf(msg) {
+  async function deleteHistoryOf(msg) {
     if (busy) return;
     const idx = history.indexOf(msg);
     if (idx < 0) return;
-    if (!window.confirm('删除这条及其之后的全部对话？')) return;
+    if (!await askConfirm({ title: '删除对话', desc: '删除这条及其之后的全部对话？',
+      okText: '删除', danger: true })) return;
     history = history.slice(0, idx);
     saveHistory();
     rerenderMessages();
@@ -1835,7 +1864,8 @@
       body = '\n改动 +' + adds + ' / -' + dels + '\n\n' + shown
         + (dl.filter(d => d.type !== 'ctx').length > 30 ? '\n…' : '');
     }
-    return window.confirm(head + body);
+    return askConfirm({ title: exists ? '覆盖已有文件' : '新建文件', desc: head + body,
+      okText: exists ? '覆盖' : '新建' });
   }
 
   function delLimit() {
@@ -1852,10 +1882,13 @@
     }
     // 超阈值：列出清单，用户确认才继续
     const list = paths.map((p, i) => (i + 1) + '. ' + p).join('\n');
-    const ok = window.confirm(
-      'AI 这个回合要删除 ' + paths.length + ' 个文件（本回合已删 ' + deleteCount
-      + ' 个，阈值 ' + limit + '）：\n\n' + list
-      + '\n\n确认继续？删除会先进回收站，仍可恢复。');
+    const ok = await askConfirm({
+      title: '删除文件数量超过阈值',
+      desc: 'AI 这个回合要删除 ' + paths.length + ' 个文件（本回合已删 ' + deleteCount
+        + ' 个，阈值 ' + limit + '）：\n\n' + list
+        + '\n\n确认继续？删除会先进回收站，仍可恢复。',
+      okText: '继续删除', danger: true,
+    });
     if (ok) deleteCount += paths.length;
     return ok;
   }
@@ -2396,9 +2429,13 @@
     send();
   });
   // 编辑上一条：把最后一条 user 放回输入框（不立即发），便于改一改再发
-  clearBtn.addEventListener('click', () => {
+  clearBtn.addEventListener('click', async () => {
     if (busy) return;
-    if (history.length && !window.confirm('清空当前站点的全部对话历史？此操作不可撤销。')) return;
+    if (history.length && !await askConfirm({
+      title: '清空对话历史',
+      desc: '清空当前站点的全部对话历史？此操作不可撤销。',
+      okText: '清空', danger: true,
+    })) return;
     hideTaskBar();
     history = [];
     deleteCount = 0;
@@ -2422,9 +2459,13 @@
     const files = (rec && rec.files || []).filter(p => p && p !== 'db.js');
     if (!files.length) return;
     if (busy) { toast('任务进行中，结束后再撤销', true); return; }
-    if (!window.confirm('撤销这次任务对 ' + files.length + ' 个文件的改动？\n\n'
-      + files.join('、') + '\n\n覆盖过的文件会退回覆盖前的版本；新建的文件会移进回收站。'
-      + '\n注意：备份只留一代 —— 同一文件被改多次时，退回的是最后一次覆盖前的版本。')) return;
+    if (!await askConfirm({
+      title: '撤销任务改动',
+      desc: '撤销这次任务对 ' + files.length + ' 个文件的改动？\n\n'
+        + files.join('、') + '\n\n覆盖过的文件会退回覆盖前的版本；新建的文件会移进回收站。'
+        + '\n注意：备份只留一代 —— 同一文件被改多次时，退回的是最后一次覆盖前的版本。',
+      okText: '撤销', danger: true,
+    })) return;
     const restored = [], trashed = [], failed = [];
     for (const p of files) {
       let done = false;
@@ -2496,8 +2537,12 @@
     if (xBtn) xBtn.addEventListener('click', closeTasks);
     tasksModal.addEventListener('click', ev => { if (ev.target === tasksModal) closeTasks(); });
     const clearBtn2 = $('btnAiTasksClear');
-    if (clearBtn2) clearBtn2.addEventListener('click', () => {
-      if (!window.confirm('清空本站点的任务记录？对话历史不受影响。')) return;
+    if (clearBtn2) clearBtn2.addEventListener('click', async () => {
+      if (!await askConfirm({
+        title: '清空任务记录',
+        desc: '清空本站点的任务记录？对话历史不受影响。',
+        okText: '清空', danger: true,
+      })) return;
       saveTasks([]);
       renderTasks();
       toast('任务记录已清空');
@@ -2637,7 +2682,7 @@
     getHistory: () => history.slice(), getDeleteCount: () => deleteCount,
     getHistorySite: () => historySite, switchSiteHistory: switchSiteHistory,
     getContract: () => contract, reviewScript: reviewScript,
-    sanitizeForAPI: sanitizeForAPI, usageLine: usageLine,
+    sanitizeForAPI: sanitizeForAPI, historyForStore: historyForStore, usageLine: usageLine,
     chatStream: chatStream, renderBubbleText: renderBubbleText,
     // 新增能力的调试接口（供 ui_check / 手动验证）
     toolNames: () => TOOL_DEFS.map(t => t.function.name),
